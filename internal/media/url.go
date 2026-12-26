@@ -165,6 +165,12 @@ func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (
 	if err != nil {
 		return nil, err
 	}
+	select {
+	case l.downloads <- struct{}{}:
+		defer func() { <-l.downloads }()
+	default:
+		return nil, ErrBusy
+	}
 	if err := checkPublicHost(ctx, host); err != nil {
 		return nil, err
 	}
@@ -172,7 +178,11 @@ func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (
 	if err != nil {
 		return nil, errNoYTDLP
 	}
-	dir, err := os.MkdirTemp(l.TempDir(), "dl-")
+	root, err := filepath.Abs(l.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(root, "dl-")
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +260,7 @@ func findDownloadedFile(dir string) (string, error) {
 func execYTDLP(ctx context.Context, bin, dir string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir, "HOME=" + dir}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second

@@ -25,6 +25,8 @@ The site opens at http://localhost:8080, the admin panel at `/staff`. `boards` c
 
 Compose publishes the port only on localhost. Put a reverse proxy with HTTPS in front, then set `BASE_URL` and `TRUSTED_PROXIES`. The proxy must allow request bodies up to 95 MB, the limit for one post, and must not buffer `/events/`.
 
+For video uploads by URL, run `docker compose build --build-arg WITH_YTDLP=1 app` before starting the app and enable URL uploads in the admin panel. Repeat the build flag on upgrades. The default image omits yt-dlp and its runtime dependencies.
+
 ## Back up
 
 ```sh

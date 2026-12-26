@@ -204,7 +204,7 @@ func TestCoverRejectsOtherFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := library.SaveCover(bytes.Repeat([]byte("<svg>"), 100)); err == nil {
+	if _, err := library.SaveCover(t.Context(), bytes.Repeat([]byte("<svg>"), 100)); err == nil {
 		t.Error("not a picture was saved")
 	}
 	if _, err := library.Cover("../secret.jpg"); err == nil {

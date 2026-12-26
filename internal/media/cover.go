@@ -2,8 +2,10 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image/jpeg"
 	"io/fs"
 	"os"
@@ -13,7 +15,7 @@ import (
 const coverBox = 320
 
 // SaveCover re-encodes remote images as JPEG so nothing of the original file survives.
-func (l *Library) SaveCover(src []byte) (name string, err error) {
+func (l *Library) SaveCover(ctx context.Context, src []byte) (name string, err error) {
 	spec, ok := sniff(src)
 	dec, known := decoders[spec.ext]
 	if !ok || !known {
@@ -23,9 +25,14 @@ func (l *Library) SaveCover(src []byte) (name string, err error) {
 	if err != nil {
 		return "", errCorrupt
 	}
-	if cfg.Width > maxSide || cfg.Height > maxSide || cfg.Width*cfg.Height > maxPixels {
-		return "", errDimensions
+	weight, err := imageWeight(cfg, int64(len(src)))
+	if err != nil {
+		return "", err
 	}
+	if err := l.jobs.Acquire(ctx, weight); err != nil {
+		return "", err
+	}
+	defer l.jobs.Release(weight)
 	img, err := dec.decode(src)
 	if err != nil {
 		return "", errCorrupt
@@ -40,11 +47,16 @@ func (l *Library) SaveCover(src []byte) (name string, err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return "", err
 	}
-	tmp := filepath.Join(l.TempDir(), "cover-"+name)
-	if err := os.WriteFile(tmp, out.Bytes(), 0o600); err != nil {
+	tmp, err := os.CreateTemp(l.TempDir(), "cover-*")
+	if err != nil {
 		return "", err
 	}
-	return name, os.Rename(tmp, dst)
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.Write(out.Bytes())
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return "", err
+	}
+	return name, os.Rename(tmp.Name(), dst)
 }
 
 func (l *Library) Cover(name string) (string, error) { return l.lookup("cover", name) }

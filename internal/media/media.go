@@ -44,14 +44,21 @@ var storedName = regexp.MustCompile(`^[0-9a-f]{64}\.(jpg|png|gif|webp|mp4|webm|o
 
 // Library keeps files under their SHA-256, so a repeated upload takes no extra space.
 type Library struct {
-	root    string
-	pending chan struct{}
-	jobs    *semaphore.Weighted
-	encodes *semaphore.Weighted
+	root      string
+	pending   chan struct{}
+	downloads chan struct{}
+	jobs      *semaphore.Weighted
+	encodes   *semaphore.Weighted
 }
 
 func Open(root string) (*Library, error) {
-	l := &Library{root: root, pending: make(chan struct{}, maxPending), jobs: semaphore.NewWeighted(parallelJobs), encodes: semaphore.NewWeighted(parallelEncodes)}
+	l := &Library{
+		root:      root,
+		downloads: make(chan struct{}, parallelJobs),
+		pending:   make(chan struct{}, maxPending),
+		jobs:      semaphore.NewWeighted(parallelJobs),
+		encodes:   semaphore.NewWeighted(parallelEncodes),
+	}
 	if err := os.RemoveAll(l.TempDir()); err != nil {
 		return nil, err
 	}
@@ -105,7 +112,7 @@ func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name stri
 }
 
 func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) error {
-	reader := bufio.NewReader(src)
+	reader := bufio.NewReader(uploadReader{ctx, src})
 	head, err := reader.Peek(64)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
@@ -113,6 +120,9 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 	spec, ok := sniff(head)
 	if !ok {
 		return errUnsupported
+	}
+	if spec.kind != board.KindImage && !settings.AudioVideo {
+		return errOnlyImages
 	}
 	maxMB := settings.MaxFileMB
 	if spec.kind == board.KindImage {
@@ -127,9 +137,6 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 	if size > limit {
 		return board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
 	}
-	if spec.kind != board.KindImage && !settings.AudioVideo {
-		return errOnlyImages
-	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
 	converted, err := s.convert(ctx, spec, settings, size, opts.Rotate)
 	if err != nil {
@@ -141,7 +148,20 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		}
 	}
 	s.File.Name = cleanName(name, s.File.Ext)
-	return s.seal()
+	if s.File.Kind == board.KindImage {
+		return ctx.Err()
+	}
+	return s.seal(ctx)
+}
+
+func imageWeight(cfg image.Config, size int64) (int64, error) {
+	if cfg.Width > maxSide || cfg.Height > maxSide || cfg.Width*cfg.Height > maxPixels {
+		return 0, errDimensions
+	}
+	if size > 24<<20 || cfg.Width*cfg.Height > 12_000_000 {
+		return parallelJobs, nil
+	}
+	return 1, nil
 }
 
 func (s *Staged) convert(ctx context.Context, spec format, settings board.Settings, size int64, rotate int) (bool, error) {
@@ -157,11 +177,9 @@ func (s *Staged) convert(ctx context.Context, spec format, settings board.Settin
 		if err != nil {
 			return false, errCorrupt
 		}
-		if cfg.Width > maxSide || cfg.Height > maxSide || cfg.Width*cfg.Height > maxPixels {
-			return false, errDimensions
-		}
-		if size > 24<<20 || cfg.Width*cfg.Height > 12_000_000 {
-			weight = parallelJobs
+		weight, err = imageWeight(cfg, size)
+		if err != nil {
+			return false, err
 		}
 	}
 	if err := s.lib.jobs.Acquire(ctx, weight); err != nil {
@@ -225,18 +243,20 @@ func (s *Staged) image(settings board.Settings) error {
 	if err != nil {
 		return err
 	}
+	sum := sha256.Sum256(clean)
+	s.File.Size, s.File.SHA256 = int64(len(clean)), hex.EncodeToString(sum[:])
 	return errors.Join(os.WriteFile(s.path("media"), clean, 0o640), os.WriteFile(s.path("thumb"), thumb, 0o640))
 }
 
 // seal hashes the cleaned file, so copies that differ only in metadata are one file.
-func (s *Staged) seal() error {
+func (s *Staged) seal(ctx context.Context) error {
 	f, err := os.Open(s.path("media"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	if s.File.Size, err = io.Copy(h, f); err != nil {
+	if s.File.Size, err = io.Copy(h, uploadReader{ctx, f}); err != nil {
 		return err
 	}
 	s.File.SHA256 = hex.EncodeToString(h.Sum(nil))
@@ -247,21 +267,26 @@ func (s *Staged) path(name string) string { return filepath.Join(s.dir, name) }
 
 // Keep moves the files into the library. Doing it twice is harmless.
 func (s *Staged) Keep() error {
-	if err := s.move("media", s.File.SourceName()); err != nil {
+	if err := s.publish("media", s.File.SourceName()); err != nil {
 		return err
 	}
 	if s.File.ThumbExt == "" {
 		return nil
 	}
-	return s.move("thumb", s.File.ThumbName())
+	return s.publish("thumb", s.File.ThumbName())
 }
 
-func (s *Staged) move(kind, name string) error {
+func (s *Staged) publish(kind, name string) error {
 	dst := s.lib.path(kind, name)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return err
 	}
-	return os.Rename(s.path(kind), dst)
+	link := s.path(kind + ".link")
+	if err := os.Link(s.path(kind), link); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(link) }()
+	return os.Rename(link, dst)
 }
 
 // Discard removes the temporary files.
@@ -342,6 +367,18 @@ func (l *Library) Remove(f board.File) error {
 		}
 	}
 	return nil
+}
+
+type uploadReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r uploadReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
 }
 
 func copyFile(path string, src io.Reader) (int64, error) {

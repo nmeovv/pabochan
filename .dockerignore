@@ -7,3 +7,4 @@ data
 compose.yaml
 backups
 **/node_modules
+/chan

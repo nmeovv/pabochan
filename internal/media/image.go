@@ -6,6 +6,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"sync/atomic"
 
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
@@ -152,6 +153,25 @@ func thumbnailSource(src image.Image) image.Image {
 	return &small
 }
 
+type resizePlan struct {
+	src, dst image.Point
+	scaler   draw.Scaler
+}
+
+var lastResize atomic.Pointer[resizePlan]
+
+func scalerFor(src, dst image.Point) draw.Scaler {
+	if dst.X*src.Y > 512_000 {
+		return draw.CatmullRom
+	}
+	plan := lastResize.Load()
+	if plan == nil || plan.src != src || plan.dst != dst {
+		plan = &resizePlan{src, dst, draw.CatmullRom.NewScaler(dst.X, dst.Y, src.X, src.Y)}
+		lastResize.Store(plan)
+	}
+	return plan.scaler
+}
+
 func shrink(src image.Image, box int) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -166,7 +186,7 @@ func shrink(src image.Image, box int) *image.RGBA {
 		// CatmullRom needs 32 bytes per intermediate pixel.
 		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 	default:
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+		scalerFor(b.Size(), dst.Bounds().Size()).Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 	}
 	return dst
 }
