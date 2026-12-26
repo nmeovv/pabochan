@@ -434,7 +434,7 @@ func TestPlaylistStopsAtTheLimit(t *testing.T) {
 	}
 }
 
-func TestUnusedRoomIsDeleted(t *testing.T) {
+func TestIdleRoomIsArchived(t *testing.T) {
 	s, dsn, room := openRooms(t)
 	mustAdd(t, s, room, who("alice"), "a1", "a2")
 	if err := s.RestRoom(ctx, room); err != nil {
@@ -450,6 +450,13 @@ func TestUnusedRoomIsDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mustAdd(t, s, mine, who("bob"), "b1", "b2")
+	for range 2 {
+		if err := s.EndVideo(ctx, view(t, s, mine, who("x")).Room); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sqlExec(t, dsn, `UPDATE room_videos SET plays_from = now() - interval '2 days' WHERE state = 'played'`)
 	sqlExec(t, dsn, `UPDATE rooms SET active_at = now() - interval '3 hours'`)
 	expire := func() {
 		t.Helper()
@@ -476,15 +483,13 @@ func TestUnusedRoomIsDeleted(t *testing.T) {
 	if err != nil || len(rooms) != 1 || rooms[0].ID == mine {
 		t.Errorf("after its time without viewers: %+v %v", rooms, err)
 	}
-	sqlExec(t, dsn, `UPDATE room_videos SET plays_from = now() - interval '2 days' WHERE state = 'played'`)
-	expire()
-	if _, err := s.Post(ctx, mine); !errors.Is(err, board.ErrNotFound) {
-		t.Errorf("the closed room is still there: %v", err)
+	if videos, err := s.RoomVideos(ctx, mine); err != nil || len(videos) != 3 {
+		t.Errorf("the archived room lost its history or queue: %+v %v", videos, err)
 	}
 	if v := view(t, s, room, who("x")); v.Video != "a2" {
 		t.Errorf("the playing video is gone: %+v", v.Room)
 	}
-	sqlExec(t, dsn, `DO $$ BEGIN IF (SELECT count(*) FROM room_videos WHERE tripcode = '') <> 1 THEN RAISE 'old videos stay'; END IF; END $$`)
+	sqlExec(t, dsn, `DO $$ BEGIN IF (SELECT count(*) FROM room_videos WHERE tripcode = '') <> 3 THEN RAISE 'old videos stay'; END IF; END $$`)
 }
 
 func TestQueueDoesNotPostToChat(t *testing.T) {

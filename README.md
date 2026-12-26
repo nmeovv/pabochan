@@ -83,7 +83,7 @@ The visitor who opened a room can pause, rewind and skip. They can also change t
 
 An archived room stays in the list with its chat and videos until a moderator deletes it. Nobody can write there or add videos.
 
-An open room where nothing plays and nobody writes is deleted with its chat after 24 hours. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
+An open room where nothing plays and nobody writes moves to the archive after 7 days. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
 
 ## Telegram
 
