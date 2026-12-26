@@ -192,7 +192,6 @@ func (s *Server) canPost(v *visitor, b board.Board) bool {
 	return v.staff.CanPost(b) && (s.Store.Settings().Posting || v.staff.RoleOn(b.Slug) >= board.Janitor)
 }
 
-// form prepares an empty posting form, with a captcha when the visitor needs one.
 func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID int64) (*view.Form, error) {
 	settings := s.Store.Settings()
 	f := &view.Form{

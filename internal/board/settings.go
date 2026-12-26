@@ -71,7 +71,6 @@ func DefaultSettings() Settings {
 	}
 }
 
-// Adaptive tells whether only suspicious visitors get the captcha.
 func (s Settings) Adaptive() bool { return s.Captcha && s.AdaptiveCaptcha }
 
 func (s Settings) Validate() error {

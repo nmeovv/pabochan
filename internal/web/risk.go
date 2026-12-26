@@ -68,7 +68,6 @@ type signal struct {
 	subnet string
 }
 
-// risk decides who has to solve a captcha while the adaptive mode is on.
 type risk struct {
 	mu         sync.Mutex
 	recent     []*attempt
@@ -81,7 +80,6 @@ func newRisk() *risk {
 	return &risk{challenged: map[string]time.Time{}, signals: map[signal]time.Time{}}
 }
 
-// admit remembers the attempt and lets it through, or tells that it needs a captcha.
 func (k *risk) admit(a *attempt, reasons []string, score int) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -156,10 +154,9 @@ func (k *risk) remember(a *attempt, now time.Time) {
 }
 
 func (k *risk) isChallenged(now time.Time, keys ...string) bool {
-	return slices.ContainsFunc(keys, func(key string) bool { return now.Before(k.challenged[key]) })
+	return slices.ContainsFunc(keys, func(key string) bool { return key != "" && now.Before(k.challenged[key]) })
 }
 
-// solved ends the challenge of an attempt that came with the right answer.
 func (k *risk) solved(a *attempt) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -175,7 +172,6 @@ func (k *risk) forget(a *attempt) {
 	k.recent = slices.DeleteFunc(k.recent, func(old *attempt) bool { return old == a })
 }
 
-// state tells whether this visitor must solve a captcha, and whether everybody without a pass must.
 func (k *risk) state(v *visitor) (challenged, panicking bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -183,7 +179,6 @@ func (k *risk) state(v *visitor) (challenged, panicking bool) {
 	return k.isChallenged(now, string(v.actor), string(v.poster)), now.Before(k.panicUntil)
 }
 
-// formRisk scores what the request itself shows.
 func formRisk(r *http.Request, hasher identity.Hasher, a *attempt) (reasons []string, score int) {
 	if r.PostFormValue("website") != "" {
 		reasons, score = append(reasons, "honeypot"), score+3
