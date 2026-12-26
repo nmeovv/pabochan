@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/rawizhere/kpmchan/internal/board"
+	"net/url"
 	"time"
 )
 
@@ -98,6 +99,14 @@ templ file(f board.File, priority bool) {
 		<figcaption>
 			<a href={ templ.SafeURL("/media/" + f.SourceName()) } download={ f.Name } title={ f.Name }>{ f.Name }</a>
 			<span>{ fileInfo(ctx, f) }</span>
+			if origin, ok := ctx.Value(originKey{}).(string); ok && f.Kind == board.KindImage {
+				{{ src := url.QueryEscape(origin + "/media/" + f.SourceName()) }}
+				<span class="image-search">
+					<a href={ "https://lens.google.com/uploadbyurl?url=" + src } target="_blank" rel="noopener noreferrer">Google</a>
+					<a href={ "https://yandex.ru/images/search?rpt=imageview&url=" + src } target="_blank" rel="noopener noreferrer">Yandex</a>
+					<a href={ "https://saucenao.com/search.php?url=" + src } target="_blank" rel="noopener noreferrer">SauceNAO</a>
+				</span>
+			}
 		</figcaption>
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>

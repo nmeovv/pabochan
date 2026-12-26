@@ -91,7 +91,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	if err := os.Setenv("TMPDIR", library.TempDir()); err != nil {
 		return err
 	}
-	hub := live.NewHub(view.RenderPost(cfg.Location))
+	hub := live.NewHub(view.RenderPost(cfg.Location, cfg.Origin()))
 	posts := posting.New(db, library, hub)
 
 	var background sync.WaitGroup

@@ -57,7 +57,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	h.Set("X-Accel-Buffering", "no")
 
 	out := &stream{w: w, rc: http.NewResponseController(w)}
-	render := view.RenderPost(s.site.Location)
+	render := view.RenderPost(s.site.Location, s.site.BaseURL)
 	// Without this the server drops the stream when the usual read deadline passes.
 	_ = out.rc.SetReadDeadline(time.Time{})
 	out.write(": ok\n\n")

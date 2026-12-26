@@ -85,7 +85,7 @@ func (s *Server) wrap(h handler, bodyLimit int64) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		v, err := s.identify(r)
 		if v != nil {
-			r = r.WithContext(view.WithLang(r.Context(), v.lang))
+			r = r.WithContext(view.WithLang(view.WithOrigin(r.Context(), s.site.BaseURL), v.lang))
 		}
 		if err == nil && r.Method == http.MethodPost && (!s.posts.allow(v.actor) || !s.globalPosts.allow(nil)) {
 			err = tooManyRequests
