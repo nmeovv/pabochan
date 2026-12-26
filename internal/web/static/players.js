@@ -1,4 +1,4 @@
-import { tr, formatDuration } from './ui.js';
+import { tr, pad, formatDuration } from './ui.js';
 
 function mediaLink(link) {
   if (!link.dataset.media) return;
