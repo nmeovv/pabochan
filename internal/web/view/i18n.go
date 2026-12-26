@@ -84,6 +84,7 @@ var enPlurals = map[string][2]string{
 	"час":    {"hour", "hours"},
 	"ответ":  {"reply", "replies"},
 	"жалоба": {"report", "reports"},
+	"голос":  {"vote", "votes"},
 }
 
 var enStrings = map[string]string{
@@ -304,4 +305,25 @@ var enStrings = map[string]string{
 	"Жалоба отправлена":                           "Report sent",
 	"Жалобы отклонены":                            "Reports dismissed",
 	"Модераторы её посмотрят.":                    "Moderators will review it.",
+
+	// Polls & URL video uploads
+	"Опрос": "Poll",
+	"#poll Вопрос | Вариант 1 | Вариант 2": "#poll Question | Option 1 | Option 2",
+	"Видео по ссылке (TikTok, Shorts, X)":  "Video from URL (TikTok, Shorts, X)",
+	"Поворот": "Rotation",
+	"В посте может быть только один опрос.":                       "A post can have only one poll.",
+	"Укажите вопрос опроса.":                                      "Enter a poll question.",
+	"Вопрос опроса длиннее 200 символов.":                         "Poll question is longer than 200 characters.",
+	"В опросе должно быть от 2 до 10 вариантов.":                  "A poll must have between 2 and 10 options.",
+	"Вариант опроса не может быть пустым.":                        "Poll option cannot be empty.",
+	"Вариант опроса длиннее 100 символов.":                        "Poll option is longer than 100 characters.",
+	"Выберите вариант ответа.":                                    "Choose a poll option.",
+	"Вариант опроса не найден.":                                   "Poll option not found.",
+	"Загрузка видео по ссылке выключена.":                         "Video URL uploads are disabled.",
+	"Поддерживаются только ссылки на TikTok, YouTube Shorts и X.": "Only TikTok, YouTube Shorts and X links are supported.",
+	"Недопустимый адрес ссылки.":                                  "Link address is not allowed.",
+	"Загрузка по ссылке недоступна на сервере.":                   "URL downloads are unavailable on the server.",
+	"Не удалось скачать видео по ссылке.":                         "Could not download video from the link.",
+	"Превышено время загрузки видео по ссылке.":                   "Video download timed out.",
+	"Поворот видео: 0, 90, 180 или 270 градусов.":                 "Video rotation must be 0, 90, 180 or 270 degrees.",
 }

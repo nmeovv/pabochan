@@ -138,6 +138,7 @@ const (
 type Post struct {
 	Reactions        []Reaction `db:"-"`
 	ReactionsEnabled bool       `db:"-"`
+	Poll             *Poll      `db:"-"`
 	ID               int64
 	ThreadID         int64
 	Board            string

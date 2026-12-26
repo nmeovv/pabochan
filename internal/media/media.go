@@ -73,8 +73,21 @@ type Staged struct {
 	dir  string
 }
 
+// StageOptions holds optional per-upload processing parameters.
+type StageOptions struct {
+	Rotate int
+}
+
 // Stage processes one upload by the current settings. The caller must Discard the result.
 func (l *Library) Stage(ctx context.Context, src io.Reader, name string, settings board.Settings) (*Staged, error) {
+	return l.StageWithOptions(ctx, src, name, settings, StageOptions{})
+}
+
+// StageWithOptions processes one upload with extra options such as video rotation.
+func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) (*Staged, error) {
+	if !ValidRotation(opts.Rotate) {
+		return nil, errInvalidRotate
+	}
 	select {
 	case l.pending <- struct{}{}:
 		defer func() { <-l.pending }()
@@ -86,14 +99,14 @@ func (l *Library) Stage(ctx context.Context, src io.Reader, name string, setting
 		return nil, err
 	}
 	s := &Staged{lib: l, dir: dir}
-	if err := s.process(ctx, src, name, settings); err != nil {
+	if err := s.process(ctx, src, name, settings, opts); err != nil {
 		s.Discard()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings) error {
+func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) error {
 	reader := bufio.NewReader(src)
 	head, err := reader.Peek(64)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -120,7 +133,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		return errOnlyImages
 	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
-	converted, err := s.convert(ctx, spec, settings, size)
+	converted, err := s.convert(ctx, spec, settings, size, opts.Rotate)
 	if err != nil {
 		return err
 	}
@@ -133,7 +146,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 	return s.seal()
 }
 
-func (s *Staged) convert(ctx context.Context, spec format, settings board.Settings, size int64) (bool, error) {
+func (s *Staged) convert(ctx context.Context, spec format, settings board.Settings, size int64, rotate int) (bool, error) {
 	weight := int64(1)
 	if spec.kind == board.KindImage {
 		// A 50 MP 16-bit PNG alone decodes to 400 MB. Reserve both slots before reading it.
@@ -160,7 +173,7 @@ func (s *Staged) convert(ctx context.Context, spec format, settings board.Settin
 		defer s.lib.jobs.Release(weight)
 		return false, s.image(settings)
 	}
-	needsConvert, err := processAV(ctx, &s.File, spec, s.path("in"), s.path("media"), s.path("thumb"))
+	needsConvert, err := processAV(ctx, &s.File, spec, s.path("in"), s.path("media"), s.path("thumb"), rotate != 0)
 	s.lib.jobs.Release(1)
 	if err != nil || !needsConvert {
 		return false, err
@@ -173,7 +186,7 @@ func (s *Staged) convert(ctx context.Context, spec format, settings board.Settin
 	if settings.CompressVideo {
 		maxSide = settings.MaxVideoSide
 	}
-	return true, transcodeAV(ctx, &s.File, spec, s.path("in"), s.path("media"), s.path("thumb"), maxSide)
+	return true, transcodeAV(ctx, &s.File, spec, s.path("in"), s.path("media"), s.path("thumb"), maxSide, rotate)
 }
 
 // compressVideo waits in its own queue, so a long clip does not hold up pictures.

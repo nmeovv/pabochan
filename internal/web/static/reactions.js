@@ -1,4 +1,34 @@
-import { tr } from './ui.js';
+import { en, tr } from './ui.js';
+
+const votePlurals = new Intl.PluralRules(en ? 'en' : 'ru');
+
+function voteCountText(total) {
+  const unit = en ? { one: 'vote', other: 'votes' } : { one: 'голос', few: 'голоса', many: 'голосов' };
+  return total + ' ' + unit[votePlurals.select(total)];
+}
+
+export function showPoll(post, poll) {
+  const form = post?.matches?.('.poll') ? post : post?.querySelector('.poll');
+  if (!form || !poll) return;
+  const total = Number(poll.total) || 0;
+  const maxVal = Math.max(1, total);
+  const byID = new Map((poll.options || []).map((o) => [String(o.id), o]));
+  for (const btn of form.querySelectorAll('.poll-option')) {
+    const opt = byID.get(btn.value);
+    if (!opt) continue;
+    const votes = Number(opt.votes) || 0;
+    const pct = total > 0 ? Math.round((votes * 100) / total) : 0;
+    const stat = btn.querySelector('.poll-stat');
+    if (stat) stat.textContent = `${votes} (${pct}%)`;
+    const bar = btn.querySelector('.poll-bar');
+    if (bar) {
+      bar.max = maxVal;
+      bar.value = votes;
+    }
+  }
+  const totalEl = form.querySelector('.poll-total');
+  if (totalEl) totalEl.textContent = voteCountText(total);
+}
 
 export function showReactions(post, counts) {
   const totals = post?.querySelector('.totals');
@@ -17,27 +47,35 @@ export function showReactions(post, counts) {
 
 document.addEventListener('submit', async (event) => {
   const form = event.target;
-  if (!form.matches('.reactions') || !event.submitter) return;
+  if ((!form.matches('.reactions') && !form.matches('.poll')) || !event.submitter) return;
   event.preventDefault();
   if (form.hasAttribute('aria-busy')) return;
   form.setAttribute('aria-busy', 'true');
   const error = form.querySelector('[role=alert]');
   error.hidden = true;
+  const isPoll = form.matches('.poll');
+  const field = isPoll ? 'option' : 'emoji';
   try {
     const response = await fetch(form.action, {
-      method: 'POST', body: new URLSearchParams({ emoji: event.submitter.value }),
+      method: 'POST', body: new URLSearchParams({ [field]: event.submitter.value }),
       headers: { Accept: 'application/json' },
     });
     const data = await response.json();
     if (response.ok) {
-      showReactions(form, data);
-      form.querySelector('details').open = false;
+      if (isPoll) {
+        showPoll(form, data);
+      } else {
+        showReactions(form, data);
+        form.querySelector('details').open = false;
+      }
     } else {
       error.textContent = data.error;
       error.hidden = false;
     }
   } catch {
-    error.textContent = tr('Не удалось сохранить реакцию.', 'Could not save reaction.');
+    error.textContent = isPoll
+      ? tr('Не удалось сохранить голос.', 'Could not save vote.')
+      : tr('Не удалось сохранить реакцию.', 'Could not save reaction.');
     error.hidden = false;
   } finally {
     form.removeAttribute('aria-busy');

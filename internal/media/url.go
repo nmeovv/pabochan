@@ -1,0 +1,272 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/rawizhere/kpmchan/internal/board"
+)
+
+const (
+	downloadTimeout = 90 * time.Second
+	dnsTimeout      = 5 * time.Second
+	maxVideoURL     = 500
+	maxYTDLPStderr  = 4096
+)
+
+const (
+	errBadVideoURL   = board.Invalid("Поддерживаются только ссылки на TikTok, YouTube Shorts и X.")
+	errBlockedHost   = board.Invalid("Недопустимый адрес ссылки.")
+	errNoYTDLP       = board.Invalid("Загрузка по ссылке недоступна на сервере.")
+	errDownloadFail  = board.Invalid("Не удалось скачать видео по ссылке.")
+	errDownloadSlow  = board.Invalid("Превышено время загрузки видео по ссылке.")
+	errInvalidRotate = board.Invalid("Поворот видео: 0, 90, 180 или 270 градусов.")
+)
+
+var (
+	youtubeIDRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+	tiktokPathRe  = regexp.MustCompile(`^/(?:@[A-Za-z0-9_.-]+/video/([0-9]+)|v/([0-9]+)|t/([A-Za-z0-9_-]+))$`)
+	tiktokShortRe = regexp.MustCompile(`^/[A-Za-z0-9_-]+$`)
+	twitterPostRe = regexp.MustCompile(`^/[A-Za-z0-9_]+(?:/web)?/status(?:es)?/([0-9]+)(?:/(?:photo|video)/[0-9]+)?$`)
+)
+
+// Test hooks for DNS lookup and yt-dlp execution.
+var (
+	lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	lookPathYTDLP = func() (string, error) {
+		return exec.LookPath("yt-dlp")
+	}
+	runYTDLP = execYTDLP
+)
+
+// ValidRotation reports whether deg is an allowed clockwise video rotation.
+func ValidRotation(deg int) bool {
+	return deg == 0 || deg == 90 || deg == 180 || deg == 270
+}
+
+// ParseVideoURL validates and canonicalizes a TikTok, YouTube Shorts, or X URL.
+func ParseVideoURL(raw string) (canonicalURL, host, name string, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || utf8.RuneCountInString(raw) > maxVideoURL {
+		return "", "", "", errBadVideoURL
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.RawPath != "" || u.Port() != "" {
+		return "", "", "", errBadVideoURL
+	}
+	host = strings.ToLower(u.Hostname())
+	if host == "" || net.ParseIP(host) != nil {
+		return "", "", "", errBadVideoURL
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	switch host {
+	case "tiktok.com", "www.tiktok.com", "m.tiktok.com":
+		if m := tiktokPathRe.FindStringSubmatch(path); m != nil {
+			id := strings.Join(m[1:], "")
+			return "https://www.tiktok.com" + path, "www.tiktok.com", "tiktok_" + id + ".mp4", nil
+		}
+	case "vm.tiktok.com", "vt.tiktok.com":
+		if tiktokShortRe.MatchString(path) {
+			return "https://" + host + path + "/", host, "tiktok_" + path[1:] + ".mp4", nil
+		}
+	case "youtube.com", "www.youtube.com", "m.youtube.com":
+		kind, id, rest := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+		if rest && kind == "shorts" && youtubeIDRe.MatchString(id) {
+			return "https://www.youtube.com/shorts/" + id, "www.youtube.com", "shorts_" + id + ".mp4", nil
+		}
+	case "youtu.be":
+		id := strings.TrimPrefix(path, "/")
+		if youtubeIDRe.MatchString(id) {
+			return "https://youtu.be/" + id, "youtu.be", "youtube_" + id + ".mp4", nil
+		}
+	case "x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com":
+		if m := twitterPostRe.FindStringSubmatch(path); m != nil {
+			return "https://x.com/i/status/" + m[1], "x.com", "x_" + m[1] + ".mp4", nil
+		}
+	}
+	return "", "", "", errBadVideoURL
+}
+
+func isPublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip.Is4() {
+		b := ip.As4()
+		// Reject RFC 6598 CGNAT (100.64.0.0/10) and RFC 2544 benchmark (198.18.0.0/15).
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return false
+		}
+		if b[0] == 198 && (b[1] == 18 || b[1] == 19) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkPublicHost(ctx context.Context, host string) error {
+	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+	defer cancel()
+	ips, err := lookupNetIP(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return errBlockedHost
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return errBlockedHost
+		}
+	}
+	return nil
+}
+
+// Downloaded is a temporary video downloaded from a URL. Call Close to delete its temp directory.
+type Downloaded struct {
+	Name string
+	path string
+	dir  string
+}
+
+func (d *Downloaded) Open() (io.ReadCloser, error) { return os.Open(d.path) }
+
+func (d *Downloaded) Close() error {
+	if d == nil || d.dir == "" {
+		return nil
+	}
+	return os.RemoveAll(d.dir)
+}
+
+// DownloadVideo fetches a video from an allowlisted URL via yt-dlp into a temporary directory.
+func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (*Downloaded, error) {
+	canonicalURL, host, name, err := ParseVideoURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPublicHost(ctx, host); err != nil {
+		return nil, err
+	}
+	bin, err := lookPathYTDLP()
+	if err != nil {
+		return nil, errNoYTDLP
+	}
+	dir, err := os.MkdirTemp(l.TempDir(), "dl-")
+	if err != nil {
+		return nil, err
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+
+	maxSize := fmt.Sprintf("%dM", maxMB)
+	format := fmt.Sprintf(
+		"bestvideo[vcodec^=avc1][filesize<=%[1]s]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best",
+		maxSize,
+	)
+	args := []string{
+		"--ignore-config",
+		"--no-playlist",
+		"--no-playlist-reverse",
+		"--no-part",
+		"--socket-timeout", "20",
+		"--retries", "2",
+		"--fragment-retries", "2",
+		"--max-filesize", maxSize,
+		"-f", format,
+		"--merge-output-format", "mp4",
+		"-o", filepath.Join(dir, "video.%(ext)s"),
+		"--", canonicalURL,
+	}
+	stderr, err := runYTDLP(dlCtx, bin, dir, args)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		if errors.Is(dlCtx.Err(), context.DeadlineExceeded) {
+			return nil, errDownloadSlow
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		slog.WarnContext(ctx, "yt-dlp download failed", "host", host, "err", err, "stderr", stderr)
+		return nil, errDownloadFail
+	}
+	filePath, err := findDownloadedFile(dir)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, errDownloadFail
+	}
+	info, err := os.Stat(filePath)
+	if err != nil || info.Size() == 0 {
+		_ = os.RemoveAll(dir)
+		return nil, errDownloadFail
+	}
+	if info.Size() > int64(maxMB)<<20 {
+		_ = os.RemoveAll(dir)
+		return nil, board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
+	}
+	return &Downloaded{Name: name, path: filePath, dir: dir}, nil
+}
+
+func findDownloadedFile(dir string) (string, error) {
+	for _, ext := range []string{".mp4", ".webm", ".mkv", ".mov"} {
+		p := filepath.Join(dir, "video"+ext)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, nil
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+// execYTDLP kills the whole process group on cancellation so child ffmpeg processes do not linger.
+func execYTDLP(ctx context.Context, bin, dir string, args []string) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &stderr, limit: maxYTDLPStderr}
+	err := cmd.Run()
+	return strings.TrimSpace(stderr.String()), err
+}
+
+type limitedBuffer struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if rem := l.limit - l.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		_, _ = l.buf.Write(p)
+	}
+	return n, nil
+}

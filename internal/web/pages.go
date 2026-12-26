@@ -196,7 +196,10 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 	settings := s.Store.Settings()
 	f := &view.Form{
 		Board: b, ThreadID: threadID, IsStaff: v.staff.RoleOn(b.Slug) >= board.Janitor,
-		Names: settings.Names, Icons: settings.Icons, Stickers: settings.Stickers && settings.StickerPack != "", Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo, MaxFileMB: settings.MaxFileMB,
+		Names: settings.Names, Icons: settings.Icons, Stickers: settings.Stickers && settings.StickerPack != "",
+		Polls: settings.Polls, Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo,
+		URLUploads: settings.URLUploads && settings.Uploads && settings.AudioVideo && b.MaxFiles > 0,
+		MaxFileMB:  settings.MaxFileMB,
 	}
 	if f.IsStaff {
 		return f, nil

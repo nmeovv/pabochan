@@ -134,6 +134,7 @@ func (s *Server) routes() http.Handler {
 	handle("GET /posts/{id}", s.postActions)
 	handle("GET /posts/{id}/embed", s.embed)
 	handle("POST /posts/{id}/react", s.react)
+	handle("POST /posts/{id}/poll", s.votePoll)
 	handle("POST /posts/{id}/report", s.report)
 	handle("POST /posts/{id}/delete", s.deleteOwn)
 	staff("POST /posts/{id}/moderate", s.moderate)

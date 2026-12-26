@@ -433,6 +433,28 @@
   .choices { gap: 0.15rem; }
   .choices button { width: 44px; min-height: 44px; padding: 0; background: var(--surface); color: var(--text); font-size: 1.25rem; }
   .choices small { width: 100%; color: var(--muted); }
+  .poll {
+    display: grid; gap: 0.45rem; width: min(100%, 28rem); margin-top: 0.55rem; padding: 0.65rem 0.75rem;
+    background: var(--raised); border: 1px solid var(--line); border-radius: 0.5rem;
+  }
+  .poll-question { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .poll-options { display: grid; gap: 0.35rem; }
+  .poll-option {
+    display: grid; gap: 0.25rem; width: 100%; min-height: 38px; padding: 0.45rem 0.6rem;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 0.35rem;
+    color: var(--text); font-weight: 400; text-align: left;
+  }
+  .poll-option:hover { border-color: var(--accent); background: var(--mark); filter: none; }
+  .poll-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; width: 100%; }
+  .poll-label { overflow-wrap: anywhere; }
+  .poll-stat { flex: none; color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .poll-bar { width: 100%; height: 6px; border: 0; border-radius: 999px; overflow: hidden; background: var(--line); accent-color: var(--accent); appearance: none; }
+  .poll-bar::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+  .poll-bar::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+  .poll-bar::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
+  .poll-total { margin: 0; color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .thread.closed .poll-option, .preview .poll-option { pointer-events: none; }
+  .url-upload { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; width: 100%; align-items: end; }
   .post-form { width: min(100%, 36rem); padding: 0.8rem 1rem 1rem; background: var(--raised); border: 1px solid var(--line); }
   .narrow .post-form { width: auto; padding: 0; background: none; border: 0; }
   .narrow form + form, form h2:not(:first-child) { width: 100%; padding-top: 1rem; border-top: 1px solid var(--line); }

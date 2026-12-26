@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -36,7 +37,7 @@ type probe struct {
 }
 
 // processAV copies native streams without metadata, or reports convert=true when transcoding is needed.
-func processAV(ctx context.Context, f *board.File, spec format, in, out, poster string) (convert bool, err error) {
+func processAV(ctx context.Context, f *board.File, spec format, in, out, poster string, forceConvert bool) (convert bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, ffmpegTimeout)
 	defer cancel()
 
@@ -44,7 +45,7 @@ func processAV(ctx context.Context, f *board.File, spec format, in, out, poster 
 	if err != nil {
 		return false, err
 	}
-	if needsConvert {
+	if needsConvert || (forceConvert && hasVideo) {
 		return true, nil
 	}
 	args := append(cleanInput(spec, in), "-map", "0:V:0?", "-map", "0:a:0?", "-c", "copy")
@@ -127,17 +128,27 @@ func makePoster(ctx context.Context, f *board.File, spec format, in, poster stri
 }
 
 // encodeMP4 transcodes in to MP4 (H.264/AAC or audio-only) and returns whether the result has video.
-func encodeMP4(ctx context.Context, f *board.File, spec format, in, out string, maxSide int) (bool, error) {
+func encodeMP4(ctx context.Context, f *board.File, spec format, in, out string, maxSide, rotate int) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, encodeTimeout)
 	defer cancel()
 	args := cleanInput(spec, in)
 	if f.Kind == board.KindVideo {
+		var filters []string
+		switch rotate {
+		case 90:
+			filters = append(filters, "transpose=1")
+		case 180:
+			filters = append(filters, "transpose=1", "transpose=1")
+		case 270:
+			filters = append(filters, "transpose=2")
+		}
 		fit := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 		if maxSide > 0 {
 			fit = fmt.Sprintf("scale=w='min(%[1]d,iw)':h='min(%[1]d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", maxSide)
 		}
+		filters = append(filters, fit)
 		args = append(args, "-map", "0:V:0", "-map", "0:a:0?",
-			"-vf", fit, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-threads", "2")
+			"-vf", strings.Join(filters, ","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-threads", "2")
 	} else {
 		args = append(args, "-vn", "-map", "0:a:0")
 	}
@@ -151,8 +162,8 @@ func encodeMP4(ctx context.Context, f *board.File, spec format, in, out string, 
 }
 
 // transcodeAV turns non-native video or audio into MP4 (H.264/AAC) and builds a poster when there is video.
-func transcodeAV(ctx context.Context, f *board.File, spec format, in, out, poster string, maxSide int) error {
-	hasVideo, err := encodeMP4(ctx, f, spec, in, out, maxSide)
+func transcodeAV(ctx context.Context, f *board.File, spec format, in, out, poster string, maxSide, rotate int) error {
+	hasVideo, err := encodeMP4(ctx, f, spec, in, out, maxSide, rotate)
 	if err != nil || !hasVideo {
 		return err
 	}
@@ -165,7 +176,7 @@ func encodeVideo(ctx context.Context, f board.File, in, out string, maxSide int)
 	if f.Ext == mp4Format.ext {
 		spec = mp4Format
 	}
-	_, err := encodeMP4(ctx, &f, spec, in, out, maxSide)
+	_, err := encodeMP4(ctx, &f, spec, in, out, maxSide, 0)
 	return f, err
 }
 

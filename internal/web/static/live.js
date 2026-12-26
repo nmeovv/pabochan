@@ -1,6 +1,6 @@
 import { tr, readStorage, writeStorage } from './ui.js';
 
-export function setupLive(thread, { onPost, onReactions, onRemoved, onRoom, onViewers }) {
+export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRoom, onViewers }) {
   let stream;
   let liveWanted = !!onRoom || readStorage('live') === '1';
   let liveTimer;
@@ -18,6 +18,10 @@ export function setupLive(thread, { onPost, onReactions, onRemoved, onRoom, onVi
     stream.addEventListener('reactions', (event) => {
       const { id, counts } = JSON.parse(event.data);
       onReactions(id, counts);
+    });
+    stream.addEventListener('poll', (event) => {
+      const { id, poll } = JSON.parse(event.data);
+      onPoll?.(id, poll);
     });
     stream.addEventListener('removed', (event) => onRemoved(event.data));
     if (onRoom) {

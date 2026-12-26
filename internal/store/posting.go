@@ -37,6 +37,7 @@ type NewPost struct {
 	Telegram  *TelegramOrigin
 	Room      *NewRoom
 	Video     *board.Video
+	Poll      *board.NewPoll
 }
 
 type Attachment struct {
@@ -221,6 +222,11 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 	}
 	if err := writeLinks(ctx, tx, id, b.Slug, nodes); err != nil {
 		return err
+	}
+	if n.Poll != nil {
+		if err := insertPoll(ctx, tx, id, *n.Poll); err != nil {
+			return err
+		}
 	}
 	if n.ThreadID == 0 {
 		return archiveOverflow(ctx, tx, b)
