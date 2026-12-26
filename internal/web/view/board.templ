@@ -114,17 +114,17 @@ func accentOf(boards []board.Board, slug string) string {
 }
 
 // Cards is the shared part of a catalog and of the home page.
-templ Cards(threads []board.Thread, boards []board.Board, showBoard bool) {
-	if len(threads) == 0 {
+templ Cards(cards []board.Card, boards []board.Board, showBoard bool) {
+	if len(cards) == 0 {
 		<p class="empty">{ tr(ctx, "Тредов пока нет.") }</p>
 	} else {
 		{{ heroSet := false }}
 		<ul class="cards">
-			for i, t := range threads {
+			for i, t := range cards {
 				<li class={ accentOf(boards, t.Board) }>
 					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>
-						if len(t.Posts) > 0 && len(t.Posts[0].Files) > 0 {
-							{{ f := t.Posts[0].Files[0] }}
+						if t.Cover != nil {
+							{{ f := *t.Cover }}
 							{{ priority := !heroSet && !f.Spoiler && f.ThumbName() != "" }}
 							if priority {
 								{{ heroSet = true }}
@@ -140,11 +140,9 @@ templ Cards(threads []board.Thread, boards []board.Board, showBoard bool) {
 							<b class="slug">/{ t.Board }/</b>
 						}
 						<abbr title={ tr(ctx, "Ответов") }>{ tr(ctx, "О") }</abbr>:&nbsp;{ fmt.Sprint(t.Replies()) } <abbr title={ tr(ctx, "Файлов") }>{ tr(ctx, "Ф") }</abbr>:&nbsp;{ fmt.Sprint(t.FileCount) }
-						@threadTags(t)
+						@threadTags(t.Thread)
 					</p>
-					if len(t.Posts) > 0 {
-						<p>{ Excerpt(t.Posts[0].Body, 140) }</p>
-					}
+					<p>{ Excerpt(t.Body, 140) }</p>
 				</li>
 			}
 		</ul>

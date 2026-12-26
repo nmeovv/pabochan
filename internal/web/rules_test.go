@@ -131,11 +131,11 @@ func TestQueryBudget(t *testing.T) {
 		path       string
 		cold, warm int64
 	}{
-		{"/", 6, 0},
-		{"/kpop/", 7, 0},
-		{"/kpop/catalog", 6, 0},
-		{fmt.Sprintf("/kpop/%d", thread), 6, 0},
-		{fmt.Sprintf("/posts/%d/embed", thread), 5, 5},
+		{"/", 2, 0},
+		{"/kpop/", 6, 0},
+		{"/kpop/catalog", 2, 0},
+		{fmt.Sprintf("/kpop/%d", thread), 5, 0},
+		{fmt.Sprintf("/posts/%d/embed", thread), 4, 4},
 		{"/posts/search?q=%D1%81%D0%BB%D0%BE%D0%B2%D0%BE", 1, 1},
 	} {
 		for _, visit := range []struct {
@@ -150,5 +150,27 @@ func TestQueryBudget(t *testing.T) {
 				t.Errorf("%s, %s visit: %d queries, the budget is %d", tt.path, visit.name, got, visit.most)
 			}
 		}
+	}
+
+	queries.n.Store(0)
+	if status, _ := b.post(fmt.Sprintf("/kpop/%d", thread), nil, "body", "ответ"); status != http.StatusCreated {
+		t.Fatalf("reply: %d", status)
+	}
+	if got := queries.n.Load(); got > 10 {
+		t.Errorf("reply without live subscribers: %d queries, want at most 10", got)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/posts/%d/react", s.url, thread), strings.NewReader("emoji=👍"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	queries.n.Store(0)
+	if p := b.do(req); p.status != http.StatusOK {
+		t.Fatalf("reaction: %d", p.status)
+	}
+	if got := queries.n.Load(); got > 10 {
+		t.Errorf("reaction: %d queries, want at most 10", got)
 	}
 }

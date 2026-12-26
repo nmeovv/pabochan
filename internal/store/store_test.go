@@ -320,6 +320,33 @@ func TestBans(t *testing.T) {
 	}
 }
 
+func TestCatalogUsesFirstRemainingFile(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	files := []store.Attachment{
+		{FileID: saveFile(t, s, "a"), Name: "first.jpg", Spoiler: true},
+		{FileID: saveFile(t, s, "b"), Name: "second.jpg"},
+	}
+	duplicate := post(t, s, store.NewPost{Body: "copy", Files: files[:1]})
+	id := post(t, s, store.NewPost{Body: "album", Files: files})
+	check := func(want store.Attachment) {
+		t.Helper()
+		cards, err := s.Catalog(ctx, "kpop", 1)
+		if err != nil || len(cards) != 1 || cards[0].ID != id {
+			t.Fatalf("catalog: %+v, %v", cards, err)
+		}
+		cover := cards[0].Cover
+		if cover == nil || cover.ID != want.FileID || cover.Spoiler != want.Spoiler {
+			t.Fatalf("cover: %+v, want %+v", cover, want)
+		}
+	}
+	check(files[0])
+	if _, err := s.Moderate(ctx, storetest.Admin, duplicate, store.Verdict{Delete: true, BanFiles: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(files[1])
+}
+
 func TestBannedFileDisappears(t *testing.T) {
 	s := storetest.New(t, storetest.Relaxed())
 	storetest.Board(t, s, "kpop", nil)
@@ -608,6 +635,10 @@ func TestMaskedMentions(t *testing.T) {
 	th, err := s.ThreadPage(ctx, id, 0, 10)
 	if err != nil || th.Subject != "@th**e" || th.Posts[0].Body != want {
 		t.Fatalf("thread: %+v %v", th, err)
+	}
+	cards, err := s.Catalog(ctx, board.All, 1)
+	if err != nil || len(cards) != 1 || cards[0].Subject != th.Subject || cards[0].Body != want {
+		t.Fatalf("catalog: %+v %v", cards, err)
 	}
 	for query, count := range map[string]int{"alice_name": 0, "theme": 0, "текст": 1, "@al*******e": 1} {
 		hits, err := s.Search(ctx, board.All, 0, 0, query)

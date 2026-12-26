@@ -49,7 +49,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *visitor) erro
 }
 
 func (s *Server) moderate(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	p, err := s.visiblePost(r, v)
+	p, _, err := s.postTarget(r, v)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (s *Server) moderate(w http.ResponseWriter, r *http.Request, v *visitor) er
 		return err
 	}
 	f := r.PostForm
-	removed, err := s.Posting.Moderate(r.Context(), v.staff, p.ID, store.Verdict{
+	removed, err := s.Posting.Moderate(r.Context(), v.staff, p.PostID, store.Verdict{
 		Delete:    checked(f, "delete"),
 		DeleteAll: checked(f, "delete_all"),
 		BanFiles:  checked(f, "ban_files"),

@@ -83,6 +83,12 @@ func (h *Hub) drop(threadID int64, sub *subscriber) {
 	close(sub.events)
 }
 
+func (h *Hub) HasSubscribers(threadID int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.threads[threadID]) != 0
+}
+
 // Posted shares one render among readers of each language.
 func (h *Hub) Posted(p board.Post) {
 	h.mu.Lock()
@@ -105,20 +111,19 @@ func (h *Hub) Posted(p board.Post) {
 	}
 }
 
-func (h *Hub) Reacted(p board.Post) {
-	counts := p.Reactions
+func (h *Hub) Reacted(p board.Link, counts []board.Reaction) {
 	if counts == nil {
 		counts = []board.Reaction{}
 	}
-	data, _ := json.Marshal(map[string]any{"id": p.ID, "counts": counts})
+	data, _ := json.Marshal(map[string]any{"id": p.PostID, "counts": counts})
 	h.send(p.ThreadID, Event{Name: "reactions", Data: string(data)})
 }
 
-func (h *Hub) PollVoted(p board.Post) {
-	if p.Poll == nil {
+func (h *Hub) PollVoted(p board.Link, poll *board.Poll) {
+	if poll == nil {
 		return
 	}
-	data, _ := json.Marshal(map[string]any{"id": p.ID, "poll": p.Poll})
+	data, _ := json.Marshal(map[string]any{"id": p.PostID, "poll": poll})
 	h.send(p.ThreadID, Event{Name: "poll", Data: string(data)})
 }
 

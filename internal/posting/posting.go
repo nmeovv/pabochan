@@ -44,18 +44,18 @@ func (s *Service) Check(ctx context.Context, n store.NewPost, uploads []Upload) 
 }
 
 // Create refuses the whole post if any attachment fails.
-func (s *Service) Create(ctx context.Context, n store.NewPost, uploads []Upload) (board.Post, error) {
+func (s *Service) Create(ctx context.Context, n store.NewPost, uploads []Upload) (board.Link, error) {
 	return s.create(ctx, n, uploads, nil)
 }
 
 // CreateFromChat lets the bot replace a permanent refusal with an updated body.
-func (s *Service) CreateFromChat(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Post, error) {
+func (s *Service) CreateFromChat(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Link, error) {
 	return s.create(ctx, n, uploads, note)
 }
 
-func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Post, error) {
+func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Link, error) {
 	if err := s.prepare(ctx, &n, uploads); err != nil {
-		return board.Post{}, err
+		return board.Link{}, err
 	}
 	mediaCount := countMedia(n, uploads)
 	// Chat messages have no deadline: nobody waits for them, and a long album must not be lost.
@@ -68,7 +68,7 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 		id, name, err := s.saveFile(ctx, u, n.Telegram != nil)
 		if err != nil {
 			if errors.Is(err, media.ErrBusy) {
-				return board.Post{}, err
+				return board.Link{}, err
 			}
 			if note != nil {
 				if body, ok := note(u.Name, err); ok {
@@ -77,7 +77,7 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 					continue
 				}
 			}
-			return board.Post{}, err
+			return board.Link{}, err
 		}
 		n.Files = append(n.Files, store.Attachment{FileID: id, Name: name, Spoiler: u.Spoiler})
 	}
@@ -87,20 +87,24 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 			contentCount++
 		}
 		if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, contentCount); err != nil {
-			return board.Post{}, err
+			return board.Link{}, err
 		}
 	}
 	id, err := s.store.CreatePost(ctx, n)
 	if err != nil {
-		return board.Post{}, err
+		return board.Link{}, err
+	}
+	link := board.Link{PostID: id, ThreadID: cmp.Or(n.ThreadID, id), Board: n.Board}
+	if !s.hub.HasSubscribers(link.ThreadID) {
+		return link, nil
 	}
 	post, err := s.store.Post(ctx, id)
 	if err != nil {
 		slog.ErrorContext(ctx, "read a new post back", "post", id, "err", err)
-		return board.Post{ID: id, ThreadID: cmp.Or(n.ThreadID, id), Board: n.Board}, nil
+		return link, nil
 	}
 	s.hub.Posted(post)
-	return post, nil
+	return link, nil
 }
 
 func countMedia(n store.NewPost, uploads []Upload) int {
@@ -172,44 +176,38 @@ func (s *Service) checkUploads(ctx context.Context, slug string, uploads []Uploa
 	return nil
 }
 
-// React toggles a site visitor's reaction and broadcasts the updated post.
-func (s *Service) React(ctx context.Context, postID int64, poster []byte, emoji string) (board.Post, error) {
-	if err := s.store.React(ctx, postID, poster, emoji); err != nil {
-		return board.Post{}, err
+func (s *Service) React(ctx context.Context, post board.Link, poster []byte, emoji string) ([]board.Reaction, error) {
+	if err := s.store.React(ctx, post.PostID, poster, emoji); err != nil {
+		return nil, err
 	}
-	post, err := s.store.Post(ctx, postID)
-	if err != nil {
-		return board.Post{}, err
-	}
-	s.hub.Reacted(post)
-	return post, nil
+	return s.broadcastReactions(ctx, post)
 }
 
-func (s *Service) VotePoll(ctx context.Context, postID, optionID int64, actor []byte) (board.Post, error) {
-	if err := s.store.VotePoll(ctx, postID, optionID, actor); err != nil {
-		return board.Post{}, err
+func (s *Service) broadcastReactions(ctx context.Context, post board.Link) ([]board.Reaction, error) {
+	counts, err := s.store.Reactions(ctx, post.PostID)
+	if err == nil {
+		s.hub.Reacted(post, counts)
 	}
-	post, err := s.store.Post(ctx, postID)
-	if err != nil {
-		return board.Post{}, err
-	}
-	s.hub.PollVoted(post)
-	return post, nil
+	return counts, err
 }
 
-// ChatReactions applies Telegram chat reactions and broadcasts the updated post.
+func (s *Service) VotePoll(ctx context.Context, post board.Link, optionID int64, actor []byte) (*board.Poll, error) {
+	if err := s.store.VotePoll(ctx, post.PostID, optionID, actor); err != nil {
+		return nil, err
+	}
+	poll, err := s.store.Poll(ctx, post.PostID)
+	if err == nil {
+		s.hub.PollVoted(post, poll)
+	}
+	return poll, err
+}
+
 func (s *Service) ChatReactions(ctx context.Context, chatID, messageID int64, actor []byte, counts map[string]int) error {
-	id, err := s.store.ChatReactions(ctx, chatID, messageID, actor, counts)
-	if err != nil || id == 0 {
+	post, err := s.store.ChatReactions(ctx, chatID, messageID, actor, counts)
+	if err != nil || !s.hub.HasSubscribers(post.ThreadID) {
 		return err
 	}
-	post, err := s.store.Post(ctx, id)
-	if errors.Is(err, board.ErrNotFound) {
-		return nil
-	}
-	if err == nil {
-		s.hub.Reacted(post)
-	}
+	_, err = s.broadcastReactions(ctx, post)
 	return err
 }
 
