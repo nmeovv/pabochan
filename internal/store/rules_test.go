@@ -41,7 +41,7 @@ var pastTx = map[string]string{
 	"AddVideo":           "the room panel is not cached",
 	"AddPlaylist":        "the room panel is not cached",
 	"ClearQueue":         "the room panel is not cached",
-	"ShuffleQueue":       "the room panel is not cached",
+	"ShuffleOwnVideos":   "the room panel is not cached",
 	"MoveVideo":          "the room panel is not cached",
 	"SkipVideo":          "the room panel is not cached",
 	"UpVideo":            "the room panel is not cached",

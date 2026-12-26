@@ -369,7 +369,6 @@ try {
       contentType: 'image/png',
       body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
     }));
-    // A captcha that is hidden while captcha.js still loads must stay hidden.
     const captchaScript = Promise.withResolvers();
     await page.route('**/captcha.js', async (route) => {
       await captchaScript.promise;

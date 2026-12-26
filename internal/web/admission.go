@@ -41,13 +41,12 @@ func (d *admission) challenge(ctx context.Context, v *visitor, b board.Board, ne
 	return d.captcha.Issue(), nil
 }
 
-// admit returns the attempt it remembers. The caller must release it if the post is not created.
-func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, a *attempt, err error) {
+func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, releaseOnFailure *attempt, err error) {
 	settings := d.store.Settings()
 	if v.staff.RoleOn(b.Slug) >= board.Janitor || !settings.Captcha {
 		return false, nil, nil
 	}
-	a = &attempt{
+	a := &attempt{
 		actor: string(v.actor), subnet: string(v.subnet), poster: string(v.poster),
 		text: textKey(d.hasher, body), thread: newThread, newcomer: v.newcomer,
 	}
@@ -83,7 +82,6 @@ func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread 
 
 func (d *admission) release(a *attempt) { d.risk.forget(a) }
 
-// checkHoneypot refuses a form with the hidden field filled in. The adaptive captcha adds to the score instead.
 func (d *admission) checkHoneypot(r *http.Request) error {
 	if honeypotFilled(r) && !d.store.Settings().Adaptive() {
 		return board.Invalid("Не удалось отправить пост.")
@@ -111,7 +109,6 @@ func (d *admission) score(r *http.Request, a *attempt) (reasons []string, score 
 
 func (d *admission) newStamp() string { return d.hasher.Stamp(time.Now()) }
 
-// stampAfterError keeps a fresh stamp, because a second try right after an error is not a bot in a hurry.
 func (d *admission) stampAfterError(r *http.Request) string {
 	if _, ok := d.freshStamp(r); ok {
 		return r.PostFormValue("form_ts")

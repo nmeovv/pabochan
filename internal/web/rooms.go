@@ -235,7 +235,7 @@ func (s *Server) clearQueue(w http.ResponseWriter, r *http.Request, v *visitor) 
 
 func (s *Server) shuffleQueue(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	return s.roomAction(w, r, v, func(id int64) error {
-		return s.Rooms.ShuffleQueue(r.Context(), id, v.inRoom())
+		return s.Rooms.ShuffleOwnVideos(r.Context(), id, v.inRoom())
 	})
 }
 

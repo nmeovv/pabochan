@@ -100,7 +100,6 @@ func TestCheckPublicHostSSRF(t *testing.T) {
 	}
 }
 
-// downloads replaces DNS and yt-dlp: every video is a file with these bytes.
 func downloads(lib *Library, video []byte) {
 	lib.lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil

@@ -170,7 +170,6 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-// signAndSpendCaptcha runs write for a signed and admitted post. A failed write is forgotten, so sending it again is not a duplicate.
 func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {

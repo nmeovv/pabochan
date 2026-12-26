@@ -481,7 +481,6 @@ if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
 function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
-  // Hiding works without the module. It is repeated below to undo a show that still waits for the module.
   if (!id) box.hidden = box.disabled = true;
   if (id || captchaMod) loadCaptcha().then((captcha) => captcha.setCaptcha(form, id));
 }

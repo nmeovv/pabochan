@@ -22,7 +22,6 @@ function writeStorage(key, value) {
 
 const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
 
-// Only HTML rendered by our own server goes through here.
 function fromServer(html) {
   const template = document.createElement('template');
   template.innerHTML = policy ? policy.createHTML(html) : html;

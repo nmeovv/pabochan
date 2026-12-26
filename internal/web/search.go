@@ -15,7 +15,6 @@ import (
 
 const searchTimeout = 3 * time.Second
 
-// boundedSearch limits how often a visitor searches, how many searches run at once and how long one takes.
 func (s *Server) boundedSearch(ctx context.Context, v *visitor, find func(context.Context) error) error {
 	if !s.searches.allow(v.actor) {
 		return tooManyRequests

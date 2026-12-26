@@ -53,7 +53,6 @@ type Library struct {
 	jobs      *semaphore.Weighted
 	encodes   *semaphore.Weighted
 
-	// Tests replace DNS and yt-dlp.
 	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	lookPath    func(file string) (string, error)
 	runYTDLP    func(ctx context.Context, bin, dir string, args []string) (stderr string, err error)

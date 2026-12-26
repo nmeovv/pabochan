@@ -349,7 +349,6 @@ func TestShuffleKeepsTurnsAndOtherVideos(t *testing.T) {
 		}
 		return all, hosts, guests
 	}
-	// A pinned video gives the queue different ranks.
 	q := view(t, s, room, host).Queue
 	if err := s.MoveVideo(ctx, room, q[len(q)-1].ID, host, "top", false); err != nil {
 		t.Fatal(err)
@@ -357,7 +356,7 @@ func TestShuffleKeepsTurnsAndOtherVideos(t *testing.T) {
 	before, hosts, guests := queue()
 	changed := false
 	for range 20 {
-		if err := s.ShuffleQueue(ctx, room, host); err != nil {
+		if err := s.ShuffleOwnVideos(ctx, room, host); err != nil {
 			t.Fatal(err)
 		}
 		after, nowHosts, nowGuests := queue()
@@ -382,11 +381,39 @@ func TestShuffleKeepsTurnsAndOtherVideos(t *testing.T) {
 		t.Errorf("the playing video changed to %s", v.Video)
 	}
 	_, hosts, _ = queue()
-	if err := s.ShuffleQueue(ctx, room, guest); err != nil {
+	if err := s.ShuffleOwnVideos(ctx, room, guest); err != nil {
 		t.Fatal(err)
 	}
 	if _, after, _ := queue(); !slices.Equal(after, hosts) {
 		t.Errorf("a guest changed the host's order: %v, want %v", after, hosts)
+	}
+}
+
+func TestShuffleKeepsTurnsOfOnePersonOnTwoAddresses(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("alice")
+	home := store.RoomActor{Actor: []byte("home"), Poster: host.Poster}
+	phone := store.RoomActor{Actor: []byte("phone"), Poster: host.Poster}
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, home, "h1", "h2", "h3")
+	mustAdd(t, s, room, phone, "p1", "p2", "p3")
+	addresses := func() (all string) {
+		for _, q := range view(t, s, room, home).Queue {
+			all += q.Video[:1]
+		}
+		return all
+	}
+	want := addresses()
+	for range 20 {
+		if err := s.ShuffleOwnVideos(ctx, room, home); err != nil {
+			t.Fatal(err)
+		}
+		if got := addresses(); got != want {
+			t.Fatalf("turns changed: %s, want %s", got, want)
+		}
 	}
 }
 
