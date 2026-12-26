@@ -103,12 +103,19 @@ if (gallery) {
 const topBar = document.querySelector('.top');
 const narrow = matchMedia('(width < 46rem)');
 let lastScroll = scrollY;
+let scrollFrame = 0;
 addEventListener('scroll', () => {
-  if (!narrow.matches) return;
-  root.classList.toggle('at-end', atEnd());
-  if ((scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
-  topBar.classList.toggle('away', scrollY > topBar.offsetHeight && scrollY > lastScroll);
-  lastScroll = scrollY;
+  if (!narrow.matches || scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const y = scrollY;
+    const end = atEnd();
+    const barHeight = topBar.offsetHeight;
+    root.classList.toggle('at-end', end);
+    if (y > 0 && Math.abs(y - lastScroll) < 6) return;
+    topBar.classList.toggle('away', y > barHeight && y > lastScroll);
+    lastScroll = y;
+  });
 }, { passive: true });
 
 const roomsLink = document.querySelector('.rooms-link');
@@ -163,9 +170,9 @@ function setupFeed() {
     latest();
   };
 
-  // Lazy thumbnails can grow after the initial scroll or a live update.
   let following = false;
-  document.addEventListener('scroll', () => { following = atEnd(); }, { capture: true, passive: true });
+  const feed = chatBox || document;
+  feed.addEventListener('scroll', () => { following = atEnd(); }, { passive: true });
   new ResizeObserver(() => {
     if (following && !document.hidden && !unread) latest();
   }).observe(thread);
@@ -445,6 +452,7 @@ function removePost(id) {
   fetched.delete(String(id));
   const post = document.getElementById('p' + id);
   if (!post) return;
+  playersMod?.then(({ removePlayers }) => removePlayers(post));
   post.remove();
   changeCount(-1);
   for (const link of document.querySelectorAll(`.replies [data-ref="${id}"]`)) link.remove();
@@ -467,7 +475,8 @@ function markRead() {
   document.title = title;
 }
 document.addEventListener('visibilitychange', markRead);
-document.addEventListener('scroll', markRead, { capture: true, passive: true });
+document.addEventListener('scroll', markRead, { passive: true });
+chatBox?.addEventListener('scroll', markRead, { passive: true });
 
 let captchaMod;
 function loadCaptcha() {
@@ -636,10 +645,11 @@ if (thread && 'live' in thread.dataset) {
 const catalogFilter = document.querySelector('[data-catalog-filter]');
 if (catalogFilter) {
   catalogFilter.hidden = false;
+  const items = [...document.querySelectorAll('.cards > li, .artists > li')].map((card) => [card, card.textContent.toLowerCase()]);
   catalogFilter.addEventListener('input', () => {
     const q = catalogFilter.value.trim().toLowerCase();
-    for (const card of document.querySelectorAll('.cards > li, .artists > li')) {
-      card.hidden = Boolean(q) && !card.textContent.toLowerCase().includes(q);
+    for (const [card, text] of items) {
+      card.hidden = Boolean(q) && !text.includes(q);
     }
   });
 }

@@ -235,24 +235,29 @@ export function setupRoom(el, fromServer) {
   };
   rotate.onclick = () => player.rotate();
 
+  let queueObserver;
   function showMore(link) {
     queueRows = Number(link.dataset.moreQueue);
     refresh();
   }
   function loadOnScroll() {
+    queueObserver?.disconnect();
+    queueObserver = null;
     const more = queue.querySelector('[data-more-queue]');
     if (!more) return;
-    const observer = new IntersectionObserver(([{ isIntersecting }]) => {
-      if (!isIntersecting) return;
+    queueObserver = new IntersectionObserver(([{ isIntersecting }], observer) => {
+      if (observer !== queueObserver || !isIntersecting) return;
       observer.disconnect();
+      queueObserver = null;
       showMore(more);
     }, { root: queue, rootMargin: '0px 0px 400px' });
-    observer.observe(more);
+    queueObserver.observe(more);
   }
 
   let loading = false;
   let stale = false;
   let timer;
+  let lastPanelHTML;
   async function refresh() {
     clearTimeout(timer);
     timer = null;
@@ -265,7 +270,9 @@ export function setupRoom(el, fromServer) {
       const response = await fetch(`/rooms/${el.dataset.room}/panel?queue=${queueRows}`);
       if (response.status === 404) location.reload();
       if (!response.ok) return;
-      const [nextPanel, nextQueue] = fromServer(await response.text()).children;
+      const html = await response.text();
+      if (html === lastPanelHTML) return;
+      const [nextPanel, nextQueue] = fromServer(html).children;
       const { key } = document.activeElement.dataset;
       panel.replaceWith(nextPanel);
       const scrollTop = queue.scrollTop;
@@ -279,6 +286,7 @@ export function setupRoom(el, fromServer) {
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
       player.restartClock(panel.dataset);
       showWatchButton();
+      lastPanelHTML = html;
     } catch {
     } finally {
       loading = false;

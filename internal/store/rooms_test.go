@@ -450,3 +450,29 @@ func TestRoomsStayApart(t *testing.T) {
 		t.Errorf("after off and on: %+v %v", rooms, err)
 	}
 }
+
+func TestRoomQueueDoesNotInvalidatePages(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("host")
+	mine, err := s.CreatePost(ctx, store.NewPost{
+		Board: board.RoomsSlug, Subject: "Room", Body: "https://youtu.be/a1",
+		Actor: host.Actor, Poster: host.Poster,
+		Room:  &store.NewRoom{MaxSeconds: 3600},
+		Video: &board.Video{Video: "a1", Title: "a1", Seconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Changes()
+	mustAdd(t, s, mine, host, "a2", "a3")
+	q := view(t, s, mine, host).Queue
+	if err := s.MoveVideo(ctx, mine, q[1].ID, host, "up", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearQueue(ctx, mine, host); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Changes(); got != before {
+		t.Fatalf("queue edits bumped changes from %d to %d", before, got)
+	}
+}
