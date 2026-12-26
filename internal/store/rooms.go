@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,7 @@ const (
 	roomsPerPerson = 1
 
 	roomFull         = board.Invalid("В очереди уже три ваших видео. Подождите, пока одно из них начнётся.")
-	roomRepeat       = board.Invalid("Это видео уже в очереди или играло меньше часа назад.")
+	roomRepeat       = board.Invalid("Это видео уже в очереди или недавно играло. Ведущий комнаты ограничил повторы.")
 	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
 	roomHostOnly     = board.Invalid("В этой комнате видео ставит только ведущий.")
 	roomPlaylistHost = board.Invalid("Загружать плейлисты может только ведущий комнаты.")
@@ -30,8 +31,9 @@ const (
 )
 
 type NewRoom struct {
-	HostOnly   bool
-	MaxSeconds int
+	HostOnly      bool
+	MaxSeconds    int
+	RepeatSeconds int
 }
 
 type RoomActor struct {
@@ -49,7 +51,7 @@ func (s *Store) roomQuery(archived bool) string {
 	if archived {
 		state = "IS NOT NULL"
 	}
-	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds,
+	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds, r.repeat_seconds,
 		r.paused_at IS NOT NULL AS paused, r.idle, r.active_at,
 		` + s.visibleText("op.author") + ` AS host, op.tripcode AS host_trip,
 		queue.queued, queue.newest_queued,
@@ -70,7 +72,7 @@ func (s *Store) roomQuery(archived bool) string {
 
 const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine, q.prev_id, q.next_id FROM (
 		SELECT v.*, coalesce(v.poster = $2, false) AS mine,
-			row_number() OVER (PARTITION BY v.actor ORDER BY v.position, v.id) AS turn,
+			row_number() OVER (PARTITION BY v.actor, greatest(v.rank, 0) ORDER BY v.position, v.id) AS turn,
 			lag(v.id, 1, 0) OVER owner AS prev_id, lead(v.id, 1, 0) OVER owner AS next_id,
 			played.last
 		FROM room_videos v
@@ -79,8 +81,8 @@ const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcod
 			WHERE room_id = $1 AND plays_from IS NOT NULL GROUP BY actor
 		) played ON played.actor = v.actor
 		WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
-		WINDOW owner AS (PARTITION BY v.actor, v.poster ORDER BY v.position, v.id)) q
-	ORDER BY q.turn, q.last NULLS FIRST, q.position, q.id`
+		WINDOW owner AS (PARTITION BY v.actor, v.poster ORDER BY v.rank, v.position, v.id)) q
+	ORDER BY q.rank, q.turn, q.last NULLS FIRST, q.position, q.id`
 
 func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
 	return list[board.Room](ctx, s.pool, s.roomQuery(false)+` ORDER BY r.id DESC`)
@@ -146,22 +148,23 @@ func createRoom(ctx context.Context, tx pgx.Tx, id int64, n NewPost) error {
 	if open >= roomsPerPerson && n.Staff.RoleOn(board.RoomsSlug) < board.Moderator {
 		return roomTaken
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO rooms (id, host_poster, host_only, max_seconds) VALUES ($1, $2, $3, $4)`,
-		id, n.Poster, n.Room.HostOnly, n.Room.MaxSeconds)
+	_, err = tx.Exec(ctx, `INSERT INTO rooms (id, host_poster, host_only, max_seconds, repeat_seconds) VALUES ($1, $2, $3, $4, $5)`,
+		id, n.Poster, n.Room.HostOnly, n.Room.MaxSeconds, n.Room.RepeatSeconds)
 	return err
 }
 
 func lockRoom(ctx context.Context, tx pgx.Tx, id int64) (roomState, error) {
-	return one[roomState](ctx, tx, `SELECT r.host_poster, r.host_only, r.max_seconds,
+	return one[roomState](ctx, tx, `SELECT r.host_poster, r.host_only, r.max_seconds, r.repeat_seconds,
 		coalesce((SELECT id FROM room_videos WHERE room_id = r.id AND state = 'playing'), 0) AS playing_id
 		FROM rooms r JOIN threads t ON t.id = r.id WHERE r.id = $1 AND t.archived_at IS NULL FOR UPDATE OF r`, id)
 }
 
 type roomState struct {
-	HostPoster []byte
-	HostOnly   bool
-	MaxSeconds int
-	PlayingID  int64
+	HostPoster    []byte
+	HostOnly      bool
+	MaxSeconds    int
+	RepeatSeconds int
+	PlayingID     int64
 }
 
 func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
@@ -240,15 +243,17 @@ func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, 
 		}
 		return 0, roomFull
 	}
-	recent, err := list[struct{ Video string }](ctx, tx, `SELECT video FROM room_videos WHERE room_id = $1
-		AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL))
-			OR (state = 'played' AND plays_from > now() - interval '1 hour'))`, roomID)
-	if err != nil {
-		return 0, err
-	}
-	blocked := make(map[string]bool, len(recent))
-	for _, item := range recent {
-		blocked[item.Video] = true
+	blocked := map[string]bool{}
+	if r.RepeatSeconds > 0 {
+		recent, err := list[struct{ Video string }](ctx, tx, `SELECT video FROM room_videos WHERE room_id = $1
+			AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL))
+				OR (state = 'played' AND plays_from > now() - make_interval(secs => $2)))`, roomID, r.RepeatSeconds)
+		if err != nil {
+			return 0, err
+		}
+		for _, item := range recent {
+			blocked[item.Video] = true
+		}
 	}
 	var ready []board.Video
 	for _, v := range videos {
@@ -267,7 +272,7 @@ func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, 
 			}
 			continue
 		}
-		blocked[v.Video] = true
+		blocked[v.Video] = r.RepeatSeconds > 0
 		ready = append(ready, v)
 	}
 	if len(ready) == 0 {
@@ -332,33 +337,87 @@ func (s *Store) EndVideo(ctx context.Context, r board.Room) error {
 	})
 }
 
-func (s *Store) MoveVideo(ctx context.Context, roomID, videoID int64, by RoomActor, dir string) error {
+// MoveVideo lets the host and moderators reorder the whole queue. Others, and anyone with own set, only swap turns among their videos.
+func (s *Store) MoveVideo(ctx context.Context, roomID, videoID int64, by RoomActor, dir string, own bool) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		r, err := lockRoom(ctx, tx, roomID)
 		if err != nil {
 			return err
 		}
-		v, err := one[board.QueuedVideo](ctx, tx, `SELECT * FROM (`+roomQueue+`) queue WHERE id = $3`, roomID, by.Poster, videoID)
+		queue, err := list[board.QueuedVideo](ctx, tx, roomQueue, roomID, by.Poster)
 		if err != nil {
 			return err
 		}
-		if !v.Mine && !by.hosts(r.HostPoster) && !by.moderates() {
+		from := slices.IndexFunc(queue, func(v board.QueuedVideo) bool { return v.ID == videoID })
+		if from < 0 {
+			return board.ErrNotFound
+		}
+		manages := by.hosts(r.HostPoster) || by.moderates()
+		if !queue[from].Mine && !manages {
 			return board.ErrForbidden
 		}
-		var other int64
+		whole := manages && !own
+		var ids []int64
+		if whole {
+			for _, v := range queue {
+				ids = append(ids, v.ID)
+			}
+		} else {
+			ids = ownerQueue(queue, queue[from])
+			from = slices.Index(ids, videoID)
+		}
+		to := -1
 		switch dir {
 		case "up":
-			other = v.PrevID
+			to = from - 1
 		case "down":
-			other = v.NextID
+			to = from + 1
+		case "top":
+			to = 0
+		case "bottom":
+			to = len(ids) - 1
 		}
-		if other == 0 {
+		if to < 0 || to >= len(ids) || to == from {
 			return board.Invalid("Видео нельзя переместить в эту сторону.")
 		}
-		_, err = tx.Exec(ctx, `UPDATE room_videos v SET position = other.position FROM room_videos other
-			WHERE v.id IN ($1, $2) AND other.id IN ($1, $2) AND v.id <> other.id`, videoID, other)
+		if whole && dir == "bottom" {
+			_, err = tx.Exec(ctx, `UPDATE room_videos SET rank = (SELECT greatest(max(rank), 0) + 1 FROM room_videos
+				WHERE room_id = $1 AND state = 'queued') WHERE id = $2`, roomID, videoID)
+			return err
+		}
+		moved := slices.Insert(slices.Delete(slices.Clone(ids), from, from+1), to, videoID)
+		if whole {
+			return pinToFront(ctx, tx, roomID, moved[:to+1])
+		}
+		_, err = tx.Exec(ctx, `UPDATE room_videos v SET rank = place.rank, position = place.position
+			FROM unnest($1::bigint[], $2::bigint[]) AS m(id, place) JOIN room_videos place ON place.id = m.place
+			WHERE v.id = m.id`, moved, ids)
 		return err
 	})
+}
+
+func pinToFront(ctx context.Context, tx pgx.Tx, roomID int64, videos []int64) error {
+	_, err := tx.Exec(ctx, `UPDATE room_videos v SET rank = low.rank - cardinality($2::bigint[]) + m.ord - 1
+		FROM unnest($2::bigint[]) WITH ORDINALITY AS m(id, ord),
+			(SELECT least(min(rank), 0) AS rank FROM room_videos WHERE room_id = $1 AND state = 'queued') low
+		WHERE v.id = m.id`, roomID, videos)
+	return err
+}
+
+func ownerQueue(queue []board.QueuedVideo, v board.QueuedVideo) []int64 {
+	byID := make(map[int64]board.QueuedVideo, len(queue))
+	for _, q := range queue {
+		byID[q.ID] = q
+	}
+	for v.PrevID != 0 {
+		v = byID[v.PrevID]
+	}
+	ids := []int64{v.ID}
+	for v.NextID != 0 {
+		v = byID[v.NextID]
+		ids = append(ids, v.ID)
+	}
+	return ids
 }
 
 func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomActor, audience board.Audience) error {
@@ -513,7 +572,8 @@ func (s *Store) UpdateRoom(ctx context.Context, id int64, by RoomActor, name str
 		if _, err := tx.Exec(ctx, `UPDATE threads SET subject = $2 WHERE id = $1 AND `+maskedName+` <> $2`, id, name); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE rooms SET host_only = $2, max_seconds = $3 WHERE id = $1`, id, n.HostOnly, n.MaxSeconds)
+		_, err := tx.Exec(ctx, `UPDATE rooms SET host_only = $2, max_seconds = $3, repeat_seconds = $4 WHERE id = $1`,
+			id, n.HostOnly, n.MaxSeconds, n.RepeatSeconds)
 		return err
 	})
 }

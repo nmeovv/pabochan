@@ -54,6 +54,7 @@ jobs:
       - run: make browser
 
   image:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     needs: [lint, test]
@@ -68,7 +69,7 @@ jobs:
           load: true
           tags: chan:scan
           cache-from: type=gha
-          cache-to: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'type=gha,mode=max' || '' }}
+          cache-to: type=gha,mode=max
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: chan:scan
@@ -90,13 +91,11 @@ jobs:
           if scripts/restore-check.sh "$copy"; then exit 1; fi
           docker compose down -v
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           push: true
           tags: ghcr.io/${{ github.repository }}:latest,ghcr.io/${{ github.repository }}:sha-${{ github.sha }}

@@ -19,45 +19,58 @@ export function resume(media) {
   media.ontimeupdate = media.onpause = media.onended = save;
 }
 
-export function preview(link) {
-  if (!link.matches(':hover') || document.querySelector('dialog.viewer')) return;
-  document.querySelectorAll('.media-preview').forEach((el) => {
-    el.pause?.();
-    el.remove();
-  });
-  const media = mediaFor(link, true);
+let closePreview;
+
+export function preview(target) {
+  if (!target.matches(':hover') || document.querySelector('dialog.viewer')) return;
+  closePreview?.();
+  const thumb = target.querySelector('img');
+  const video = target.dataset.expand === 'video' ? target.href : target.dataset.preview;
+  const media = document.createElement(video ? 'video' : 'img');
   media.className = 'media-preview';
-  const thumb = link.querySelector('img');
-  const box = thumb.getBoundingClientRect();
-  const left = box.left > innerWidth - box.right;
-  media.classList.toggle('left', left);
-  const width = Number(link.dataset.width) || thumb.width;
-  const height = Number(link.dataset.height) || thumb.height;
-  const free = (left ? box.left : innerWidth - box.right) - 16;
-  const scale = Math.min(1, free / width, (innerHeight - 16) / height);
-  media.style.width = `${width * scale}px`;
-  media.style.height = `${height * scale}px`;
-  if (media.matches('video')) media.poster = thumb.src;
-  else media.style.backgroundImage = `url("${thumb.src}")`;
-  document.body.append(media);
-  const close = () => {
+  const fit = (width, height) => {
+    const scale = Math.min(1, (innerWidth - 16) / width, (innerHeight - 16) / height);
+    media.style.width = `${width * scale}px`;
+    media.style.height = `${height * scale}px`;
+  };
+  fit(Number(target.dataset.width) || thumb.naturalWidth || thumb.width, Number(target.dataset.height) || thumb.naturalHeight || thumb.height);
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  const close = closePreview = () => {
+    listeners.abort();
     media.pause?.();
     media.remove();
-    link.removeEventListener('pointerleave', close);
-    link.removeEventListener('click', close);
   };
-  link.addEventListener('pointerleave', close);
-  link.addEventListener('click', close);
+  target.addEventListener('pointerleave', close, { signal });
+  target.addEventListener('click', close, { signal });
+  addEventListener('blur', close, { signal });
+  const closeIfTargetRemoved = () => { if (!target.isConnected) close(); };
+  document.addEventListener('pointerover', closeIfTargetRemoved, { signal });
   media.onerror = close;
+  if (video) {
+    Object.assign(media, { poster: thumb.src, volume: 0.5, loop: true, playsInline: true });
+    media.onloadedmetadata = () => fit(media.videoWidth || thumb.width, media.videoHeight || thumb.height);
+  } else {
+    media.onload = () => { if (!target.dataset.width) fit(media.naturalWidth, media.naturalHeight); };
+    media.style.backgroundImage = `url("${thumb.src}")`;
+  }
+  media.src = video || target.href || thumb.src;
+  document.body.append(media);
+  // Browsers refuse sound until the visitor has clicked somewhere on the page.
+  if (video) media.play().catch((error) => {
+    if (signal.aborted || error.name !== 'NotAllowedError') return;
+    media.muted = true;
+    media.play().catch(() => {});
+  });
 }
 
-function mediaFor(link, hovering = false) {
+function mediaFor(link) {
   const video = link.dataset.expand === 'video';
   const media = document.createElement(video ? 'video' : 'img');
   if (video) {
-    Object.assign(media, { controls: !hovering, muted: hovering, autoplay: true, loop: true, playsInline: true });
-    if (!hovering) media.onloadedmetadata = () => resume(media);
-  } else if (!hovering) media.alt = link.closest('figure').querySelector('figcaption a').textContent;
+    Object.assign(media, { controls: true, autoplay: true, loop: true, playsInline: true });
+    media.onloadedmetadata = () => resume(media);
+  } else media.alt = link.closest('figure').querySelector('figcaption a').textContent;
   media.src = link.href;
   return media;
 }

@@ -108,6 +108,7 @@ type RoomForm struct {
 	Link           string
 	HostOnly       bool
 	MaxSeconds     int
+	RepeatSeconds  int
 	AllowPlaylists bool
 	Playlist       bool
 }

@@ -168,7 +168,7 @@
   .queue-panel { padding-top: 0.5rem; border-top: 1px solid var(--line); }
   .room > .screen:empty { display: none; }
   .room > .screen:empty + [data-room-panel], .room > .screen + [data-room-panel] > .poster { margin-top: 0; }
-  .room:has(> .screen iframe) .poster { display: none; }
+  .room:has(> .screen:not(.waiting) iframe) .poster { display: none; }
   .room .screen { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: #101113; color: #e0e3e7; text-align: center; }
   .room .screen > * { grid-area: 1 / 1; }
   .room .screen :is(iframe, img, .blank) { width: 100%; height: 100%; border: 0; object-fit: cover; }
@@ -502,6 +502,11 @@
   .narrow form + form, form h2:not(:first-child) { width: 100%; padding-top: 1rem; border-top: 1px solid var(--line); }
   .bar [data-open-queue] { display: none; }
   .room:has(.queue-dialog) [data-open-queue] { display: inline-flex; white-space: pre; }
+  .queue .moves { display: flex; flex: none; }
+  .queue .moves svg { width: 16px; height: 16px; }
+  .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] [data-edge] { visibility: hidden; }
+  .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] button:has(+ [name="own"]),
+  .queue-filter:not(:has([value="mine"]:checked)) ~ [data-room-queue] [name="own"] { display: none; }
   .queue button, .queue-panel .dismiss { width: 2.25rem; padding: 0; font-size: 1.2rem; background: none; border: 0; color: var(--muted); }
   .queue button:is(:hover, :focus-visible), .queue-panel .dismiss:hover { background: var(--surface); color: var(--text); }
   .bar button[aria-pressed] { color: var(--accent); }
@@ -698,16 +703,13 @@
   }
   .player > button:focus-visible { outline-offset: -2px; }
   .player > button:hover { background: var(--mark); }
-  .player:not(.x, .imgur) > button { display: flex; }
-  .player:not(.x, .imgur) .art { display: none; }
-  .player:not(.x, .imgur) > button > span:last-child { display: flex; gap: 0.35rem; }
-  .player:not(.x, .imgur) small { flex: none; order: -1; margin: 0; }
   .player small::before { content: "["; }
   .player small::after { content: "]"; }
   .player > button[aria-expanded=true] { grid-template-columns: minmax(0, 1fr) auto; }
   .player > button[aria-expanded=true] :is(.art, small) { display: none; }
   .player > button[aria-expanded=true]::after { content: "×"; font-size: 1.35rem; line-height: 1; }
-  .player .art { width: 4.25rem; height: 4.25rem; background: var(--surface); }
+  .player .art { width: 5.1rem; height: 5.1rem; background: var(--mark); }
+  .player.youtube .art { width: 9rem; }
   .player img { width: 100%; height: 100%; display: block; object-fit: cover; }
   .player strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 1rem; line-height: 1.25; }
   .player small { display: block; color: var(--muted); margin-top: 0.15rem; }
@@ -750,8 +752,7 @@
   .work :is(.cards .play, .cards .screen, .poster img, .files, .post-sticker, .post-icon, .player, .media-preview, .room .screen, .cards img, .cards .cover, .cards .blank, .releases img, .yt-results img) { display: none; }
   .work .yt-results button { grid-template-columns: 1fr; }
   .gallery .post:not(:has(.files, .post-sticker)), .gallery .post-content > :not(.files, .post-sticker) { display: none; }
-  .media-preview { position: fixed; z-index: 4; pointer-events: none; inset-block: 0; right: 0.5rem; margin-block: auto; background: var(--raised) center / 100% 100% no-repeat; }
-  .media-preview.left { left: 0.5rem; right: auto; }
+  .media-preview { position: fixed; z-index: 4; pointer-events: none; inset: 0; margin: auto; background: var(--raised) center / 100% 100% no-repeat; }
   .post-menu .hide-post { justify-content: start; padding-inline: 0.4rem; }
   .show-post { font-size: 0.9rem; }
 
@@ -812,23 +813,24 @@
   [data-compact] { overflow: hidden; }
   [data-compact] :is(.feed, #reply, .room-splitter, .room > nav, .playing, .bar, .up-next, .quick-add) { display: none; }
   [data-compact] main.in-room { display: block; height: auto; width: 100%; }
+  .room > .screen.waiting { position: absolute; inset: 0 auto auto 0; width: 320px; visibility: hidden; }
   [data-compact] .room { display: block; padding: 0; }
   [data-compact] .in-room .room .screen { width: 100%; height: 100dvh; max-height: none; margin: 0; aspect-ratio: auto; }
   @media (width < 46rem) {
     .room-window { inset: 0; width: 100%; height: var(--seen, 100dvh); border: 0; resize: none; padding-top: env(safe-area-inset-top); }
   }
-  .room-window.compact { display: block; width: min(45vw, 640px); height: auto; min-width: 0; min-height: 0; bottom: auto; border: 0; resize: none; background: #000; }
+  .room-window.compact { display: block; width: min(45vw, 640px); height: auto; min-width: 0; min-height: 0; bottom: auto; border: 0; resize: none; background: none; }
   .room-window.compact.turned { width: min(45vw, 360px); }
   .room-window.compact .stage { position: relative; aspect-ratio: 16 / 9; background: #000; }
-  .room-window.compact.turned .stage { aspect-ratio: 9 / 16; max-height: calc(100dvh - 5rem); margin: auto; }
-  .room-window.compact header { justify-content: end; gap: 0; padding: 0.2rem; background: none; border: 0; }
+  .room-window.compact.turned .stage { aspect-ratio: 9 / 16; max-height: calc(100dvh - 8rem); margin: auto; }
+  .room-window.compact header { justify-content: end; gap: 0; padding: 0.1rem 0.2rem; border: 0; }
   .room-window.compact header a { margin: 0; }
-  .room-window.compact header :is(a, button) { justify-content: center; width: 36px; height: 36px; min-height: 0; padding: 0; color: #fff; }
+  .room-window.compact header :is(a, button) { justify-content: center; width: 36px; height: 32px; min-height: 0; padding: 0; }
   .room-window.compact header span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   @media (hover: hover) {
-    .room-window.compact header { position: absolute; inset: 0 0 auto; z-index: 1; background: linear-gradient(#000000b3, transparent); opacity: 0; transition: opacity 0.15s; }
+    .room-window.compact header { opacity: 0; transition: opacity 0.15s; }
     .room-window.compact i { position: absolute; inset: auto auto 0 0; z-index: 1; width: 22px; height: 22px; cursor: nesw-resize; touch-action: none; opacity: 0; border: solid #fff; border-width: 0 0 3px 3px; }
-    .room-window.compact:is(:hover, :focus-within) :is(header, i) { opacity: 1; }
+    .room-window.compact:is(:hover, :has(header :focus-visible)) :is(header, i) { opacity: 1; }
   }
   @media (hover: none) { .room-window.compact { width: 100vw; inset: 0 0 auto; } .room-window.compact i { display: none; } }
   @media (width < 60rem) {
@@ -870,6 +872,7 @@
     .queue b { font-size: 0.9rem; }
     .queue small { margin-top: 0.05rem; font-size: 0.9rem; }
     .queue button { width: 2.15rem; font-size: 1.05rem; }
+    .queue .moves { display: grid; grid-template-columns: auto auto; }
     .playing { gap: 0.25rem 0.6rem; font-size: 1rem; }
     .playing > a { min-height: 36px; font-size: 0.9rem; }
     @media (prefers-reduced-motion: no-preference) {
@@ -892,13 +895,20 @@
   }
   @media (width >= 46rem) {
     .jump svg { display: none; }
+    :where(main:not(.in-room) .thread:not(.gallery)) .post { padding-block: 0.3rem; }
+    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op) { position: relative; padding-inline-start: 1.6rem; }
+    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op)::before { content: ">>"; position: absolute; inset: 0.75rem auto auto 0; color: var(--muted); line-height: 22px; }
+    :where(main:not(.in-room) .thread) .post:not(.op) > .post-content { padding: 0.5rem 0.6rem 1rem; }
+    :where(main:not(.in-room) .thread) :is(.body, .replies, .reactions:not(:has(.totals:empty)), .poll) { margin-top: 1rem; }
+    :where(main:not(.in-room) .thread) .files { margin-block: 0.5rem 0.25rem; }
+    :where(main:not(.in-room) .thread) figcaption { margin-bottom: 0.7rem; }
     .thread.gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.4rem; }
     .gallery > :is(h1, .links) { width: 100%; }
     .thread.gallery .post { width: fit-content; margin: 0; max-width: 100%; }
     .gallery .files:has(figure:only-child > a[data-expand]) figcaption { max-width: 14rem; }
     html:not(.work) .files:has(figure:only-child > a[data-expand]) { display: contents; }
     .files:has(figure:only-child > a[data-expand]) > figure { display: contents; }
-    .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0.15rem 0 0.25rem; }
+    .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0.5rem 0 0.7rem; }
     .files:has(figure:only-child > a[data-expand]) a[data-expand] { float: left; margin: 0 0.9rem 0.25rem 0; }
     .post:has(.files figure:only-child > a[data-expand]) .body { margin-top: 0; }
     .post.op .files figure:only-child img { width: auto; max-width: 250px; max-height: 250px; }

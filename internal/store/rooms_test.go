@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -66,9 +67,6 @@ func TestRoomQueueGoesRound(t *testing.T) {
 	if err := add(s, room, a, "a5", 60); err == nil {
 		t.Error("a fourth queued video was accepted")
 	}
-	if err := add(s, room, b, "a2", 60); err == nil {
-		t.Error("a repeat was accepted")
-	}
 	if err := add(s, room, b, "long", board.SharedRoomSeconds+1); err == nil {
 		t.Error("a long video was accepted")
 	}
@@ -89,9 +87,6 @@ func TestRoomQueueGoesRound(t *testing.T) {
 	if v := view(t, s, room, a); v.PlayingID != 0 || v.Queued != 0 {
 		t.Errorf("still plays %+v", v.Room)
 	}
-	if err := add(s, room, b, "a1", 60); err == nil {
-		t.Error("a repeat within an hour was accepted")
-	}
 }
 
 func TestMoveVideoKeepsOtherTurns(t *testing.T) {
@@ -102,21 +97,60 @@ func TestMoveVideoKeepsOtherTurns(t *testing.T) {
 	mustAdd(t, s, room, b, "b1", "b2")
 	mustAdd(t, s, room, a, "a2")
 	q := view(t, s, room, a).Queue
-	if err := s.MoveVideo(ctx, room, q[0].ID, b, "down"); !errors.Is(err, board.ErrForbidden) {
+	if err := s.MoveVideo(ctx, room, q[0].ID, b, "down", false); !errors.Is(err, board.ErrForbidden) {
 		t.Fatalf("moving another person's video: %v", err)
 	}
-	if err := s.MoveVideo(ctx, room, q[0].ID, a, "down"); err != nil {
+	if err := s.MoveVideo(ctx, room, q[0].ID, a, "down", false); err != nil {
 		t.Fatal(err)
 	}
 	moved := view(t, s, room, a).Queue
 	if got := fmt.Sprint(moved[0].Video, " ", moved[1].Video, " ", moved[2].Video, " ", moved[3].Video); got != "a2 b1 b2 a1" {
 		t.Fatalf("queue after move: %s", got)
 	}
-	if err := s.MoveVideo(ctx, room, q[0].ID, a, "up"); err != nil {
+	if err := s.MoveVideo(ctx, room, q[0].ID, a, "up", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := view(t, s, room, a).Queue[0].Video; got != "a1" {
 		t.Fatalf("first video after moving back: %s", got)
+	}
+}
+
+func TestHostOrdersWholeQueue(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host, a, b := who("host"), who("alice"), who("bob")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, a, "a1", "a2")
+	mustAdd(t, s, room, b, "b1", "b2")
+	for _, step := range []struct {
+		video, dir string
+		by         store.RoomActor
+		want       string
+	}{
+		{"a1", "bottom", host, "[a2 b1 b2 a1]"},
+		{"a1", "top", host, "[a1 b1 a2 b2]"},
+		{"b2", "top", host, "[b2 a1 b1 a2]"},
+		{"b1", "up", host, "[b2 b1 a1 a2]"},
+		{"b2", "bottom", host, "[b1 a1 a2 b2]"},
+		{"a2", "top", a, "[b1 a2 a1 b2]"},
+		{"b2", "up", host, "[b1 a2 b2 a1]"},
+		{"b1", "down", host, "[a2 b1 b2 a1]"},
+		{"b1", "bottom", b, "[a2 b2 b1 a1]"},
+	} {
+		queue := view(t, s, room, step.by).Queue
+		i := slices.IndexFunc(queue, func(v board.QueuedVideo) bool { return v.Video == step.video })
+		if err := s.MoveVideo(ctx, room, queue[i].ID, step.by, step.dir, false); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, v := range view(t, s, room, host).Queue {
+			got = append(got, v.Video)
+		}
+		if fmt.Sprint(got) != step.want {
+			t.Fatalf("%s %s: %v, want %s", step.video, step.dir, got, step.want)
+		}
 	}
 }
 
@@ -248,7 +282,7 @@ func TestRoomHost(t *testing.T) {
 func TestRoomPlaylistHostOnly(t *testing.T) {
 	s, _, shared := openRooms(t)
 	host, guest := who("alice"), who("bob")
-	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 300})
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 300, RepeatSeconds: 3600})
 	if err != nil {
 		t.Fatal(err)
 	}

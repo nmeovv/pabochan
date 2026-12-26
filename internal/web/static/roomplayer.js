@@ -2,6 +2,7 @@ import { tr } from './ui.js';
 
 const origin = 'https://www.youtube-nocookie.com';
 const drift = 3;
+const seekCooldown = 5000;
 
 export function roomPlayer(screen, { problem, seek }) {
   let room = {};
@@ -10,10 +11,13 @@ export function roomPlayer(screen, { problem, seek }) {
   let greeting;
   let item;
   let watching = false;
+  let startWhenReady = false;
+  let ready = false;
   let resting = false;
   let stoppedHere = false;
   let movedAt = -Infinity;
   let angle = 0;
+  screen.classList.add('waiting');
 
   const paused = () => 'paused' in room;
   const position = () => Number(room.elapsed) + (paused() ? 0 : (performance.now() - readAt) / 1000);
@@ -35,8 +39,9 @@ export function roomPlayer(screen, { problem, seek }) {
   }
 
   function open() {
+    ready = startWhenReady = false;
     const query = new URLSearchParams({
-      autoplay: paused() ? 0 : 1, enablejsapi: 1, playsinline: 1, rel: 0, origin: location.origin, start: Math.floor(position()),
+      autoplay: watching && !paused() ? 1 : 0, enablejsapi: 1, playsinline: 1, rel: 0, origin: location.origin, start: Math.floor(position()),
     });
     frame = document.createElement('iframe');
     frame.src = `${origin}/embed/${room.video}?${query}`;
@@ -58,15 +63,19 @@ export function roomPlayer(screen, { problem, seek }) {
   }
 
   function follow(jumped = false) {
-    if (!watching) return;
     const next = room.item;
+    if (!watching && frame && next === item) return;
     if (!room.video) {
       close();
     } else if (!frame) {
       open();
+    } else if (next !== item && !ready) {
+      // A player that is still loading ignores commands.
+      close();
+      open();
     } else if (next !== item) {
       movedAt = performance.now();
-      command(stoppedHere || paused() ? 'cueVideoById' : 'loadVideoById', room.video, position());
+      command(!watching || stoppedHere || paused() ? 'cueVideoById' : 'loadVideoById', room.video, position());
     } else if (paused() !== resting) {
       if (paused()) command('pauseVideo');
       else if (!stoppedHere) command('playVideo');
@@ -79,6 +88,16 @@ export function roomPlayer(screen, { problem, seek }) {
     resting = paused();
   }
 
+  function start() {
+    resting = paused();
+    if (paused()) {
+      command('cueVideoById', room.video, position());
+      return;
+    }
+    moveTo();
+    command('playVideo');
+  }
+
   addEventListener('message', (event) => {
     if (!frame || event.origin !== origin || event.source !== frame.contentWindow) return;
     let data;
@@ -88,10 +107,15 @@ export function roomPlayer(screen, { problem, seek }) {
       return;
     }
     clearInterval(greeting);
+    if (!ready) {
+      ready = true;
+      if (startWhenReady) start();
+    }
     if (data.event === 'onError') {
       problem(tr('YouTube не показывает это видео здесь. Откройте его по ссылке «YouTube» под плеером.', 'YouTube does not play this video here. Use the YouTube link under the player.'));
       return;
     }
+    if (!watching) return;
     const { playerState: state, currentTime: time } = data.info ?? {};
     const left = Number(room.seconds) - position();
     if (state === 1) stoppedHere = false;
@@ -99,7 +123,7 @@ export function roomPlayer(screen, { problem, seek }) {
     else if (state === 2 && !paused() && left > 2) stoppedHere = true;
     if (state !== undefined) frame.dataset.state = state;
     if (time === undefined || frame.dataset.state !== '1' || paused() || left < drift) return;
-    if (Math.abs(time - position()) <= drift || performance.now() - movedAt <= 5000) return;
+    if (Math.abs(time - position()) <= drift || performance.now() - movedAt <= seekCooldown) return;
     if (!('host' in room)) {
       moveTo();
       return;
@@ -112,8 +136,12 @@ export function roomPlayer(screen, { problem, seek }) {
   return {
     get watching() { return watching; },
     watch() {
+      if (watching) return;
       watching = true;
-      follow();
+      screen.classList.remove('waiting');
+      if (!frame) follow();
+      else if (ready) start();
+      else startWhenReady = true;
     },
     rotate() {
       angle = (angle + 90) % 360;

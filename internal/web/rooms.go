@@ -106,6 +106,7 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 			if n := number(r.PostForm, "max_seconds"); n > 0 {
 				room.MaxSeconds = n
 			}
+			room.RepeatSeconds = max(0, number(r.PostForm, "repeat_seconds"))
 			return view.RoomError(s.roomsFrame(v, b), room)
 		},
 	})
@@ -303,7 +304,7 @@ func (s *Server) moveVideo(w http.ResponseWriter, r *http.Request, v *visitor) e
 		if err != nil {
 			return err
 		}
-		return s.Store.MoveVideo(r.Context(), id, video, v.inRoom(), r.PostFormValue("dir"))
+		return s.Store.MoveVideo(r.Context(), id, video, v.inRoom(), r.PostFormValue("dir"), checked(r.PostForm, "own"))
 	})
 }
 
@@ -343,9 +344,12 @@ func (s *Server) updateRoom(w http.ResponseWriter, r *http.Request, v *visitor) 
 }
 
 func roomOptions(f url.Values) (string, *store.NewRoom, error) {
-	room := &store.NewRoom{HostOnly: checked(f, "host_only"), MaxSeconds: number(f, "max_seconds")}
+	room := &store.NewRoom{HostOnly: checked(f, "host_only"), MaxSeconds: number(f, "max_seconds"), RepeatSeconds: max(0, number(f, "repeat_seconds"))}
 	if !slices.Contains(board.RoomLengths, room.MaxSeconds) {
 		return "", nil, board.Invalid("Выберите длину видео из списка.")
+	}
+	if !slices.Contains(board.RoomRepeats, room.RepeatSeconds) {
+		return "", nil, board.Invalid("Выберите повтор видео из списка.")
 	}
 	return board.NormalizeLine(f.Get("subject")), room, nil
 }

@@ -19,9 +19,9 @@ func (s *Store) Expire(ctx context.Context) error {
 		`UPDATE telegram_bridges SET link_code = NULL, code_expires_at = NULL WHERE code_expires_at < now()`,
 		`DELETE FROM telegram_inbox WHERE failed_at < now() - interval '30 days'`,
 		`DELETE FROM room_votes WHERE created_at < now() - interval '7 days'`,
-		`DELETE FROM room_videos WHERE tripcode = '' AND (room_id IS NULL
-			OR (state NOT IN ('queued', 'playing') AND coalesce(plays_from, created_at) < now() - interval '1 day'
-				AND NOT EXISTS (SELECT FROM threads t WHERE t.id = room_id AND t.archived_at IS NOT NULL)))`,
+		fmt.Sprintf(`DELETE FROM room_videos WHERE tripcode = '' AND (room_id IS NULL
+			OR (state NOT IN ('queued', 'playing') AND coalesce(plays_from, created_at) < now() - make_interval(secs => %d)
+				AND NOT EXISTS (SELECT FROM threads t WHERE t.id = room_id AND t.archived_at IS NOT NULL)))`, board.RoomHistorySeconds),
 	} {
 		if _, err := s.pool.Exec(ctx, sql); err != nil {
 			return fmt.Errorf("expire: %w", err)

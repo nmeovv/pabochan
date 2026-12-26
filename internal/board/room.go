@@ -11,9 +11,12 @@ const (
 	RoomQueueLimit       = 3
 	RoomPlaylistLimit    = 500
 	RoomQueueRenderLimit = 50
+	RoomHistorySeconds   = 24 * 60 * 60
 )
 
 var RoomLengths = []int{10 * 60, 60 * 60, 4 * 60 * 60}
+
+var RoomRepeats = []int{0, 30 * 60, 60 * 60, 3 * 60 * 60, 12 * 60 * 60, RoomHistorySeconds}
 
 var RoomsBoard = Board{
 	Slug: RoomsSlug, Title: "Комнаты", Description: "Общий просмотр YouTube с чатом",
@@ -28,19 +31,20 @@ type Video struct {
 }
 
 type Room struct {
-	ID           int64
-	Name         string
-	Shared       bool
-	HostPoster   []byte
-	HostOnly     bool
-	MaxSeconds   int
-	Paused       bool
-	Idle         bool
-	ActiveAt     time.Time
-	Host         string
-	HostTrip     string
-	Queued       int
-	NewestQueued int64
+	ID            int64
+	Name          string
+	Shared        bool
+	HostPoster    []byte
+	HostOnly      bool
+	MaxSeconds    int
+	RepeatSeconds int
+	Paused        bool
+	Idle          bool
+	ActiveAt      time.Time
+	Host          string
+	HostTrip      string
+	Queued        int
+	NewestQueued  int64
 
 	PlayingID int64
 	Video     string
