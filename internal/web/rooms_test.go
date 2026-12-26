@@ -11,9 +11,14 @@ import (
 	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
+const longVideo = "lllllllllll"
+
 type videos struct{}
 
 func (videos) Video(_ context.Context, id string) (board.Video, error) {
+	if id == longVideo {
+		return board.Video{Video: id, Title: "Long", Seconds: 601}, nil
+	}
 	return board.Video{Video: id, Title: "Video " + id, Seconds: 200}, nil
 }
 

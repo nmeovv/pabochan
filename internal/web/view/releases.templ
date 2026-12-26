@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-templ Releases(p Page, status board.ReleaseStatus, list templ.Component) {
+templ Releases(p Page, status board.CalendarStatus, list templ.Component) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ tr(ctx, "Релизы") }</h1>
 		</div>
 		<main id="content" class="releases-page">
-			if status.Posts == 0 {
+			if !status.Ready {
 				<p class="empty">{ tr(ctx, "Релизы ещё загружаются.") }</p>
 			} else {
 				@list

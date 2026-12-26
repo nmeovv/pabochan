@@ -14,6 +14,22 @@ function mediaLink(link) {
   return { kind: 'youtube', id, provider: 'YouTube', start, src: 'https://www.youtube-nocookie.com/embed/' + id + (start ? '?start=' + start : '') };
 }
 
+export function removePlayers(post) {
+  for (const card of post.querySelectorAll('.player')) {
+    covers.unobserve(card);
+    const image = card.querySelector('.art img');
+    if (image) URL.revokeObjectURL(image.src);
+  }
+}
+
+function decodeBase64(b64) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
 async function loadCover(card) {
   try {
     const res = await fetch('/posts/player/' + card.dataset.key);
@@ -30,12 +46,13 @@ async function loadCover(card) {
       }
     }
     if (title) card.querySelector('strong').textContent = title;
-    if (!cover) return;
+    if (!cover || !card.isConnected) return;
     const image = new Image();
     image.alt = '';
-    image.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(cover), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
+    const blobURL = URL.createObjectURL(new Blob([decodeBase64(cover)], { type: 'image/jpeg' }));
+    image.src = blobURL;
     const reusedByPreview = 'preview' in card.querySelector('button').dataset;
-    if (!reusedByPreview) image.onload = image.onerror = () => URL.revokeObjectURL(image.src);
+    if (!reusedByPreview) image.onload = image.onerror = () => URL.revokeObjectURL(blobURL);
     card.querySelector('.art').append(image);
   } catch {
     // The original link stays available if the provider is offline.

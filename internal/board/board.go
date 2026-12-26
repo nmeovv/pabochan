@@ -91,6 +91,12 @@ type Thread struct {
 	Posts      []Post `db:"-"`
 }
 
+type Card struct {
+	Thread
+	Body  string
+	Cover *File `db:"-"`
+}
+
 // Closed reports whether ordinary visitors can no longer reply.
 func (t Thread) Closed() bool { return t.Locked || t.ArchivedAt != nil }
 

@@ -148,7 +148,7 @@ func (b *Bot) openThread(ctx context.Context, chatID int64, bridge store.Bridge,
 	if err != nil {
 		return false, err
 	}
-	url := b.postURL(board.Link{PostID: created.ID, ThreadID: created.ThreadID, Board: created.Board})
+	url := b.postURL(created)
 	return true, b.say(ctx, chatID, first, "Тред создан: "+url+"\nЧтобы писать в него, отвечайте на сообщение с командой.")
 }
 
@@ -208,7 +208,7 @@ func (b *Bot) draft(ctx context.Context, chatID int64, bridge store.Bridge, mess
 }
 
 // save replaces every refused file with a note, so the rest of the message still gets through.
-func (b *Bot) save(ctx context.Context, post store.NewPost, text content, prefix string, uploads []posting.Upload) (board.Post, error) {
+func (b *Bot) save(ctx context.Context, post store.NewPost, text content, prefix string, uploads []posting.Upload) (board.Link, error) {
 	post.Body = text.fit(prefix)
 	return b.Posting.CreateFromChat(ctx, post, uploads, func(name string, err error) (string, bool) {
 		if !permanent(err) {
@@ -233,7 +233,7 @@ func (b *Bot) destination(ctx context.Context, chatID int64, bridge store.Bridge
 			return 0, 0, err
 		}
 		if err == nil && post.Board == bridge.Board {
-			answered = post.ID
+			answered = post.PostID
 			follow, err := b.follows(ctx, bridge, post.ThreadID)
 			if err != nil {
 				return 0, 0, err

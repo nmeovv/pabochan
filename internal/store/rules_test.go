@@ -14,7 +14,7 @@ import (
 // These functions write past tx. Each one says why cached pages stay right.
 var pastTx = map[string]string{
 	"tx":                 "it is the rule itself",
-	"SaveFile":           "a file shows only after CreatePost",
+	"queueUnusedFiles":   "no post has these files",
 	"DropUnusedFiles":    "no post has these files",
 	"CleanMedia":         "it only delays a retry, cleanFile uses tx",
 	"Login":              "sessions are not on cached pages",
@@ -36,8 +36,13 @@ var pastTx = map[string]string{
 	"SaveSettings":       "raises changes itself",
 	"changeBoards":       "raises changes itself",
 	"Expire":             "raises changes itself",
-	"dropRooms":          "raises changes itself",
+	"archiveIdleRooms":   "raises changes itself",
 	"EndVideo":           "the room panel is not cached",
+	"AddVideo":           "the room panel is not cached",
+	"AddPlaylist":        "the room panel is not cached",
+	"ClearQueue":         "the room panel is not cached",
+	"ShuffleOwnVideos":   "the room panel is not cached",
+	"MoveVideo":          "the room panel is not cached",
 	"SkipVideo":          "the room panel is not cached",
 	"UpVideo":            "the room panel is not cached",
 	"ControlRoom":        "the room panel is not cached",

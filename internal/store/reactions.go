@@ -16,6 +16,10 @@ func reactionCounts(ctx context.Context, q querier, ids []int64) ([]board.Reacti
    GROUP BY post_id, emoji ORDER BY post_id, total DESC, emoji`, ids)
 }
 
+func (s *Store) Reactions(ctx context.Context, id int64) ([]board.Reaction, error) {
+	return reactionCounts(ctx, s.pool, []int64{id})
+}
+
 // React serializes toggles on a post so a second click removes the previous choice.
 func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string) error {
 	if !s.Settings().Reactions {
@@ -62,14 +66,14 @@ func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string
 }
 
 // Telegram gives a complete replacement for one actor, or for the whole message in anonymous chats.
-func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, actor []byte, counts map[string]int) (int64, error) {
-	var id int64
+func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, actor []byte, counts map[string]int) (board.Link, error) {
+	var post board.Link
 	if !s.Settings().Reactions || messageID <= 0 {
-		return 0, nil
+		return post, nil
 	}
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		var err error
-		id, err = value[int64](ctx, tx, `SELECT p.id FROM telegram_messages m JOIN posts p ON p.id=m.post_id
+		post, err = one[board.Link](ctx, tx, `SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id=m.post_id
    JOIN threads t ON t.id=p.thread_id JOIN telegram_bridges b ON b.board=t.board AND b.chat_id=m.chat_id
    WHERE m.chat_id=$1 AND m.message_id=$2 AND b.to_board FOR UPDATE OF p`, chatID, messageID)
 		if errors.Is(err, board.ErrNotFound) {
@@ -79,7 +83,7 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 			return err
 		}
 		if _, err = tx.Exec(ctx, `DELETE FROM post_reactions WHERE post_id=$1 AND message_id=$2
-    AND (actor=$3 OR length($3::bytea)=0 OR length(actor)=0)`, id, messageID, actor); err != nil {
+    AND (actor=$3 OR length($3::bytea)=0 OR length(actor)=0)`, post.PostID, messageID, actor); err != nil {
 			return err
 		}
 		var bot string
@@ -97,11 +101,11 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 				continue
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO post_reactions(post_id,message_id,actor,emoji,votes)
-     VALUES($1,$2,$3,$4,$5)`, id, messageID, actor, emoji, n); err != nil {
+     VALUES($1,$2,$3,$4,$5)`, post.PostID, messageID, actor, emoji, n); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	return id, err
+	return post, err
 }

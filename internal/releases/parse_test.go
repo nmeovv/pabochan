@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,5 +70,18 @@ func TestParse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkParse(b *testing.B) {
+	title := "IVE 2nd Album – Wave (2025)"
+	content := `<table><tr><td>Artist</td><td>IVE</td></tr><tr><td>Album</td><td>2nd Album – Wave</td></tr>
+		<tr><td>Title Track</td><td>“Sea”</td></tr><tr><td>Pre-release</td><td>August 25, 2025</td></tr>
+		<tr><td>MV Release</td><td>August 28, 2025</td></tr>
+		<tr><td>Release Date</td><td>September 1, 2025</td></tr></table>` +
+		strings.Repeat("<p>Album details and schedule: August 25, 2025, at 1 PM ET and September 1, 2025, at 6 PM KST.</p>", 8)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = parse(title, content, "")
 	}
 }

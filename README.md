@@ -24,6 +24,8 @@ The site opens at http://localhost:8080, the admin panel at `/staff`. A new site
 
 Compose publishes the port only on localhost. Put a reverse proxy with HTTPS in front, then set `BASE_URL` and `TRUSTED_PROXIES`. The proxy must allow request bodies up to 95 MB, the limit for one post, and must not buffer `/events/`.
 
+For video uploads by URL, run `docker compose build --build-arg WITH_YTDLP=1 app` before starting the app and enable URL uploads in the admin panel. Repeat the build flag on upgrades. The default image omits yt-dlp and its runtime dependencies.
+
 ## Back up
 
 ```sh
@@ -80,7 +82,7 @@ The visitor who opened a room can pause, rewind and skip. They can also change t
 
 An archived room stays in the list with its chat and videos until a moderator deletes it. Nobody can write there or add videos.
 
-An open room where nothing plays and nobody writes is deleted with its chat after 24 hours. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
+An open room where nothing plays and nobody writes moves to the archive after 7 days. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
 
 ## Telegram
 

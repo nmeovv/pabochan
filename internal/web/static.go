@@ -43,8 +43,35 @@ func static(w http.ResponseWriter, r *http.Request) {
 	serveStatic(w, r, "static/"+r.PathValue("name"))
 }
 
+var iconETags = loadIconETags()
+
+func loadIconETags() map[string]string {
+	names, err := fs.Glob(assets, "static/icons/*")
+	if err != nil {
+		panic(err)
+	}
+	tags := make(map[string]string, len(names))
+	for _, name := range names {
+		data, err := assets.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		sum := sha256.Sum256(data)
+		tags[name] = `"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return tags
+}
+
 func staticIcon(w http.ResponseWriter, r *http.Request) {
-	serveStatic(w, r, "static/icons/"+r.PathValue("name"))
+	name := "static/icons/" + r.PathValue("name")
+	etag, ok := iconETags[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFileFS(w, r, assets, name)
 }
 
 func serveStatic(w http.ResponseWriter, r *http.Request, name string) {

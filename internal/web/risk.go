@@ -182,27 +182,6 @@ func (k *risk) state(v *visitor) (challenged, panicking bool) {
 	return k.isChallenged(now, string(v.actor), string(v.poster)), now.Before(k.panicUntil)
 }
 
-func formRisk(r *http.Request, hasher identity.Hasher, a *attempt) (reasons []string, score int) {
-	if r.PostFormValue("website") != "" {
-		reasons, score = append(reasons, "honeypot"), score+3
-	}
-	if made, ok := freshStamp(hasher, r.PostFormValue("form_ts")); !ok || time.Since(made) < minDwell {
-		reasons, score = append(reasons, "form_ts"), score+3
-	}
-	if a.thread && a.newcomer {
-		reasons, score = append(reasons, "no_cookie"), score+1
-	}
-	if n := headerRisk(r.Header); n > 0 {
-		reasons, score = append(reasons, "headers"), score+n
-	}
-	return reasons, score
-}
-
-func freshStamp(hasher identity.Hasher, stamp string) (time.Time, bool) {
-	made, ok := hasher.ReadStamp(stamp)
-	return made, ok && time.Since(made) < maxStampAge
-}
-
 var (
 	scriptedAgent = regexp.MustCompile(`(?i)curl|wget|python|go-http-client|okhttp|java/|libwww|scrapy|aiohttp|axios|node-fetch|undici|headless|phantomjs`)
 	browserAgent  = regexp.MustCompile(`(Chrome|Firefox|Version)/(\d+)`)

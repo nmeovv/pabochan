@@ -108,6 +108,8 @@ func inspect(ctx context.Context, f *board.File, spec format, in string) (hasVid
 }
 
 func makePoster(ctx context.Context, f *board.File, spec format, in, poster string) error {
+	ctx, cancel := context.WithTimeout(ctx, ffmpegTimeout)
+	defer cancel()
 	at := min(float64(f.DurationMS)/10_000, 3)
 	args := append([]string{"-ss", strconv.FormatFloat(at, 'f', 2, 64)}, input(spec, in)...)
 	args = append(args, "-frames:v", "1", "-vf",
@@ -197,10 +199,10 @@ func input(spec format, path string) []string {
 
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if name == "ffmpeg" {
-		args = append([]string{"-nostdin", "-threads", "1"}, args...)
+		args = append([]string{"-nostdin", "-threads", "1", "-filter_threads", "1"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir()}
 	cmd.WaitDelay = time.Second
 	// Output keeps only a bounded sample of stderr on failure.
 	stdout, err := cmd.Output()

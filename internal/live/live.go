@@ -83,40 +83,47 @@ func (h *Hub) drop(threadID int64, sub *subscriber) {
 	close(sub.events)
 }
 
+func (h *Hub) HasSubscribers(threadID int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.threads[threadID]) != 0
+}
+
 // Posted shares one render among readers of each language.
 func (h *Hub) Posted(p board.Post) {
 	h.mu.Lock()
-	languages := map[string]string{}
+	languages := map[string]Event{}
 	for sub := range h.threads[p.ThreadID] {
-		languages[sub.lang] = ""
+		languages[sub.lang] = Event{}
 	}
 	h.mu.Unlock()
 	for lang := range languages {
-		languages[lang] = h.render(p, lang)
+		if html := h.render(p, lang); html != "" {
+			languages[lang] = Posted(p.ID, html)
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.threads[p.ThreadID] {
-		if html := languages[sub.lang]; html != "" {
-			h.offer(p.ThreadID, sub, Posted(p.ID, html))
+		if event := languages[sub.lang]; event.Name != "" {
+			h.offer(p.ThreadID, sub, event)
 		}
 	}
 }
 
-func (h *Hub) Reacted(p board.Post) {
-	counts := p.Reactions
+func (h *Hub) Reacted(p board.Link, counts []board.Reaction) {
 	if counts == nil {
 		counts = []board.Reaction{}
 	}
-	data, _ := json.Marshal(map[string]any{"id": p.ID, "counts": counts})
+	data, _ := json.Marshal(map[string]any{"id": p.PostID, "counts": counts})
 	h.send(p.ThreadID, Event{Name: "reactions", Data: string(data)})
 }
 
-func (h *Hub) PollVoted(p board.Post) {
-	if p.Poll == nil {
+func (h *Hub) PollVoted(p board.Link, poll *board.Poll) {
+	if poll == nil {
 		return
 	}
-	data, _ := json.Marshal(map[string]any{"id": p.ID, "poll": p.Poll})
+	data, _ := json.Marshal(map[string]any{"id": p.PostID, "poll": poll})
 	h.send(p.ThreadID, Event{Name: "poll", Data: string(data)})
 }
 

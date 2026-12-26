@@ -69,21 +69,30 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 	if staged.File.OriginalSHA != old.SHA256 {
 		return errors.New("stored content does not match its name")
 	}
+	ticket, err := s.queueUpload(ctx, staged.File)
+	if err != nil {
+		return err
+	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `SELECT FROM files WHERE id=$1 AND clean_after IS NOT NULL FOR UPDATE`, old.ID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
 		f := staged.File
-		id, err := recordFile(ctx, tx, f)
+		saved, err := recordFile(ctx, tx, ticket, f)
 		if err != nil {
 			return err
 		}
+		id := saved.ID
 		if id != old.ID {
 			if _, err = tx.Exec(ctx, `UPDATE post_files SET file_id=$1 WHERE file_id=$2`, id, old.ID); err != nil {
 				return err
 			}
-			if _, err = tx.Exec(ctx, `INSERT INTO media_aliases(original,thumbnail,file_id) VALUES ($1,nullif($2,''),$3)`, old.SourceName(), old.ThumbName(), id); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE media_aliases SET file_id=$1 WHERE file_id=$2`, id, old.ID); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `INSERT INTO media_aliases(original,thumbnail,file_id) VALUES ($1,nullif($2,''),$3)
+				ON CONFLICT (original) DO UPDATE SET file_id=excluded.file_id, thumbnail=excluded.thumbnail`, old.SourceName(), old.ThumbName(), id); err != nil {
 				return err
 			}
 			// Only the next collector can see the retired row after this transaction commits.

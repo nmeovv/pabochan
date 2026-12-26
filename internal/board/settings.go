@@ -72,7 +72,7 @@ func DefaultSettings() Settings {
 		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, PassCredits: 20, ThreadInterval: 60, ReplyLimit: true,
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
-		Live: true, ThreadTail: 100, RoomHours: 24, Telegram: TelegramOn,
+		Live: true, ThreadTail: 100, RoomHours: 7 * 24, Telegram: TelegramOn,
 		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
 	}
 }
@@ -89,7 +89,7 @@ var settingRanges = map[string]Range{
 	"pass_credits":         {"Ответов на одну капчу", 10, 1000},
 	"thread_interval":      {"Пауза между тредами", 0, 3600},
 	"thread_tail":          {"Ответов на странице треда", 10, 1000},
-	"room_hours":           {"Часов до удаления пустой комнаты", 1, 720},
+	"room_hours":           {"Часов до архивации комнаты", 1, 720},
 	"max_file_mb":          {"Размер файла", 1, 90},
 	"telegram_max_file_mb": {"Размер файла из Telegram", 1, 2000},
 	"max_image_side":       {"Сторона картинки", 640, 8000},

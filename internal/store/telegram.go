@@ -377,14 +377,11 @@ func (s *Store) SetIcon(ctx context.Context, actor []byte, icon string) error {
 	return err
 }
 
-// PostByMessage finds the post behind a chat message.
-func (s *Store) PostByMessage(ctx context.Context, chatID, messageID int64) (board.Post, error) {
-	id, err := value[int64](ctx, s.pool, `SELECT post_id FROM telegram_messages WHERE chat_id = $1 AND message_id = $2`,
-		chatID, messageID)
-	if err != nil {
-		return board.Post{}, err
-	}
-	return s.Post(ctx, id)
+func (s *Store) PostByMessage(ctx context.Context, chatID, messageID int64) (board.Link, error) {
+	return one[board.Link](ctx, s.pool, `SELECT p.id AS post_id, p.thread_id, t.board
+		FROM telegram_messages m JOIN posts p ON p.id = m.post_id
+		JOIN threads t ON t.id = p.thread_id
+		WHERE m.chat_id = $1 AND m.message_id = $2`, chatID, messageID)
 }
 
 // ChatMessages finds which of the posts the chat has, with the first message of each.

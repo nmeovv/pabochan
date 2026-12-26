@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/identity"
@@ -40,10 +41,10 @@ func (d *admission) challenge(ctx context.Context, v *visitor, b board.Board, ne
 	return d.captcha.Issue(), nil
 }
 
-func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, err error) {
+func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, releaseOnFailure *attempt, err error) {
 	settings := d.store.Settings()
 	if v.staff.RoleOn(b.Slug) >= board.Janitor || !settings.Captcha {
-		return false, nil
+		return false, nil, nil
 	}
 	a := &attempt{
 		actor: string(v.actor), subnet: string(v.subnet), poster: string(v.poster),
@@ -51,32 +52,71 @@ func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread 
 	}
 	if answer := r.PostFormValue("captcha"); answer != "" {
 		if !d.captcha.Verify(r.PostFormValue("captcha_id"), answer) {
-			return false, wrongCaptcha
+			return false, nil, wrongCaptcha
 		}
 		if err := d.store.GrantPass(r.Context(), v.poster); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if settings.Adaptive() {
-			a.pass, v.attempt = true, a
+			a.pass = true
 			d.risk.solved(a)
+			return false, a, nil
 		}
-		return false, nil
+		return false, nil, nil
 	}
 	if a.pass, err = d.store.HasPass(r.Context(), v.poster, newThread); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if !settings.Adaptive() {
 		if !a.pass {
-			return false, board.ErrCaptchaNeeded
+			return false, nil, board.ErrCaptchaNeeded
 		}
-		return false, nil
+		return false, nil, nil
 	}
-	reasons, score := formRisk(r, d.hasher, a)
+	reasons, score := d.score(r, a)
 	if !d.risk.admit(a, reasons, score) {
-		return false, board.ErrCaptchaNeeded
+		return false, nil, board.ErrCaptchaNeeded
 	}
-	v.attempt = a
-	return !a.pass, nil
+	return !a.pass, a, nil
 }
 
-func (d *admission) release(v *visitor) { d.risk.forget(v.attempt) }
+func (d *admission) release(a *attempt) { d.risk.forget(a) }
+
+func (d *admission) checkHoneypot(r *http.Request) error {
+	if honeypotFilled(r) && !d.store.Settings().Adaptive() {
+		return board.Invalid("Не удалось отправить пост.")
+	}
+	return nil
+}
+
+func honeypotFilled(r *http.Request) bool { return r.PostFormValue("website") != "" }
+
+func (d *admission) score(r *http.Request, a *attempt) (reasons []string, score int) {
+	if honeypotFilled(r) {
+		reasons, score = append(reasons, "honeypot"), score+3
+	}
+	if made, ok := d.freshStamp(r); !ok || time.Since(made) < minDwell {
+		reasons, score = append(reasons, "form_ts"), score+3
+	}
+	if a.thread && a.newcomer {
+		reasons, score = append(reasons, "no_cookie"), score+1
+	}
+	if n := headerRisk(r.Header); n > 0 {
+		reasons, score = append(reasons, "headers"), score+n
+	}
+	return reasons, score
+}
+
+func (d *admission) newStamp() string { return d.hasher.Stamp(time.Now()) }
+
+func (d *admission) stampAfterError(r *http.Request) string {
+	if _, ok := d.freshStamp(r); ok {
+		return r.PostFormValue("form_ts")
+	}
+	return d.newStamp()
+}
+
+func (d *admission) freshStamp(r *http.Request) (time.Time, bool) {
+	made, ok := d.hasher.ReadStamp(r.PostFormValue("form_ts"))
+	return made, ok && time.Since(made) < maxStampAge
+}

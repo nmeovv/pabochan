@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -43,17 +42,6 @@ var (
 	tiktokPathRe  = regexp.MustCompile(`^/(?:@[A-Za-z0-9_.-]+/video/([0-9]+)|v/([0-9]+)|t/([A-Za-z0-9_-]+))$`)
 	tiktokShortRe = regexp.MustCompile(`^/[A-Za-z0-9_-]+$`)
 	twitterPostRe = regexp.MustCompile(`^/[A-Za-z0-9_]+(?:/web)?/status(?:es)?/([0-9]+)(?:/(?:photo|video)/[0-9]+)?$`)
-)
-
-// Test hooks for DNS lookup and yt-dlp execution.
-var (
-	lookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	}
-	lookPathYTDLP = func() (string, error) {
-		return exec.LookPath("yt-dlp")
-	}
-	runYTDLP = execYTDLP
 )
 
 func validRotation(deg int) bool {
@@ -130,10 +118,10 @@ func isPublicIP(ip netip.Addr) bool {
 	return true
 }
 
-func checkPublicHost(ctx context.Context, host string) error {
+func (l *Library) checkPublicHost(ctx context.Context, host string) error {
 	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
 	defer cancel()
-	ips, err := lookupNetIP(ctx, host)
+	ips, err := l.lookupNetIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		return errBlockedHost
 	}
@@ -145,34 +133,50 @@ func checkPublicHost(ctx context.Context, host string) error {
 	return nil
 }
 
-type Downloaded struct {
-	Name string
+type downloaded struct {
+	name string
 	path string
 	dir  string
 }
 
-func (d *Downloaded) Open() (io.ReadCloser, error) { return os.Open(d.path) }
-
-func (d *Downloaded) Close() error {
-	if d == nil || d.dir == "" {
-		return nil
+// StageURL downloads a video from a supported site and stages it. The caller must Discard the result.
+func (l *Library) StageURL(ctx context.Context, rawURL string, rotate int, settings board.Settings) (*Staged, error) {
+	video, err := l.downloadVideo(ctx, rawURL, settings.MaxFileMB)
+	if err != nil {
+		return nil, err
 	}
-	return os.RemoveAll(d.dir)
+	defer func() { _ = os.RemoveAll(video.dir) }()
+	src, err := os.Open(video.path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = src.Close() }()
+	return l.stage(ctx, src, video.name, settings, rotate)
 }
 
-func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (*Downloaded, error) {
+func (l *Library) downloadVideo(ctx context.Context, rawURL string, maxMB int) (*downloaded, error) {
 	canonicalURL, host, name, err := parseVideoURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPublicHost(ctx, host); err != nil {
+	select {
+	case l.downloads <- struct{}{}:
+		defer func() { <-l.downloads }()
+	default:
+		return nil, ErrBusy
+	}
+	if err := l.checkPublicHost(ctx, host); err != nil {
 		return nil, err
 	}
-	bin, err := lookPathYTDLP()
+	bin, err := l.lookPath("yt-dlp")
 	if err != nil {
 		return nil, errNoYTDLP
 	}
-	dir, err := os.MkdirTemp(l.TempDir(), "dl-")
+	root, err := filepath.Abs(l.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(root, "dl-")
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +202,7 @@ func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (
 		"-o", filepath.Join(dir, "video.%(ext)s"),
 		"--", canonicalURL,
 	}
-	stderr, err := runYTDLP(dlCtx, bin, dir, args)
+	stderr, err := l.runYTDLP(dlCtx, bin, dir, args)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		if errors.Is(dlCtx.Err(), context.DeadlineExceeded) {
@@ -224,7 +228,7 @@ func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (
 		_ = os.RemoveAll(dir)
 		return nil, board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
 	}
-	return &Downloaded{Name: name, path: filePath, dir: dir}, nil
+	return &downloaded{name: name, path: filePath, dir: dir}, nil
 }
 
 func findDownloadedFile(dir string) (string, error) {
@@ -250,7 +254,7 @@ func findDownloadedFile(dir string) (string, error) {
 func execYTDLP(ctx context.Context, bin, dir string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir, "HOME=" + dir}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second

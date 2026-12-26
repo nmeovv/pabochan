@@ -252,11 +252,14 @@ func PageTitle(t board.Thread) string { return t.Subject + " · /" + t.Board + "
 
 // Excerpt cuts a body to one plain line.
 func Excerpt(body string, limit int) string {
-	text := []rune(markup.Plain(markup.Parse(body)))
-	if len(text) <= limit {
-		return string(text)
+	text := markup.Plain(markup.Parse(body))
+	for i := range text {
+		if limit == 0 {
+			return strings.TrimSpace(text[:i]) + "…"
+		}
+		limit--
 	}
-	return strings.TrimSpace(string(text[:limit])) + "…"
+	return text
 }
 
 func fileLength(f board.File) string {

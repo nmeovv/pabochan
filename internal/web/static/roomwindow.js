@@ -1,5 +1,5 @@
 import { movable } from './movable.js';
-import { tr, openDialog, readStorage, writeStorage } from './ui.js';
+import { tr, fromServer, openDialog, readStorage, writeStorage } from './ui.js';
 
 let menu;
 let opener;
@@ -28,7 +28,7 @@ function createMenu() {
   document.body.append(menu);
 }
 
-export async function showRooms(link, fromServer, hovering) {
+export async function showRooms(link, hovering) {
   opener = link;
   const response = await fetch('/rooms/active');
   if (!response.ok || (hovering && !link.matches(':hover'))) return;
@@ -69,7 +69,7 @@ function resizable(grip) {
     const width = Math.max(200, start.right - Math.max(0, event.clientX + start.x));
     dialog.style.width = `${width}px`;
     dialog.style.right = 'auto';
-    dialog.style.left = `${start.right - dialog.offsetWidth}px`;
+    dialog.style.left = `${start.right - width}px`;
   };
   grip.onlostpointercapture = () => writeStorage('room-width', dialog.style.width);
   grip.ondblclick = () => {

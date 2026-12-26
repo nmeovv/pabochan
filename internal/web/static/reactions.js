@@ -30,15 +30,17 @@ export function showPoll(post, poll) {
   if (totalEl) totalEl.textContent = voteCountText(total);
 }
 
+let reactionChoices;
+
 export function showReactions(post, counts) {
   const totals = post?.querySelector('.totals');
   if (!totals) return;
-  const choices = new Set([...document.querySelectorAll('#react button')].map(b => b.value));
+  reactionChoices ||= new Set([...document.querySelectorAll('#react button')].map(b => b.value));
   totals.replaceChildren(...(counts || []).map(({ Emoji, Total, Telegram }) => {
     const count = document.createElement('button');
     count.name = 'emoji';
     count.value = Emoji;
-    count.disabled = !choices.has(Emoji);
+    count.disabled = !reactionChoices.has(Emoji);
     count.title = tr('Сайт ', 'Web ') + (Total - Telegram) + ' · Telegram ' + Telegram;
     count.textContent = Emoji + ' ' + Total;
     return count;

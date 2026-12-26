@@ -27,6 +27,8 @@ var (
 	youtubeID   = regexp.MustCompile(`^[\w-]{6,64}$`)
 )
 
+var eastern, _ = time.LoadLocation("America/New_York")
+
 var zones = map[string]*time.Location{
 	"KST": board.Korea,
 	"JST": time.FixedZone("JST", 9*3600),
@@ -35,6 +37,7 @@ var zones = map[string]*time.Location{
 	"GMT": time.UTC,
 	"EST": time.FixedZone("EST", -5*3600),
 	"EDT": time.FixedZone("EDT", -4*3600),
+	"ET":  eastern,
 }
 
 const maxHourGap = 60
@@ -102,10 +105,7 @@ func hourOn(day time.Time, tail string) *time.Time {
 	}
 	zone := zones[group(4)]
 	if zone == nil {
-		var err error
-		if zone, err = time.LoadLocation("America/New_York"); err != nil {
-			return nil
-		}
+		return nil
 	}
 	at := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, zone).UTC()
 	return &at
@@ -139,6 +139,7 @@ func parse(title, content, excerpt string) []board.Release {
 	}
 
 	prose := plain(doc.Find("main").Text())
+	var hours map[time.Time]*time.Time
 	youtube, spotify := videoLink(doc), spotifyLink(doc)
 	kind, album := splitKind(p.album)
 	var out []board.Release
@@ -147,7 +148,10 @@ func parse(title, content, excerpt string) []board.Release {
 			e.at = summary.at
 		}
 		if e.at == nil {
-			e.at = hourInProse(prose, e.day)
+			if hours == nil {
+				hours = hoursInProse(prose)
+			}
+			e.at = hours[e.day]
 		}
 		r := board.Release{Day: e.day, At: e.at, Artist: cleanName(p.artist), YouTube: youtube, Spotify: spotify}
 		r.Kind, r.Title, r.Track = e.describe(kind, album, p.track)
@@ -319,14 +323,15 @@ func dateLines(outer, key *goquery.Selection) []event {
 	return out
 }
 
-func hourInProse(text string, day time.Time) *time.Time {
+func hoursInProse(text string) map[time.Time]*time.Time {
 	found, spans := momentsIn(text)
+	hours := make(map[time.Time]*time.Time)
 	for i, m := range found {
-		if m.at != nil && m.day.Equal(day) && prosePrefix.MatchString(text[spans[i][1]:]) {
-			return m.at
+		if m.at != nil && hours[m.day] == nil && prosePrefix.MatchString(text[spans[i][1]:]) {
+			hours[m.day] = m.at
 		}
 	}
-	return nil
+	return hours
 }
 
 func videoLink(doc *goquery.Document) string {

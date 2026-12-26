@@ -240,12 +240,21 @@ func (w *world) wait(what string, ok func() bool) {
 // published waits for the post made from a chat message.
 func (w *world) published(message int64) board.Post {
 	w.t.Helper()
-	var p board.Post
+	var link board.Link
 	w.wait("post", func() bool {
 		var err error
-		p, err = w.store.PostByMessage(context.Background(), chatID, message)
+		link, err = w.store.PostByMessage(context.Background(), chatID, message)
 		return err == nil
 	})
+	return w.readPost(link)
+}
+
+func (w *world) readPost(link board.Link) board.Post {
+	w.t.Helper()
+	p, err := w.store.Post(w.t.Context(), link.PostID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
 	return p
 }
 
@@ -273,11 +282,11 @@ func (w *world) create(threadID int64, subject, body string, files ...[]byte) bo
 	if err := w.store.GrantPass(context.Background(), n.Poster); err != nil {
 		w.t.Fatal(err)
 	}
-	p, err := w.posts.Create(context.Background(), n, uploads)
+	link, err := w.posts.Create(context.Background(), n, uploads)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return p
+	return w.readPost(link)
 }
 
 func photo(width int) []byte {
@@ -829,7 +838,7 @@ func TestNick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := w.sent(10)[9].text(), fmt.Sprintf("Пост №%d · Саня %s\nс доски", p.ID, trip); got != want {
+	if got, want := w.sent(10)[9].text(), fmt.Sprintf("Пост №%d · Саня %s\nс доски", p.PostID, trip); got != want {
 		t.Errorf("sent %q, want %q", got, want)
 	}
 }
@@ -977,9 +986,13 @@ func TestMixedAlbumOpensEachFileOnce(t *testing.T) {
 		}})
 	}
 	n := store.NewPost{Board: "kpop", ThreadID: w.shared, Telegram: &store.TelegramOrigin{ChatID: chatID, MessageIDs: []int64{100, 101, 102}}}
-	p, err := w.bot().save(t.Context(), n, content{}, "", uploads)
-	if err != nil || opens != 3 || len(p.Files) != 1 || strings.Count(p.Body, "остался в чате") != 2 {
-		t.Fatalf("opens %d, post %+v, error %v", opens, p, err)
+	link, err := w.bot().save(t.Context(), n, content{}, "", uploads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := w.readPost(link)
+	if opens != 3 || len(p.Files) != 1 || strings.Count(p.Body, "остался в чате") != 2 {
+		t.Fatalf("opens %d, post %+v", opens, p)
 	}
 	n.Telegram.MessageIDs = []int64{103}
 	failure := errors.New("temporary download failure")

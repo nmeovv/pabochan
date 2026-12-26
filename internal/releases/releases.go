@@ -226,5 +226,5 @@ func (s *Service) cover(ctx context.Context, address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.library.SaveCover(src)
+	return s.library.SaveCover(ctx, src)
 }

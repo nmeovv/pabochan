@@ -309,6 +309,7 @@
     .thread .post:not(.op) { width: fit-content; min-width: min(100%, 28rem); max-width: 100%; }
     .thread > :is(h1, h2) { float: left; margin: 2px 0.5rem 0 0; }
     .thread > .post.op > .post-content { display: block; }
+    .thread > .post.op :is(.post-content > header + *, figure:only-child figcaption) { clear: left; }
     .thread > .post.op > .post-content::after { content: ""; display: block; clear: both; }
   }
   .thread .post:is(:target, .hl) .post-content { background: light-dark(#f6e0e5, #3a2429); border-color: light-dark(#cf8698, #b46f7f); }
@@ -455,8 +456,10 @@
   .up-next-info :is(b, small) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .up-next-info small { flex: none; color: var(--muted); }
   .up-next-info small:first-child::after { content: ":"; }
+  .queue-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
   .queue-actions button, .bar button { min-height: var(--control); padding: 0; background: none; border: 0; color: var(--link); font-variant-numeric: tabular-nums; }
   :is(.queue-actions, .bar) button:is(:hover, :focus-visible) { color: var(--accent); }
+  .queue-actions button:disabled { color: var(--muted); cursor: default; }
   .reactions, .totals, .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
   .reactions { margin-top: 0.4rem; }
   .reactions:has(.totals:empty) { margin-top: 0; }

@@ -1,6 +1,17 @@
-import { tr } from './ui.js';
+import { tr, fromServer } from './ui.js';
 
-export function setupCaptcha(fromServer, setCaptcha) {
+export function setCaptcha(form, id) {
+  const box = form.querySelector('[data-captcha]');
+  box.hidden = box.disabled = !id;
+  box.querySelector('audio')?.remove();
+  if (!id) return;
+  box.querySelector('img').src = `/captcha/${id}.png`;
+  box.querySelector('a').href = `/captcha/${id}.wav`;
+  form.elements.captcha_id.value = id;
+  form.elements.captcha.value = '';
+}
+
+export function setupCaptcha() {
   const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
   const boxOf = (event) => event.target.closest?.('[data-captcha]');
 
