@@ -8,8 +8,10 @@ import (
 
 templ Releases(p Page, status board.ReleaseStatus, list templ.Component) {
 	@Layout(p) {
-		<main id="content" class="releases-page">
+		<div class="banner">
 			<h1>{ tr(ctx, "Релизы") }</h1>
+		</div>
+		<main id="content" class="releases-page">
 			if status.Posts == 0 {
 				<p class="empty">{ tr(ctx, "Релизы ещё загружаются.") }</p>
 			} else {
@@ -69,17 +71,19 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 			<button>{ tr(ctx, "Показать") }</button>
 		</form>
 	</details>
-	<nav class="links" aria-label={ tr(ctx, "Месяц") }>
+	<nav class="links months" aria-label={ tr(ctx, "Месяц") }>
 		if f.OneMonth() {
-			{{ before, after := f.ShiftMonth(-1), f.ShiftMonth(1) }}
-			<a href={ templ.SafeURL(before.Path()) } rel="prev">← { monthName(ctx, before.Month) }</a>
+			<a href={ templ.SafeURL(f.ShiftMonth(-1).Path()) } rel="prev">← { monthName(ctx, f.ShiftMonth(-1).Month) }</a>
+		}
+		<h2>{ filterTitle(ctx, f) }</h2>
+		if f.OneMonth() {
+			{{ after := f.ShiftMonth(1) }}
 			<a href={ templ.SafeURL(after.Path()) } rel="next">{ monthName(ctx, after.Month) } →</a>
 		}
 		if filtered || f.Query != "" {
 			<a href="/releases/">{ tr(ctx, "Текущий месяц") }</a>
 		}
 	</nav>
-	<h2>{ filterTitle(ctx, f) }</h2>
 	if len(found) == 0 {
 		<p class="empty">
 			{ tr(ctx, "Релизов не нашлось.") }
@@ -104,39 +108,44 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 
 templ ReleaseCards(found []board.Release, today time.Time, year bool) {
 	<ul class="releases">
-		for _, r := range found {
-			@release(r, today, year)
+		for i, r := range found {
+			if i == 0 || !r.Day.Equal(found[i-1].Day) {
+				<li class="day">
+					{ dayName(ctx, r.Day, year) }
+					if r.Day.Equal(today) {
+						<span class="tag">{ tr(ctx, "сегодня") }</span>
+					}
+				</li>
+			}
+			@release(r)
 		}
 	</ul>
 }
 
-templ release(r board.Release, today time.Time, year bool) {
+templ release(r board.Release) {
 	<li>
 		if r.Cover != "" {
-			<img src={ "/releases/cover/" + r.Cover } width="96" height="96" alt="" loading="lazy" decoding="async"/>
+			<img src={ "/releases/cover/" + r.Cover } width="48" height="48" alt="" loading="lazy" decoding="async"/>
 		} else {
 			<span class="no-cover" aria-hidden="true">♪</span>
 		}
 		<div>
-			<span class="day">
-				{ dayName(ctx, r.Day, year) }
-				if r.Day.Equal(today) {
-					<span class="tag">{ tr(ctx, "сегодня") }</span>
+			<span class="name">
+				if len(r.ArtistIDs) > 0 {
+					<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: r.ArtistIDs[0]}.Path()) }>{ r.Artist }</a>
+				} else {
+					{ r.Artist }
+				}
+				{ "- " }
+				<strong>{ r.Title }</strong>
+				if r.Kind != "" {
+					<small>{ r.Kind }</small>
 				}
 			</span>
-			if len(r.ArtistIDs) > 0 {
-				<a class="by" href={ templ.SafeURL(board.ReleaseFilter{ArtistID: r.ArtistIDs[0]}.Path()) }>{ r.Artist }</a>
-			} else {
-				<span class="by">{ r.Artist }</span>
-			}
-			<strong>{ r.Title }</strong>
-			if r.Kind != "" {
-				<small>{ r.Kind }</small>
-			}
 			if r.Track != "" {
-				<small>{ tr(ctx, "Трек:") } { r.Track }</small>
+				<small class="track">{ tr(ctx, "Трек:") } { r.Track }</small>
 			}
-			<small>
+			<small class="when">
 				if r.At != nil {
 					{ koreanHour(ctx, *r.At) }
 					<time datetime={ r.At.UTC().Format(time.RFC3339) } data-korean-day={ r.Day.Format(time.DateOnly) } hidden></time>

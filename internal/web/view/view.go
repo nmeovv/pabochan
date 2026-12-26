@@ -36,6 +36,7 @@ type Page struct {
 	Live          bool
 	Reactions     bool
 	Rooms         bool
+	Framed        bool
 	Watched       []board.Room
 	ThreadID      int64
 	Site

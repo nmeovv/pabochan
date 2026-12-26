@@ -29,7 +29,7 @@ function openNear(popover, anchor) {
 
 export function pickReaction(link) {
   const picker = document.querySelector('#react');
-  picker.setAttribute('action', link.closest('form').getAttribute('action'));
+  picker.setAttribute('action', link.pathname + '/react');
   openNear(picker, link);
 }
 

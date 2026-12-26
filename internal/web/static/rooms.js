@@ -393,6 +393,13 @@ export function setupRoom(el, fromServer) {
   });
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  if ('framed' in document.body.dataset) {
+    watching = true;
+    document.addEventListener('click', (event) => {
+      const link = event.target.closest('a[href]');
+      if (link && !link.target && link.pathname !== location.pathname) link.target = '_top';
+    }, true);
+  }
   follow();
 
   return {

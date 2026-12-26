@@ -123,6 +123,7 @@ func (s *Server) routes() http.Handler {
 
 	handle("GET /rooms/{$}", s.rooms)
 	handle("GET /rooms/search", s.searchYouTube)
+	handle("GET /rooms/active", s.activeRooms)
 	upload("POST /rooms/{$}", s.createRoom)
 	handle("GET /rooms/{id}/panel", s.roomPanel)
 	upload("POST /rooms/{id}/videos", s.addVideo)
@@ -208,7 +209,7 @@ func (s *Server) findBoard(v *visitor, slug string) (board.Board, error) {
 }
 
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; " +
-	"connect-src 'self'; frame-src https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; " +
+	"connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; " +
 	"require-trusted-types-for 'script'; trusted-types board"
 
 func secure(next http.Handler) http.Handler {

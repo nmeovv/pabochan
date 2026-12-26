@@ -37,6 +37,8 @@ type visitor struct {
 	staff  *board.Staff
 	lang   string
 	theme  string
+	// framed is set inside the room window, where the site header would repeat.
+	framed bool
 	// attempt is set once the captcha rules let a post through.
 	attempt *attempt
 }
@@ -69,7 +71,7 @@ func (s *Server) identify(r *http.Request) (*visitor, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &visitor{actor: s.hasher.Addr(ip), subnet: s.hasher.Subnet(ip), lang: detectLang(r), theme: detectTheme(r)}
+	v := &visitor{actor: s.hasher.Addr(ip), subnet: s.hasher.Subnet(ip), lang: detectLang(r), theme: detectTheme(r), framed: r.Header.Get("Sec-Fetch-Dest") == "iframe"}
 	if c, err := r.Cookie(posterCookie); err == nil {
 		v.poster = identity.TokenHash(c.Value)
 	}
@@ -211,7 +213,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 
 func (s *Server) page(v *visitor, title string) view.Page {
 	settings := s.Store.Settings()
-	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Boards: s.Store.Boards(), Staff: v.staff}
+	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Framed: v.framed, Boards: s.Store.Boards(), Staff: v.staff}
 	if settings.Rooms {
 		p.Rooms, p.Watched = true, view.Watched(s.Rooms.All())
 	}

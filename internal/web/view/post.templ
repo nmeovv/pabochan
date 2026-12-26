@@ -42,7 +42,10 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 				@stamp(p.CreatedAt, zone)
 				<a class="number" href={ templ.SafeURL(postPath(p)) }>№{ num(p.ID) }</a>
 				<a class="answer" href={ answerPath(p) } rel="nofollow" data-quote={ num(p.ID) } aria-label={ tr(ctx, "Ответить") + " " + num(p.ID) }>@glyph("M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")<span>{ tr(ctx, "Ответить") }</span></a>
-				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M5 12h1m5 0h1m5 0h1")</a>
+				if p.ReactionsEnabled {
+					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
+				}
+				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M7 5l12 7-12 7z")</a>
 			</header>
 			if len(p.Files) > 0 {
 				<div class="files">
@@ -81,7 +84,6 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 							<button name="emoji" value={ c.Emoji } disabled?={ !board.CanReact(c.Emoji) } title={ fmt.Sprintf("%s %d · Telegram %d", tr(ctx, "Сайт"), c.Total-c.Telegram, c.Telegram) }>{ c.Emoji } { fmt.Sprint(c.Total) }</button>
 						}
 					</div>
-					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
 					<small role="alert" hidden></small>
 				</form>
 			}

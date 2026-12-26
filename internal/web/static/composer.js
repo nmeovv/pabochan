@@ -1,6 +1,6 @@
 import { tr, openDialog } from './ui.js';
 
-function movable(dialog) {
+export function movable(dialog) {
   const grip = dialog.querySelector('header');
   function place(x, y) {
     dialog.style.right = 'auto';

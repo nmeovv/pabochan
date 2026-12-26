@@ -111,6 +111,19 @@ addEventListener('scroll', () => {
   lastScroll = scrollY;
 }, { passive: true });
 
+const roomsLink = document.querySelector('.rooms-link');
+function roomsMenu(event) {
+  const hovering = event.type !== 'click';
+  if (hovering === (event.pointerType === 'touch') || !('popover' in root)) return;
+  if (!hovering) {
+    if (!roomsLink.matches('.playing-now')) return;
+    event.preventDefault();
+  }
+  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, fromServer, hovering));
+}
+roomsLink?.addEventListener('pointerenter', roomsMenu);
+roomsLink?.addEventListener('click', roomsMenu);
+
 const theme = document.querySelector('.theme input');
 function setThemeCookie(value) {
   if (value !== 'light' && value !== 'dark') return;

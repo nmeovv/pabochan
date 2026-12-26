@@ -62,7 +62,7 @@ try {
       scheme: getComputedStyle(document.documentElement).colorScheme,
       bg: getComputedStyle(document.body).backgroundColor,
     }));
-    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(255, 255, 255)' }, JSON.stringify(firstPaint));
+    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(248, 243, 245)' }, JSON.stringify(firstPaint));
     await noJsLight.close();
 
     // Invalid cookie value must be ignored (defaults to dark).

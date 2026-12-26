@@ -7,20 +7,20 @@ import (
 
 templ Rooms(p Page, rooms, archived []board.Room, form *RoomForm) {
 	@Layout(p) {
-		<main id="content" class="lobby">
-			<header>
-				<div>
-					<h1>{ tr(ctx, "Комнаты") }</h1>
-					<p>{ tr(ctx, board.RoomsBoard.Description) }</p>
-				</div>
+		<div class="banner">
+			<h1>/{ board.RoomsSlug }/ - { tr(ctx, "Комнаты") }</h1>
+		</div>
+		<main id="content">
+			if form != nil {
+				<details class="new-thread">
+					<summary>{ tr(ctx, "Создать комнату") }</summary>
+					@roomCreateForm(*form)
+				</details>
+			}
+			<nav class="links" aria-label={ tr(ctx, "Комнаты") }>
+				<span>{ tr(ctx, "Комнат:") } { fmt.Sprint(len(rooms)) }</span>
 				<input class="catalog-filter" type="search" placeholder={ tr(ctx, "Найти комнату…") } aria-label={ tr(ctx, "Найти комнату") } data-catalog-filter hidden/>
-				if form != nil {
-					<details class="new-thread">
-						<summary>{ tr(ctx, "Создать комнату") }</summary>
-						@roomCreateForm(*form)
-					</details>
-				}
-			</header>
+			</nav>
 			{{ busy, quiet := splitRooms(rooms) }}
 			if len(busy) > 0 {
 				<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
@@ -46,17 +46,13 @@ templ roomCards(rooms []board.Room) {
 		for i, r := range rooms {
 			<li>
 				<a href={ roomPath(r.ID, "") }>
-					<span class="screen">
+					if r.PlayingID != 0 {
 						@roomCover(r, i < 4)
-						if r.Viewers > 0 {
-							<span class="viewers">
-								@viewerCount(r.Viewers)
-							</span>
-						}
-					</span>
+					}
 					<strong>{ roomName(ctx, r) }</strong>
 				</a>
 				<p class="meta">
+					{ tr(ctx, "Зрителей") }: { fmt.Sprint(r.Viewers) } /
 					if r.Shared {
 						{ tr(ctx, "Для всех") }
 					} else if r.Host != "" || r.HostTrip != "" {
@@ -69,6 +65,18 @@ templ roomCards(rooms []board.Room) {
 			</li>
 		}
 	</ul>
+}
+
+templ ActiveRooms(rooms []board.Room) {
+	<div>
+		if len(rooms) > 0 {
+			<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
+			@roomCards(rooms)
+		} else {
+			<p class="hint">{ tr(ctx, "Сейчас нигде не идёт видео.") }</p>
+		}
+		<p class="links"><a href="/rooms/">{ tr(ctx, "Все комнаты") }</a></p>
+	</div>
 }
 
 templ roomCover(r board.Room, eager bool) {
@@ -144,6 +152,7 @@ templ roomOptions(maxSeconds int, hostOnly bool) {
 
 templ roomSettings(r board.RoomView) {
 	<button type="button" class="link gear" popovertarget="room-settings" aria-label={ tr(ctx, "Настройки комнаты") } title={ tr(ctx, "Настройки комнаты") }>
+		<span>{ tr(ctx, "Настройки") }</span>
 		@glyph("M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
 	</button>
 	<div id="room-settings" popover>

@@ -38,7 +38,18 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request, v *visitor) error
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.Rooms(s.roomsFrame(v, b), s.Rooms.All(), archived, form))
+	// The room list in memory can still hold a room that was archived a moment ago.
+	open := slices.DeleteFunc(slices.Clone(s.Rooms.All()), func(room board.Room) bool {
+		return slices.ContainsFunc(archived, func(a board.Room) bool { return a.ID == room.ID })
+	})
+	return s.show(w, r, http.StatusOK, view.Rooms(s.roomsFrame(v, b), open, archived, form))
+}
+
+func (s *Server) activeRooms(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	if _, err := s.findBoard(v, board.RoomsSlug); err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.ActiveRooms(view.Watched(s.Rooms.All())))
 }
 
 func (s *Server) roomsFrame(v *visitor, b board.Board) view.Page {
