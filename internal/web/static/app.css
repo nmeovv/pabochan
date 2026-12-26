@@ -895,13 +895,21 @@
   }
   @media (width >= 46rem) {
     .jump svg { display: none; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post { padding-block: 0.3rem; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op) { position: relative; padding-inline-start: 1.6rem; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op)::before { content: ">>"; position: absolute; inset: 0.75rem auto auto 0; color: var(--muted); line-height: 22px; }
-    :where(main:not(.in-room) .thread) .post:not(.op) > .post-content { padding: 0.5rem 0.6rem 1rem; }
-    :where(main:not(.in-room) .thread) :is(.body, .replies, .reactions:not(:has(.totals:empty)), .poll) { margin-top: 1rem; }
-    :where(main:not(.in-room) .thread) .files { margin-block: 0.5rem 0.25rem; }
-    :where(main:not(.in-room) .thread) figcaption { margin-bottom: 0.7rem; }
+    main:not(.in-room) .thread:not(.gallery) {
+      .post:not(.op) { position: relative; padding-inline-start: 1.3rem; }
+      .post:not(.op)::before { content: ">>"; position: absolute; inset: 0 auto auto 0; color: var(--muted); line-height: 22px; }
+      .post:not(.op) > .post-content { padding: 2px; }
+      .post:not(.op) :is(header, .replies, .reactions) { margin-inline-start: 4px; }
+      .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0; }
+      .post:not(.op) .files:has(figure:only-child > a[data-expand]) figcaption { margin-inline-start: 4px; }
+      .files:not(:has(figure:only-child > a[data-expand])) { margin: 3px 20px 5px; }
+      .files:has(figure:only-child > a[data-expand]) a[data-expand] { margin: 3px 20px 5px; }
+      .post-sticker { margin: 3px 20px 5px; }
+      :is(.body, .poll) { margin: 1rem 40px; padding-inline-end: 0; }
+      .post:has(.files figure:only-child > a[data-expand]) .body { margin-top: 1rem; }
+      .replies { clear: both; margin-block: 0 3px; padding-top: 1px; }
+      .replies::before { content: none; }
+    }
     .thread.gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.4rem; }
     .gallery > :is(h1, .links) { width: 100%; }
     .thread.gallery .post { width: fit-content; margin: 0; max-width: 100%; }
