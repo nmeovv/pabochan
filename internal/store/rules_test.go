@@ -36,7 +36,7 @@ var pastTx = map[string]string{
 	"SaveSettings":       "raises changes itself",
 	"changeBoards":       "raises changes itself",
 	"Expire":             "raises changes itself",
-	"dropRooms":          "raises changes itself",
+	"archiveIdleRooms":   "raises changes itself",
 	"EndVideo":           "the room panel is not cached",
 	"AddVideo":           "the room panel is not cached",
 	"AddPlaylist":        "the room panel is not cached",

@@ -375,7 +375,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("live", "Показывать новые посты в треде без обновления страницы", s.Live)
 			@check("rooms", "Комнаты для общего просмотра YouTube. Нужен YOUTUBE_API_KEY", s.Rooms)
 			@check("room_playlists", "Ведущий комнаты может загружать плейлисты YouTube", s.RoomPlaylists)
-			@setting("room_hours", "Через сколько часов удалять комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours)
+			@setting("room_hours", "Через сколько часов архивировать комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours)
 			@setting("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail)
 			<h2>Файлы</h2>
 			@check("uploads", "Принимать файлы", s.Uploads)

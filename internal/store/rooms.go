@@ -600,12 +600,15 @@ func (s *Store) UpdateRoom(ctx context.Context, id int64, by RoomActor, name str
 // ArchiveRoom stops the room and leaves it readable.
 func (s *Store) ArchiveRoom(ctx context.Context, id int64, by RoomActor) error {
 	return s.hostTx(ctx, id, by, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id = $1`, id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE threads SET archived_at = now() WHERE id = $1`, id)
+		_, err := tx.Exec(ctx, archiveRooms(`r.id = $1`), id)
 		return err
 	})
+}
+
+func archiveRooms(which string) string {
+	return `WITH closed AS (UPDATE threads t SET archived_at = now() FROM rooms r
+			WHERE r.id = t.id AND t.archived_at IS NULL AND ` + which + ` RETURNING t.id)
+		UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id IN (SELECT id FROM closed)`
 }
 
 func (s *Store) hostTx(ctx context.Context, id int64, by RoomActor, act func(pgx.Tx) error) error {
