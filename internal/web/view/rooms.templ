@@ -133,7 +133,7 @@ templ roomCreateForm(f RoomForm) {
 
 templ roomFormStart(f RoomForm) {
 	<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
-	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+	@botChecks(f.Form)
 }
 
 templ roomVideoForm(f RoomForm) {

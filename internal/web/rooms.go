@@ -110,7 +110,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
 		return board.Post{}, err
 	}
-	if err := s.spendCaptcha(w, r, v, b, id == 0); err != nil {
+	if n.PassOptional, err = s.spendCaptcha(w, r, v, b, id == 0, n.Body); err != nil {
 		return board.Post{}, err
 	}
 	s.ensurePoster(w, v)

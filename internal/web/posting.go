@@ -7,12 +7,15 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-h/templ"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/identity"
+	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/web/view"
@@ -45,6 +48,8 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		again: func(f view.Form) templ.Component {
 			f.Icon, f.Sticker = r.PostFormValue("icon"), r.PostFormValue("sticker")
 			f.Body, f.Sage = r.PostFormValue("body"), checked(r.PostForm, "sage")
+			f.VideoURL = strings.TrimSpace(r.PostFormValue("video_url"))
+			f.VideoRotate, _ = strconv.Atoi(r.PostFormValue("video_rotate"))
 			return view.PostError(s.boardFrame(v, b), f)
 		},
 	})
@@ -67,11 +72,12 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 
-	if r.PostFormValue("website") != "" {
+	if r.PostFormValue("website") != "" && !s.Store.Settings().Adaptive() {
 		return s.reject(w, r, v, b, threadID, sent, board.Invalid("Не удалось отправить пост."))
 	}
 	post, err := sent.create()
 	if err != nil {
+		s.risk.forget(v.attempt)
 		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	path := sent.path(post)
@@ -117,12 +123,46 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if settings.Stickers {
 		stickerID = r.PostFormValue("sticker")
 	}
+	videoURL := strings.TrimSpace(r.PostFormValue("video_url"))
+	videoRotate := 0
+	if videoURL != "" {
+		if !settings.URLUploads {
+			return board.Post{}, board.Invalid("Загрузка видео по ссылке выключена.")
+		}
+		if !settings.Uploads {
+			return board.Post{}, board.Invalid("Загрузка файлов выключена.")
+		}
+		if !settings.AudioVideo {
+			return board.Post{}, board.Invalid("Видео и аудио выключены, можно приложить только картинки.")
+		}
+		if rawRot := strings.TrimSpace(r.PostFormValue("video_rotate")); rawRot != "" {
+			var err error
+			videoRotate, err = strconv.Atoi(rawRot)
+			if err != nil || !media.ValidRotation(videoRotate) {
+				return board.Post{}, board.Invalid("Поворот видео: 0, 90, 180 или 270 градусов.")
+			}
+		}
+		if _, _, _, err := media.ParseVideoURL(videoURL); err != nil {
+			return board.Post{}, err
+		}
+	}
 	mediaCount := len(files)
 	if stickerID != "" {
 		mediaCount++
 	}
+	if videoURL != "" {
+		mediaCount++
+	}
+	if len(files)+b2i(videoURL != "") > b.MaxFiles && (len(files) > 0 || videoURL != "") {
+		return board.Post{}, board.Invalid(fmt.Sprintf("Файлов в посте может быть не больше %d.", b.MaxFiles))
+	}
 	if err := board.CheckText(newThread, board.NormalizeLine(r.PostFormValue("subject")), board.NormalizeBody(r.PostFormValue("body")), mediaCount); err != nil {
 		return board.Post{}, err
+	}
+	if settings.Polls {
+		if _, _, err := board.ParsePoll(board.NormalizeBody(r.PostFormValue("body"))); err != nil {
+			return board.Post{}, err
+		}
 	}
 	author, tripcode, err := s.author(r)
 	if err != nil {
@@ -135,19 +175,33 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 			return board.Post{}, err
 		}
 	}
-	if err := s.spendCaptcha(w, r, v, b, newThread); err != nil {
+	passOptional, err := s.spendCaptcha(w, r, v, b, newThread, r.PostFormValue("body"))
+	if err != nil {
 		return board.Post{}, err
 	}
 	uploads := make([]posting.Upload, len(files))
 	for i, f := range files {
 		uploads[i] = posting.Upload{Name: f.Filename, Spoiler: len(form["spoiler"]) > 0, Open: opener(f)}
 	}
+	if videoURL != "" {
+		dl, err := s.Library.DownloadVideo(r.Context(), videoURL, settings.MaxFileMB)
+		if err != nil {
+			return board.Post{}, err
+		}
+		defer func() { _ = dl.Close() }()
+		uploads = append(uploads, posting.Upload{
+			Name:    dl.Name,
+			Spoiler: len(form["spoiler"]) > 0,
+			Rotate:  videoRotate,
+			Open:    dl.Open,
+		})
+	}
 	return s.Posting.Create(r.Context(), store.NewPost{
 		Board: b.Slug, ThreadID: threadID,
 		Subject: r.PostFormValue("subject"), Body: r.PostFormValue("body"),
 		Sage: checked(r.PostForm, "sage"), Capcode: checked(r.PostForm, "capcode"),
 		Author: author, Tripcode: tripcode, Icon: icon, StickerID: stickerID,
-		Actor: v.actor, Poster: v.poster, Staff: v.staff,
+		Actor: v.actor, Poster: v.poster, Staff: v.staff, PassOptional: passOptional,
 	}, uploads)
 }
 
@@ -202,26 +256,87 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request, v *visitor) error
 	return seeOther(w, r, board.Link{Board: p.Board, ThreadID: p.ThreadID, PostID: p.ID}.Path())
 }
 
-// spendCaptcha checks the answer before any file is processed.
-func (s *Server) spendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, newThread bool) error {
-	if v.staff.RoleOn(b.Slug) >= board.Janitor {
+func (s *Server) votePoll(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	ctx := r.Context()
+	p, err := s.visiblePost(r, v)
+	if err != nil {
+		return err
+	}
+	b, err := s.findBoard(v, p.Board)
+	if err != nil {
+		return err
+	}
+	if !s.canPost(v, b) {
+		return board.ErrForbidden
+	}
+	if err = s.Store.CheckBan(ctx, v.actor, p.Board); err != nil {
+		return err
+	}
+	optionID, err := strconv.ParseInt(r.PostFormValue("option"), 10, 64)
+	if err != nil || optionID <= 0 {
+		return board.Invalid("Выберите вариант ответа.")
+	}
+	p, err = s.Posting.VotePoll(ctx, p.ID, optionID, v.actor)
+	if err != nil {
+		return err
+	}
+	if wantsJSON(r) {
+		writeJSON(w, r, http.StatusOK, p.Poll)
 		return nil
 	}
+	return seeOther(w, r, board.Link{Board: p.Board, ThreadID: p.ThreadID, PostID: p.ID}.Path())
+}
+
+func b2i(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// spendCaptcha checks the answer before any file is processed. A post with an optional pass costs credits only if there are any.
+func (s *Server) spendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, err error) {
+	if v.staff.RoleOn(b.Slug) >= board.Janitor {
+		return false, nil
+	}
+	newcomer := v.poster == nil
 	s.ensurePoster(w, v)
-	if !s.Store.Settings().Captcha {
-		return nil
+	settings := s.Store.Settings()
+	if !settings.Captcha {
+		return false, nil
+	}
+	a := &attempt{
+		actor: string(v.actor), subnet: string(v.subnet), poster: string(v.poster),
+		text: textKey(s.hasher, body), thread: newThread, newcomer: newcomer,
 	}
 	if answer := r.PostFormValue("captcha"); answer != "" {
 		if !s.Captcha.Verify(r.PostFormValue("captcha_id"), answer) {
-			return wrongCaptcha
+			return false, wrongCaptcha
 		}
-		return s.Store.GrantPass(r.Context(), v.poster)
+		if err := s.Store.GrantPass(r.Context(), v.poster); err != nil {
+			return false, err
+		}
+		if settings.Adaptive() {
+			a.pass, v.attempt = true, a
+			s.risk.solved(a)
+		}
+		return false, nil
 	}
-	has, err := s.Store.HasPass(r.Context(), v.poster, newThread)
-	if err == nil && !has {
-		return board.ErrCaptchaNeeded
+	if a.pass, err = s.Store.HasPass(r.Context(), v.poster, newThread); err != nil {
+		return false, err
 	}
-	return err
+	if !settings.Adaptive() {
+		if !a.pass {
+			return false, board.ErrCaptchaNeeded
+		}
+		return false, nil
+	}
+	reasons, score := formRisk(r, s.hasher, a)
+	if !s.risk.admit(a, reasons, score) {
+		return false, board.ErrCaptchaNeeded
+	}
+	v.attempt = a
+	return !a.pass, nil
 }
 
 // reject returns the form with the typed text and a fresh captcha when it is needed.
@@ -235,9 +350,13 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err != nil {
 		return err
 	}
+	// A second try right after an error is not a bot in a hurry.
+	if _, ok := freshStamp(s.hasher, r.PostFormValue("form_ts")); ok {
+		f.Stamp = r.PostFormValue("form_ts")
+	}
 	if wantsJSON(r) {
 		// An empty captcha tells the page to hide the solved one. Errors from other places leave it alone.
-		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID})
+		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID, "form_ts": f.Stamp})
 		return nil
 	}
 	f.Error, f.Name, f.Subject = text, r.PostFormValue("name"), r.PostFormValue("subject")

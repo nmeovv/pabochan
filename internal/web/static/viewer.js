@@ -1,10 +1,52 @@
 import { tr, openDialog } from './ui.js';
 
-function mediaFor(link) {
+export function resume(media) {
+  const key = 'position:' + media.src;
+  try {
+    const time = Number(sessionStorage.getItem(key));
+    if (time > 0 && time < media.duration) media.currentTime = time;
+  } catch {
+    return;
+  }
+  const save = () => {
+    try {
+      if (media.ended) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, String(media.currentTime));
+    } catch {
+      // Playback still works when storage is full.
+    }
+  };
+  media.ontimeupdate = media.onpause = media.onended = save;
+}
+
+export function preview(link) {
+  if (!link.matches(':hover') || document.querySelector('dialog.viewer')) return;
+  document.querySelectorAll('.media-preview').forEach((el) => {
+    el.pause?.();
+    el.remove();
+  });
+  const media = mediaFor(link, true);
+  media.className = 'media-preview';
+  media.classList.toggle('left', link.getBoundingClientRect().left > innerWidth / 2);
+  document.body.append(media);
+  const close = () => {
+    media.pause?.();
+    media.remove();
+    link.removeEventListener('pointerleave', close);
+    link.removeEventListener('click', close);
+  };
+  link.addEventListener('pointerleave', close);
+  link.addEventListener('click', close);
+  media.onerror = close;
+}
+
+function mediaFor(link, hovering = false) {
   const video = link.dataset.expand === 'video';
   const media = document.createElement(video ? 'video' : 'img');
-  if (video) Object.assign(media, { controls: true, autoplay: true, loop: true, playsInline: true });
-  else media.alt = link.closest('figure').querySelector('figcaption a').textContent;
+  if (video) {
+    Object.assign(media, { controls: !hovering, muted: hovering, autoplay: true, loop: true, playsInline: true });
+    if (!hovering) media.onloadedmetadata = () => resume(media);
+  } else media.alt = link.closest('figure').querySelector('figcaption a').textContent;
   media.src = link.href;
   return media;
 }
@@ -12,7 +54,8 @@ function mediaFor(link) {
 export function expand(link) {
   // A second click can come while this module is still loading.
   if (document.querySelector('dialog.viewer')) return;
-  const links = [...document.querySelectorAll('main a[data-expand]')];
+  const links = [...document.querySelectorAll('main a[data-expand]')].filter(a => !a.closest('[hidden]'));
+  if (!links.includes(link)) links.unshift(link);
   let index = links.indexOf(link);
   let media;
   const source = document.createElement('a');

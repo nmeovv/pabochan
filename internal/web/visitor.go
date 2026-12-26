@@ -32,10 +32,13 @@ const tooManyRequests = board.Invalid("Слишком много запросо�
 // visitor is who sent the request. staff is nil for ordinary visitors.
 type visitor struct {
 	actor  []byte
+	subnet []byte
 	poster []byte
 	staff  *board.Staff
 	lang   string
 	theme  string
+	// attempt is set once the captcha rules let a post through.
+	attempt *attempt
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, v *visitor) error
@@ -66,7 +69,7 @@ func (s *Server) identify(r *http.Request) (*visitor, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &visitor{actor: s.hasher.Addr(ip), lang: detectLang(r), theme: detectTheme(r)}
+	v := &visitor{actor: s.hasher.Addr(ip), subnet: s.hasher.Subnet(ip), lang: detectLang(r), theme: detectTheme(r)}
 	if c, err := r.Cookie(posterCookie); err == nil {
 		v.poster = identity.TokenHash(c.Value)
 	}
@@ -85,7 +88,7 @@ func (s *Server) wrap(h handler, bodyLimit int64) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		v, err := s.identify(r)
 		if v != nil {
-			r = r.WithContext(view.WithLang(r.Context(), v.lang))
+			r = r.WithContext(view.WithLang(view.WithOrigin(r.Context(), s.site.BaseURL), v.lang))
 		}
 		if err == nil && r.Method == http.MethodPost && (!s.posts.allow(v.actor) || !s.globalPosts.allow(nil)) {
 			err = tooManyRequests

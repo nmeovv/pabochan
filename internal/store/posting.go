@@ -37,6 +37,9 @@ type NewPost struct {
 	Telegram  *TelegramOrigin
 	Room      *NewRoom
 	Video     *board.Video
+	Poll      *board.NewPoll
+	// PassOptional spends captcha credits only if the poster has them.
+	PassOptional bool
 }
 
 type Attachment struct {
@@ -151,7 +154,7 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 	}
 	tag, err := tx.Exec(ctx, `UPDATE passes SET credits = credits - $2
 		WHERE poster = $1 AND credits >= $2 AND expires_at > now()`, n.Poster, cost)
-	if err == nil && tag.RowsAffected() == 0 {
+	if err == nil && tag.RowsAffected() == 0 && !n.PassOptional {
 		return board.ErrCaptchaNeeded
 	}
 	return err
@@ -229,6 +232,11 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 	}
 	if err := writeLinks(ctx, tx, id, b.Slug, nodes); err != nil {
 		return err
+	}
+	if n.Poll != nil {
+		if err := insertPoll(ctx, tx, id, *n.Poll); err != nil {
+			return err
+		}
 	}
 	if n.ThreadID == 0 {
 		return archiveOverflow(ctx, tx, b)

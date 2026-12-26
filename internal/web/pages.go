@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/a-h/templ"
 
@@ -191,24 +192,32 @@ func (s *Server) canPost(v *visitor, b board.Board) bool {
 	return v.staff.CanPost(b) && (s.Store.Settings().Posting || v.staff.RoleOn(b.Slug) >= board.Janitor)
 }
 
-// form prepares an empty posting form and a captcha when the visitor has no credits left.
 func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID int64) (*view.Form, error) {
 	settings := s.Store.Settings()
 	f := &view.Form{
 		Board: b, ThreadID: threadID, IsStaff: v.staff.RoleOn(b.Slug) >= board.Janitor,
-		Names: settings.Names, Icons: settings.Icons, Stickers: settings.Stickers && settings.StickerPack != "", Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo, MaxFileMB: settings.MaxFileMB,
+		Names: settings.Names, Icons: settings.Icons, Stickers: settings.Stickers && settings.StickerPack != "",
+		Polls: settings.Polls, Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo,
+		URLUploads: settings.URLUploads && settings.Uploads && settings.AudioVideo && b.MaxFiles > 0,
+		MaxFileMB:  settings.MaxFileMB,
+		Stamp:      s.hasher.Stamp(time.Now()),
 	}
 	if f.IsStaff {
 		return f, nil
 	}
 	f.NeedCaptcha = settings.Captcha
-	if v.poster != nil {
+	challenged := false
+	if settings.Adaptive() {
+		challenged, f.NeedCaptcha = s.risk.state(v)
+	}
+	if f.NeedCaptcha && v.poster != nil {
 		has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
 		if err != nil {
 			return nil, err
 		}
 		f.NeedCaptcha = !has
 	}
+	f.NeedCaptcha = f.NeedCaptcha || challenged
 	if f.NeedCaptcha {
 		f.CaptchaID = s.Captcha.Issue()
 	}

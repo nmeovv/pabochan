@@ -1,5 +1,5 @@
 import { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog } from './ui.js';
-import { showReactions } from './reactions.js';
+import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
 let pickersMod;
@@ -19,6 +19,23 @@ let viewerMod;
 function openViewer(link) {
   (viewerMod ||= import('./viewer.js')).then(({ expand }) => expand(link), () => { location.href = link.href; });
 }
+
+if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+  document.addEventListener('pointerover', (event) => {
+    const link = event.target.closest('main a[data-expand]');
+    if (!link || link.contains(event.relatedTarget) || !link.querySelector('img')) return;
+    const timer = setTimeout(() => {
+      (viewerMod ||= import('./viewer.js')).then(({ preview }) => preview(link));
+    }, 350);
+    link.addEventListener('pointerleave', () => clearTimeout(timer), { once: true });
+  });
+}
+document.addEventListener('loadedmetadata', (event) => {
+  const media = event.target;
+  if (media.matches?.('.files audio')) {
+    (viewerMod ||= import('./viewer.js')).then(({ resume }) => resume(media));
+  }
+}, true);
 
 const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
 
@@ -55,8 +72,44 @@ function localTimes(root) {
   }
 }
 
-const theme = document.querySelector('.theme input');
 const root = document.documentElement;
+const work = document.querySelector('.work-mode');
+const gallery = document.querySelector('.gallery-toggle');
+function setWorkMode(on) {
+  root.classList.toggle('work', on);
+  work.ariaPressed = String(on);
+  if (gallery) {
+    gallery.hidden = on;
+    if (on) {
+      thread.classList.remove('gallery');
+      gallery.ariaPressed = 'false';
+    }
+  }
+}
+setWorkMode(readStorage('work') === '1');
+work.hidden = false;
+work.onclick = () => {
+  const on = !root.classList.contains('work');
+  setWorkMode(on);
+  writeStorage('work', on ? '1' : '');
+};
+
+if (gallery) {
+  gallery.onclick = () => {
+    gallery.ariaPressed = String(thread.classList.toggle('gallery'));
+  };
+}
+
+const topBar = document.querySelector('.top');
+const narrow = matchMedia('(width < 46rem)');
+let lastScroll = scrollY;
+addEventListener('scroll', () => {
+  if (!narrow.matches || (scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
+  topBar.classList.toggle('away', scrollY > topBar.offsetHeight && scrollY > lastScroll);
+  lastScroll = scrollY;
+}, { passive: true });
+
+const theme = document.querySelector('.theme input');
 function setThemeCookie(value) {
   if (value !== 'light' && value !== 'dark') return;
   const secure = location.protocol === 'https:' ? '; Secure' : '';
@@ -204,109 +257,34 @@ async function loadPersonal() {
   }
 }
 
-async function postMenu(link) {
-  if (link.dataset.loading) return;
-  link.dataset.loading = '1';
-  let forms;
-  try {
-    const res = await fetch(link.href + '?menu', { redirect: 'error' });
-    if (!res.ok) throw new Error();
-    forms = fromServer(await res.text());
-  } catch {
-    forms = null;
-  } finally {
-    delete link.dataset.loading;
-  }
-  const menu = document.createElement('div');
-  menu.className = 'post-menu';
-  menu.popover = 'auto';
-  menu.setAttribute('role', 'dialog');
-  menu.setAttribute('aria-label', link.getAttribute('aria-label'));
-  if (forms) {
-    for (const form of forms.querySelectorAll('form')) {
-      const title = form.querySelector('h2');
-      if (!title) continue;
-      const item = document.createElement('details');
-      item.name = 'post-action';
-      const summary = document.createElement('summary');
-      summary.textContent = title.textContent;
-      title.remove();
-      form.replaceWith(item);
-      item.append(summary, form);
-    }
-    menu.replaceChildren(forms);
-    menu.onsubmit = submitAction;
-  } else {
-    const fallback = document.createElement('a');
-    fallback.href = link.href;
-    fallback.textContent = tr('Открыть действия на отдельной странице', 'Open actions on a separate page');
-    menu.replaceChildren(fallback);
-  }
-  document.body.append(menu);
-  const position = () => {
-    const rect = link.getBoundingClientRect();
-    if (!link.isConnected || rect.bottom < 0 || rect.top > innerHeight) {
-      menu.hidePopover();
-      return;
-    }
-    const x = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8));
-    const below = rect.bottom + 4;
-    const y = below + menu.offsetHeight < innerHeight ? below : rect.top - menu.offsetHeight - 4;
-    menu.style.left = x + 'px';
-    menu.style.top = Math.max(8, y) + 'px';
-  };
-  const observer = new ResizeObserver(position);
-  menu.ontoggle = () => {
-    if (menu.matches(':popover-open')) return;
-    const returnFocus = menu.contains(document.activeElement) || document.activeElement === document.body;
-    observer.disconnect();
-    removeEventListener('resize', position);
-    removeEventListener('scroll', position, { passive: true });
-    menu.remove();
-    if (returnFocus && link.isConnected) link.focus({ preventScroll: true });
-  };
-  menu.showPopover();
-  position();
-  observer.observe(menu);
-  addEventListener('resize', position);
-  addEventListener('scroll', position, { passive: true });
-  menu.querySelector('summary')?.focus({ preventScroll: true });
+function hidePost(post) {
+  writeStorage('hidden:' + post.id, '1');
+  return collapsePost(post);
 }
 
-async function submitAction(event) {
-  event.preventDefault();
-  const menu = event.currentTarget;
-  const form = event.target;
-  const button = form.querySelector('button');
-  if (button.disabled) return;
-  button.disabled = true;
-  const status = document.createElement('p');
-  status.setAttribute('role', 'status');
-  form.querySelector('[role=status]')?.remove();
-  form.append(status);
-  try {
-    const response = await fetch(form.action, {
-      method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'application/json' },
-    });
-    const data = await response.json();
-    if (data.error) {
-      status.textContent = data.error;
-    } else if (data.message) {
-      status.textContent = data.message;
-      menu.replaceChildren(status);
-    } else if (data.deleted && thread && String(data.deleted) !== thread.dataset.thread) {
-      if (document.getElementById('p' + data.deleted)) removePost(String(data.deleted));
-      if (menu.matches(':popover-open')) menu.hidePopover();
-    } else if (data.url && data.url.endsWith('/')) {
-      location.assign(data.url);
-    } else {
-      location.reload();
-    }
-  } catch {
-    status.textContent = tr('Не удалось получить ответ сервера.', 'No response from server.');
-  } finally {
-    button.disabled = false;
+function collapsePost(post) {
+  const show = document.createElement('button');
+  show.className = 'link show-post';
+  show.textContent = tr('Показать пост №', 'Show post #') + post.id.slice(1);
+  post.querySelector('.post-content').hidden = true;
+  post.querySelectorAll('audio, video').forEach(media => media.pause());
+  post.prepend(show);
+  show.onclick = () => {
+    writeStorage('hidden:' + post.id, '');
+    post.querySelector('.post-content').hidden = false;
+    show.remove();
+    post.querySelector('.actions')?.focus({ preventScroll: true });
+  };
+  return show;
+}
+
+function restorePost(post) {
+  const cloned = post.querySelector('.show-post');
+  if (cloned) {
+    cloned.remove();
+    post.querySelector('.post-content').hidden = false;
   }
+  if (readStorage('hidden:' + post.id)) collapsePost(post);
 }
 
 function quote(id, anchor) {
@@ -326,7 +304,8 @@ document.addEventListener('click', (event) => {
   if (!link) return;
   if (link.matches('.actions') && 'showPopover' in HTMLElement.prototype && !event.altKey) {
     event.preventDefault();
-    postMenu(link);
+    import('./menu.js').then(({ postMenu }) => postMenu(link, { fromServer, thread, removePost, hidePost }),
+      () => location.assign(link.href));
   } else if (link.dataset.expand) {
     event.preventDefault();
     openViewer(link);
@@ -380,6 +359,7 @@ async function showEarlier(link) {
 
 // Previews are extra: the link itself always works.
 function enhancePost(el, { players = true } = {}) {
+  restorePost(el);
   markPersonal(el);
   localTimes(el);
   if (players) loadPlayers(el);
@@ -557,7 +537,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       error.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value) {
+    if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value && !form.elements.video_url?.value.trim()) {
       error.textContent = tr('Напишите текст, выберите стикер или приложите файл.', 'Write a message, pick a sticker or attach a file.');
       error.hidden = false;
       form.elements.body.focus();
@@ -572,6 +552,10 @@ for (const form of document.querySelectorAll('[data-form]')) {
         error.textContent = answer.error;
         error.hidden = false;
         if (answer.captcha !== undefined) showCaptcha(form, answer.captcha);
+        if (answer.form_ts && form.elements.form_ts) {
+          form.elements.form_ts.value = answer.form_ts;
+          form.elements.form_ts.defaultValue = answer.form_ts;
+        }
         return;
       }
       rememberIdentity(form);
@@ -602,6 +586,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
   });
 }
 
+document.querySelectorAll('.post[id]').forEach(restorePost);
 loadPersonal();
 localTimes(document);
 loadPlayers(document);
@@ -629,6 +614,7 @@ if (thread && 'live' in thread.dataset) {
       ...rooms?.setupRoom(room, fromServer),
       onPost: insertPost,
       onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
+      onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
       onRemoved: removePost,
     });
   });

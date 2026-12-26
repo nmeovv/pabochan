@@ -87,5 +87,5 @@ func (a Audience) SkipsNeeded() int {
 	if a.Viewers <= 1 {
 		return 1
 	}
-	return max(2, (a.Viewers*2+4)/5)
+	return min(5, max(2, (a.Viewers+1)/2))
 }

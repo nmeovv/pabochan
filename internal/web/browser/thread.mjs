@@ -122,6 +122,13 @@ try {
     // Page through a long thread without JS.
     assert.ok(longThreadUrl, 'missing long thread URL argument');
     await page.goto(longThreadUrl);
+    assert.equal(await page.locator('.gallery-toggle, .work-mode').filter({ visible: true }).count(), 0);
+    const original = await page.locator('figcaption a[download]').evaluate(a => a.href);
+    const searches = await page.locator('.image-search a').evaluateAll(links => links.map(a => ({
+      url: new URL(a.href).searchParams.get('url'), target: a.target, rel: a.rel,
+    })));
+    assert.equal(searches.length, 3);
+    for (const search of searches) assert.deepEqual(search, { url: original, target: '_blank', rel: 'noopener noreferrer' });
     const earlier = page.locator('a[data-earlier]');
     assert.equal(await earlier.count(), 1);
     await Promise.all([page.waitForNavigation(), earlier.click()]);
@@ -129,6 +136,79 @@ try {
     await Promise.all([page.waitForNavigation(), page.locator('.pages a').last().click()]);
     assert.equal(page.url(), longThreadUrl);
     await noJs.close();
+  }
+
+  {
+    const page = await browser.newPage();
+    await page.goto(longThreadUrl);
+    const image = page.locator('.op [data-expand] img');
+    await image.hover();
+    await page.locator('.media-preview').waitFor({ timeout: 3000 });
+    await page.locator('.gallery-toggle').click();
+    assert.equal(await page.locator('.media-preview').count(), 0);
+    assert.equal(await page.locator('.post:visible').count(), 1);
+    assert.equal(await page.locator('.post .body:visible').count(), 0);
+    assert.ok(await image.isVisible());
+    await page.locator('.gallery-toggle').click();
+    await page.locator('.work-mode').click();
+    await page.reload();
+    assert.ok(await image.isHidden());
+    await page.locator('.work-mode').click();
+    assert.ok(await image.isVisible());
+    await page.locator('.op .actions').click();
+    await page.locator('.hide-post').click();
+    await page.reload();
+    assert.ok(await image.isHidden());
+    await page.locator('.op .show-post').click();
+    await page.reload();
+    assert.ok(await image.isVisible());
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage();
+    // Two seconds of silent 8-bit PCM at 8 kHz.
+    const wav = Buffer.alloc(16044, 128);
+    wav.write('RIFF');
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24);
+    wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32);
+    wav.writeUInt16LE(8, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(wav.length - 44, 40);
+    await page.route('**/media/test.wav', route => route.fulfill({
+      status: 206, contentType: 'audio/wav', body: wav,
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes 0-${wav.length - 1}/${wav.length}` },
+    }));
+    const loadAudio = async () => {
+      await page.goto(longThreadUrl);
+      await page.evaluate(() => document.querySelector('.files').append(new Audio('/media/test.wav')));
+      await page.waitForFunction(() => document.querySelector('audio').ontimeupdate !== null);
+    };
+    await loadAudio();
+    await page.locator('audio').evaluate(audio => { audio.currentTime = 1; });
+    await page.waitForFunction(() => !document.querySelector('audio').seeking);
+    assert.equal(await page.locator('audio').evaluate(audio => Number(sessionStorage.getItem('position:' + audio.src))), 1);
+    await loadAudio();
+    assert.equal(await page.locator('audio').evaluate(audio => audio.currentTime), 1);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
+    await page.goto(longThreadUrl);
+    assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 44));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.evaluate(() => scrollTo(0, 240));
+    await page.waitForFunction(() => document.querySelector('.top').getBoundingClientRect().bottom <= 0);
+    await page.evaluate(() => scrollBy(0, -80));
+    await page.waitForFunction(() => document.querySelector('.top').getBoundingClientRect().top === 0);
+    await page.close();
   }
 
   for (const lang of ['ru', 'en']) {

@@ -24,6 +24,7 @@ type Settings struct {
 	ChatFeed          bool         `json:"chat_feed"`
 	Reactions         bool         `json:"reactions"`
 	ChatReactions     bool         `json:"chat_reactions"`
+	Polls             bool         `json:"polls"`
 	Posting           bool         `json:"posting"`
 	MaskMentions      bool         `json:"mask_mentions"`
 	Names             bool         `json:"names"`
@@ -31,10 +32,12 @@ type Settings struct {
 	Stickers          bool         `json:"stickers"`
 	StickerPack       string       `json:"sticker_pack"`
 	Captcha           bool         `json:"captcha"`
+	AdaptiveCaptcha   bool         `json:"adaptive_captcha"`
 	PassCredits       int          `json:"pass_credits"`
 	ThreadInterval    int          `json:"thread_interval"`
 	ReplyInterval     int          `json:"reply_interval"`
 	Uploads           bool         `json:"uploads"`
+	URLUploads        bool         `json:"url_uploads"`
 	AudioVideo        bool         `json:"audio_video"`
 	MaxFileMB         int          `json:"max_file_mb"`
 	TelegramMaxFileMB int          `json:"telegram_max_file_mb"`
@@ -69,6 +72,8 @@ func DefaultSettings() Settings {
 		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
 	}
 }
+
+func (s Settings) Adaptive() bool { return s.Captcha && s.AdaptiveCaptcha }
 
 func (s Settings) Validate() error {
 	for _, rule := range []struct {

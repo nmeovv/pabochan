@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/rawizhere/kpmchan/internal/board"
+	"net/url"
 	"time"
 )
 
@@ -65,6 +66,9 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 					@body(p)
 				</div>
 			}
+			if p.Poll != nil {
+				@pollBlock(p.ID, *p.Poll)
+			}
 			<footer class="replies">
 				for _, r := range p.Replies {
 					<a class="ref" data-ref={ num(r.PostID) } href={ templ.SafeURL(r.Path()) }>&gt;&gt;{ num(r.PostID) }</a>
@@ -93,11 +97,38 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 	</section>
 }
 
+templ pollBlock(postID int64, poll board.Poll) {
+	<form class="poll" action={ templ.SafeURL("/posts/" + num(postID) + "/poll") } method="post" aria-label={ tr(ctx, "Опрос") }>
+		<p class="poll-question">{ poll.Question }</p>
+		<div class="poll-options" aria-live="polite">
+			for _, o := range poll.Options {
+				<button class="poll-option" name="option" value={ num(o.ID) }>
+					<span class="poll-row">
+						<span class="poll-label">{ o.Label }</span>
+						<span class="poll-stat">{ fmt.Sprintf("%d (%d%%)", o.Votes, board.PollPercent(o.Votes, poll.Total)) }</span>
+					</span>
+					<progress class="poll-bar" value={ fmt.Sprint(o.Votes) } max={ fmt.Sprint(max(1, poll.Total)) }></progress>
+				</button>
+			}
+		</div>
+		<p class="poll-total">{ plural(ctx, poll.Total, "голос", "голоса", "голосов") }</p>
+		<small role="alert" hidden></small>
+	</form>
+}
+
 templ file(f board.File, priority bool) {
 	<figure>
 		<figcaption>
 			<a href={ templ.SafeURL("/media/" + f.SourceName()) } download={ f.Name } title={ f.Name }>{ f.Name }</a>
 			<span>{ fileInfo(ctx, f) }</span>
+			if origin, ok := ctx.Value(originKey{}).(string); ok && f.Kind == board.KindImage {
+				{{ src := url.QueryEscape(origin + "/media/" + f.SourceName()) }}
+				<span class="image-search">
+					<a href={ "https://lens.google.com/uploadbyurl?url=" + src } target="_blank" rel="noopener noreferrer">Google</a>
+					<a href={ "https://yandex.ru/images/search?rpt=imageview&url=" + src } target="_blank" rel="noopener noreferrer">Yandex</a>
+					<a href={ "https://saucenao.com/search.php?url=" + src } target="_blank" rel="noopener noreferrer">SauceNAO</a>
+				</span>
+			}
 		</figcaption>
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>
@@ -158,13 +189,18 @@ func coverText(ctx context.Context, f board.File) string {
 templ PostForm(f Form) {
 	<form class="post-form" method="post" action={ f.action() } enctype="multipart/form-data" data-form>
 		<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
-		<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+		@botChecks(f)
 		if f.Compact {
 			@compactFields(f)
 		} else {
 			@fullFields(f)
 		}
 	</form>
+}
+
+templ botChecks(f Form) {
+	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+	<input type="hidden" name="form_ts" value={ f.Stamp }/>
 }
 
 templ compactFields(f Form) {
@@ -219,6 +255,9 @@ templ formMarkup(f Form) {
 			<code>{ tr(ctx, ">цитата") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**жирный**") }</code> <code>{ tr(ctx, "*курсив*") }</code>
 			<code>{ tr(ctx, "~~зачёркнутый~~") }</code> <code>{ tr(ctx, "||спойлер||") }</code> <code>{ tr(ctx, "`код`") }</code>
 			<code>/roll 1-100</code> <code>/flip 50%</code>
+			if f.Polls {
+				<code>{ tr(ctx, "#poll Вопрос | Вариант 1 | Вариант 2") }</code>
+			}
 		</p>
 	</details>
 }
@@ -260,6 +299,23 @@ templ formFiles(f Form) {
 			<input type="file" name="files" multiple accept={ f.accept() } data-max-files={ fmt.Sprint(f.Board.MaxFiles) } data-max-file-mb={ fmt.Sprint(f.MaxFileMB) }/>
 		</label>
 		<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Скрыть под спойлер") }</label>
+	}
+	if f.URLUploads {
+		<div class="url-upload">
+			<label>
+				{ tr(ctx, "Видео по ссылке (TikTok, Shorts, X)") }
+				<input type="url" name="video_url" maxlength="500" value={ f.VideoURL } placeholder="https://..." autocomplete="off"/>
+			</label>
+			<label>
+				{ tr(ctx, "Поворот") }
+				<select name="video_rotate">
+					<option value="0" selected?={ f.VideoRotate == 0 }>0°</option>
+					<option value="90" selected?={ f.VideoRotate == 90 }>90°</option>
+					<option value="180" selected?={ f.VideoRotate == 180 }>180°</option>
+					<option value="270" selected?={ f.VideoRotate == 270 }>270°</option>
+				</select>
+			</label>
+		</div>
 	}
 	if f.ThreadID != 0 && !f.Compact {
 		<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Не поднимать тред (sage)") }</label>
