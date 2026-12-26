@@ -37,43 +37,35 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
-	build := func(ctx context.Context) (fragment, templ.Component, error) {
+	build := func(ctx context.Context) (templ.Component, error) {
 		artists, err := s.Store.ReleaseArtists(ctx)
 		if err != nil {
-			return fragment{}, nil, err
+			return nil, err
 		}
 		artists = slices.DeleteFunc(artists, func(a board.ReleaseArtist) bool { return !a.Enabled })
 		if f.ArtistID != 0 && !slices.ContainsFunc(artists, func(a board.ReleaseArtist) bool { return a.ID == f.ArtistID }) {
-			return fragment{}, nil, board.ErrNotFound
+			return nil, board.ErrNotFound
 		}
 		years, err := s.Store.ReleaseYears(ctx)
 		if err != nil {
-			return fragment{}, nil, err
+			return nil, err
 		}
 		found, err := s.Store.Releases(ctx, f)
-		return fragment{}, view.ReleaseList(f, years, artists, found, today), err
+		return view.ReleaseList(f, years, artists, found, today), err
 	}
 	var html templ.Component
 	if f.Query != "" {
-		if !s.searches.allow(v.actor) {
-			return tooManyRequests
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		var leave func()
-		leave, err = s.builds.enter(ctx)
-		if err != nil {
+		err = s.boundedSearch(r.Context(), v, func(ctx context.Context) (err error) {
+			html, err = build(ctx)
 			return err
-		}
-		defer leave()
-		_, html, err = build(ctx)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")
-		}
+		})
 	} else {
 		key := fmt.Sprintf("releases/%d/%d/%d/%s", f.Year, f.Month, f.ArtistID, today.Format(time.DateOnly))
 		var list fragment
-		list, err = s.fragment(r.Context(), key, build)
+		list, err = s.fragment(r.Context(), key, func(ctx context.Context) (fragment, templ.Component, error) {
+			html, err := build(ctx)
+			return fragment{}, html, err
+		})
 		html = list.html
 	}
 	if err != nil {
