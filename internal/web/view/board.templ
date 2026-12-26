@@ -188,6 +188,7 @@ templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Com
 				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
 					<a href={ templ.SafeURL("/" + b.Slug + "/") }>{ tr(ctx, "Назад") }</a>
 					<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					<button type="button" class="gallery-toggle" hidden aria-pressed="false">{ tr(ctx, "Галерея") }</button>
 					<span class="count">{ plural(ctx, t.Replies(), "ответ", "ответа", "ответов") }</span>
 				</nav>
 				@threadPages(t, pager)

@@ -9,6 +9,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
 - Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
+- A captcha without third parties. In the adaptive mode, off by default, only suspicious visitors get it, and everybody does during a distributed attack.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 
 ## Run
@@ -61,6 +62,8 @@ Addresses, cookies and Telegram accounts are stored only as hashes keyed with `S
 | Room vote | address | until the video ends |
 | Reaction | cookie or Telegram account | as long as the reaction |
 | Chat nick | Telegram account | until `/nick -` |
+
+With the adaptive captcha on, the memory of the app also holds hashes of the address, its network (/24 or /48), the cookie and the text of recent posts, for 15 minutes at most. They are gone after a restart.
 
 A chat message waits in the queue with its sender as Telegram sent it. It leaves the queue once it is on the board. A message that failed ten times stays for 30 days so an admin can retry it.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/rawizhere/kpmchan/internal/board"
+	"net/url"
 	"time"
 )
 
@@ -120,6 +121,14 @@ templ file(f board.File, priority bool) {
 		<figcaption>
 			<a href={ templ.SafeURL("/media/" + f.SourceName()) } download={ f.Name } title={ f.Name }>{ f.Name }</a>
 			<span>{ fileInfo(ctx, f) }</span>
+			if origin, ok := ctx.Value(originKey{}).(string); ok && f.Kind == board.KindImage {
+				{{ src := url.QueryEscape(origin + "/media/" + f.SourceName()) }}
+				<span class="image-search">
+					<a href={ "https://lens.google.com/uploadbyurl?url=" + src } target="_blank" rel="noopener noreferrer">Google</a>
+					<a href={ "https://yandex.ru/images/search?rpt=imageview&url=" + src } target="_blank" rel="noopener noreferrer">Yandex</a>
+					<a href={ "https://saucenao.com/search.php?url=" + src } target="_blank" rel="noopener noreferrer">SauceNAO</a>
+				</span>
+			}
 		</figcaption>
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>
@@ -180,13 +189,18 @@ func coverText(ctx context.Context, f board.File) string {
 templ PostForm(f Form) {
 	<form class="post-form" method="post" action={ f.action() } enctype="multipart/form-data" data-form>
 		<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
-		<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+		@botChecks(f)
 		if f.Compact {
 			@compactFields(f)
 		} else {
 			@fullFields(f)
 		}
 	</form>
+}
+
+templ botChecks(f Form) {
+	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+	<input type="hidden" name="form_ts" value={ f.Stamp }/>
 }
 
 templ compactFields(f Form) {

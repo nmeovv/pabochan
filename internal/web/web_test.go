@@ -61,10 +61,10 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := live.NewHub(view.RenderPost(time.UTC))
-	watch := rooms.New(db, hub, videos{})
 	server := httptest.NewUnstartedServer(nil)
 	base := &url.URL{Scheme: "http", Host: server.Listener.Addr().String()}
+	hub := live.NewHub(view.RenderPost(time.UTC, base.String()))
+	watch := rooms.New(db, hub, videos{})
 	server.Config.Handler, err = web.New(web.Deps{
 		Config: config.Config{
 			SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN",

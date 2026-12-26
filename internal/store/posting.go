@@ -38,6 +38,8 @@ type NewPost struct {
 	Room      *NewRoom
 	Video     *board.Video
 	Poll      *board.NewPoll
+	// PassOptional spends captcha credits only if the poster has them.
+	PassOptional bool
 }
 
 type Attachment struct {
@@ -144,7 +146,7 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 	}
 	tag, err := tx.Exec(ctx, `UPDATE passes SET credits = credits - $2
 		WHERE poster = $1 AND credits >= $2 AND expires_at > now()`, n.Poster, cost)
-	if err == nil && tag.RowsAffected() == 0 {
+	if err == nil && tag.RowsAffected() == 0 && !n.PassOptional {
 		return board.ErrCaptchaNeeded
 	}
 	return err

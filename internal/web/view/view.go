@@ -88,6 +88,7 @@ type Form struct {
 	Sage        bool
 	CaptchaID   string
 	NeedCaptcha bool
+	Stamp       string
 	IsStaff     bool
 	Files       bool
 	AudioVideo  bool
@@ -285,11 +286,18 @@ func stamp(at time.Time, zone *time.Location) templ.Component {
 	})
 }
 
+type originKey struct{}
+
+func WithOrigin(ctx context.Context, origin string) context.Context {
+	return context.WithValue(ctx, originKey{}, origin)
+}
+
 // RenderPost makes the fragment that live updates and replay use.
-func RenderPost(zone *time.Location) func(board.Post, string) string {
+func RenderPost(zone *time.Location, origin string) func(board.Post, string) string {
+	ctx := WithOrigin(context.Background(), origin)
 	return func(p board.Post, lang string) string {
 		var b strings.Builder
-		if err := Post(p, zone).Render(WithLang(context.Background(), lang), &b); err != nil {
+		if err := Post(p, zone).Render(WithLang(ctx, lang), &b); err != nil {
 			return ""
 		}
 		return b.String()
