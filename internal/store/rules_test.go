@@ -14,7 +14,7 @@ import (
 // These functions write past tx. Each one says why cached pages stay right.
 var pastTx = map[string]string{
 	"tx":                 "it is the rule itself",
-	"SaveFile":           "a file shows only after CreatePost",
+	"queueUnusedFiles":   "no post has these files",
 	"DropUnusedFiles":    "no post has these files",
 	"CleanMedia":         "it only delays a retry, cleanFile uses tx",
 	"Login":              "sessions are not on cached pages",

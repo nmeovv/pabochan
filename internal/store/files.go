@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,54 +12,112 @@ import (
 const fileColumns = `f.id, f.sha256, f.kind, f.ext, f.size, f.width, f.height, f.thumb_ext, f.thumb_width, f.thumb_height,
 	f.duration_ms, f.codec, f.has_audio`
 
-// SaveFile records a file and calls keep to put it on disk. The row lock makes it safe next to DropUnusedFiles.
 func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (int64, error) {
-	var id int64
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
+	ticket, err := s.queueUpload(ctx, f)
+	if err != nil {
+		return 0, err
+	}
+	var saved fileRecord
+	err = s.txIfChanged(ctx, func(tx pgx.Tx) (int64, error) {
 		var err error
-		id, err = recordFile(ctx, tx, f)
+		saved, err = recordFile(ctx, tx, ticket, f)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := checkFileBan(ctx, tx, []int64{id}, f.OriginalSHA, s.Settings().SimilarBans); err != nil {
-			return err
+		if err := checkFileBan(ctx, tx, []int64{saved.ID}, f.OriginalSHA, s.Settings().SimilarBans); err != nil {
+			return 0, err
 		}
-		return keep()
+		return saved.Changed, keep()
 	})
-	return id, err
+	return saved.ID, err
 }
 
-func recordFile(ctx context.Context, tx pgx.Tx, f board.File) (int64, error) {
-	return value[int64](ctx, tx, `INSERT INTO files
-			(sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint, codec, has_audio)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-			ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint=excluded.fingerprint, clean_after=NULL,
-				codec=excluded.codec, has_audio=excluded.has_audio RETURNING id`,
+func (s *Store) queueUpload(ctx context.Context, f board.File) (int64, error) {
+	return value[int64](ctx, s.pool, `INSERT INTO media_cleanup_queue (sha256,ext,thumb_ext,ready_at)
+		VALUES ($1,$2,$3,now()+interval '1 hour') RETURNING id`, f.SHA256, f.Ext, f.ThumbExt)
+}
+
+func claimMedia(ctx context.Context, tx pgx.Tx, ticket int64) error {
+	return mustAffect(tx.Exec(ctx, `DELETE FROM media_cleanup_queue WHERE id=$1
+		RETURNING pg_advisory_xact_lock(hashtextextended(sha256,1))`, ticket))
+}
+
+type fileRecord struct {
+	ID      int64
+	Changed int64
+}
+
+func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fileRecord, error) {
+	if err := claimMedia(ctx, tx, ticket); err != nil {
+		return fileRecord{}, err
+	}
+	return one[fileRecord](ctx, tx, `INSERT INTO files
+		(sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint, codec, has_audio)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint=excluded.fingerprint, clean_after=NULL,
+			codec=excluded.codec, has_audio=excluded.has_audio, width=excluded.width, height=excluded.height,
+			duration_ms=excluded.duration_ms, thumb_ext=excluded.thumb_ext,
+			thumb_width=excluded.thumb_width, thumb_height=excluded.thumb_height
+		RETURNING id, (old.id IS NOT NULL AND
+			(old.width,old.height,old.thumb_ext,old.thumb_width,old.thumb_height,old.duration_ms,old.codec,old.has_audio)
+			IS DISTINCT FROM
+			(new.width,new.height,new.thumb_ext,new.thumb_width,new.thumb_height,new.duration_ms,new.codec,new.has_audio))::int AS changed`,
 		f.SHA256, f.Kind, f.Ext, f.Size, f.Width, f.Height, f.ThumbExt, f.ThumbWidth, f.ThumbHeight, f.DurationMS, f.Fingerprint, f.Codec, f.HasAudio)
 }
 
-// DropUnusedFiles removes files that no post has used for an hour, one transaction per file.
-func (s *Store) DropUnusedFiles(ctx context.Context, remove func(board.File) error) error {
+func (s *Store) queueUnusedFiles(ctx context.Context) error {
 	const unused = ` f.touched_at < now() - interval '1 hour'
 		AND NOT EXISTS (SELECT FROM post_files pf WHERE pf.file_id = f.id)`
-	ids, err := column[int64](ctx, s.pool, `SELECT f.id FROM files f WHERE`+unused+` LIMIT 1000`)
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		ids, err := column[int64](ctx, tx, `SELECT f.id FROM files f WHERE`+unused+` LIMIT 1000 FOR UPDATE SKIP LOCKED`)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `WITH gone AS (DELETE FROM files f WHERE f.id=ANY($1) AND`+unused+`
+			RETURNING id,sha256,ext,thumb_ext)
+			INSERT INTO media_cleanup_queue (file_id,sha256,ext,thumb_ext)
+			SELECT id,sha256,ext,thumb_ext FROM gone`, ids)
+		return err
+	})
+}
+
+func (s *Store) DropUnusedFiles(ctx context.Context, remove func(board.File) error) error {
+	if err := s.queueUnusedFiles(ctx); err != nil {
+		return err
+	}
+	pending, err := list[struct {
+		Ticket        int64
+		ID            int64
+		SHA256        string `db:"sha256"`
+		Ext, ThumbExt string
+	}](ctx, s.pool, `SELECT id AS ticket,file_id AS id,sha256,ext,thumb_ext FROM media_cleanup_queue
+		WHERE ready_at<=now() ORDER BY ready_at,id LIMIT 1000`)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
+	var failures []error
+	for _, item := range pending {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		err := s.runTx(ctx, func(tx pgx.Tx) error {
-			files, err := list[board.File](ctx, tx, `DELETE FROM files f WHERE f.id = $1 AND`+unused+`
-				RETURNING `+fileColumns+`, '' AS name, false AS spoiler`, id)
-			if err != nil || len(files) == 0 {
+			if err := claimMedia(ctx, tx, item.Ticket); err != nil {
+				if errors.Is(err, board.ErrNotFound) {
+					return nil
+				}
 				return err
 			}
-			return remove(files[0])
+			used, err := value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM files WHERE sha256=$1)`, item.SHA256)
+			if err != nil || used {
+				return err
+			}
+			return remove(board.File{ID: item.ID, SHA256: item.SHA256, Ext: item.Ext, ThumbExt: item.ThumbExt})
 		})
 		if err != nil {
-			return err
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func checkFileBan(ctx context.Context, tx pgx.Tx, ids []int64, original string, similar bool) error {
