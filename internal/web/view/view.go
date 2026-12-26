@@ -64,9 +64,8 @@ func (p Page) fullTitle() string {
 	return p.Title + " · " + p.Name
 }
 
-// categories leaves out the boards that the visitor may not see.
-func (p Page) categories() []board.Category {
-	return board.ByCategory(slices.DeleteFunc(slices.Clone(p.Boards), func(b board.Board) bool { return !p.Staff.CanView(b) }))
+func (p Page) visibleBoards() []board.Board {
+	return slices.DeleteFunc(slices.Clone(p.Boards), func(b board.Board) bool { return !p.Staff.CanView(b) })
 }
 
 func (p Page) accentClass() string {

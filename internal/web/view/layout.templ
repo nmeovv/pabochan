@@ -44,9 +44,9 @@ templ Layout(p Page) {
 					<span>
 						@boardLink(allBoardsFor(ctx), p.Current)
 					</span>
-					for _, c := range p.categories() {
+					if boards := p.visibleBoards(); len(boards) > 0 {
 						<span>
-							for _, b := range c.Boards {
+							for _, b := range boards {
 								@boardLink(b, p.Current)
 							}
 						</span>
@@ -143,26 +143,24 @@ templ Home(p Page, latest, upcoming templ.Component) {
 			<p>{ tr(ctx, "Анонимная имиджборда про кейпоп и всё остальное") }</p>
 		</div>
 		<main id="content">
-			<div class="directory">
-				for _, c := range p.categories() {
-					<section class="panel">
-						<h2>{ c.Title }</h2>
-						<ul>
-							for _, b := range c.Boards {
-								<li class={ "accent-" + b.Accent }>
-									<a href={ templ.SafeURL("/" + b.Slug + "/") }><b class="slug">/{ b.Slug }/</b> { b.Title }</a>
-									if b.NSFW {
-										<span class="tag">18+</span>
-									}
-									if b.Description != "" {
-										<small>{ b.Description }</small>
-									}
-								</li>
-							}
-						</ul>
-					</section>
-				}
-			</div>
+			if boards := p.visibleBoards(); len(boards) > 0 {
+				<section class="panel directory">
+					<h2>{ tr(ctx, "Доски") }</h2>
+					<ul>
+						for _, b := range boards {
+							<li class={ "accent-" + b.Accent }>
+								<a href={ templ.SafeURL("/" + b.Slug + "/") }><b class="slug">/{ b.Slug }/</b> { b.Title }</a>
+								if b.NSFW {
+									<span class="tag">18+</span>
+								}
+								if b.Description != "" {
+									<small>{ b.Description }</small>
+								}
+							</li>
+						}
+					</ul>
+				</section>
+			}
 			if len(p.Boards) == 0 {
 				<p class="empty">{ tr(ctx, "Досок пока нет. Админ создаёт их в ") }<a href="/staff/boards">{ tr(ctx, "панели") }</a>.</p>
 			}

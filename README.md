@@ -16,12 +16,11 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 
 ```sh
 cp .env.example .env    # fill in SECRET and POSTGRES_PASSWORD
-docker compose run --rm app boards
 docker compose run --rm app admin yourname
 docker compose up -d
 ```
 
-The site opens at http://localhost:8080, the admin panel at `/staff`. `boards` creates a starting set of boards and can be skipped. The running site reads the board list at start, so restart it if you run `boards` later.
+The site opens at http://localhost:8080, the admin panel at `/staff`. A new site has no boards, create them at `/staff/boards`.
 
 Compose publishes the port only on localhost. Put a reverse proxy with HTTPS in front, then set `BASE_URL` and `TRUSTED_PROXIES`. The proxy must allow request bodies up to 95 MB, the limit for one post, and must not buffer `/events/`.
 

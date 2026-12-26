@@ -120,7 +120,7 @@ func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor, rows int) 
 func openRooms(ctx context.Context, tx pgx.Tx) error {
 	b := board.RoomsBoard
 	_, err := tx.Exec(ctx, `INSERT INTO boards (`+boardColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING`, boardValues(b)...)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING`, boardValues(b)...)
 	if err != nil {
 		return err
 	}

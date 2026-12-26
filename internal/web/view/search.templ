@@ -49,10 +49,8 @@ templ Search(p Page, scope, q string, hits []board.SearchHit, next string) {
 						<option value="thread" selected?={ scope=="thread" }>{ tr(ctx, "В этом треде") }</option>
 					}
 					<option value="all" selected?={ scope==board.All }>{ tr(ctx, "Все публичные доски") }</option>
-					for _,c:=range p.categories() {
-						for _,b:=range c.Boards {
-							<option value={ b.Slug } selected?={ scope==b.Slug }>/{ b.Slug }/ { b.Title }</option>
-						}
+					for _,b:=range p.visibleBoards() {
+						<option value={ b.Slug } selected?={ scope==b.Slug }>/{ b.Slug }/ { b.Title }</option>
 					}
 				</select>
 				<button>{ tr(ctx, "Найти") }</button>

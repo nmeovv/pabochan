@@ -1,4 +1,4 @@
-// Command chan serves the imageboard and runs setup subcommands (boards, admin, password).
+// Command chan serves the imageboard and runs setup subcommands (admin, password).
 package main
 
 import (
@@ -60,8 +60,6 @@ func run(ctx context.Context, args []string) error {
 	switch {
 	case len(args) == 0:
 		return serve(ctx, cfg, db)
-	case len(args) == 1 && args[0] == "boards":
-		return createStarterBoards(ctx, db)
 	case len(args) == 2 && args[0] == "admin":
 		return withPassword(func(password string) error {
 			return db.CreateAccount(ctx, nil, args[1], password, true)
@@ -69,7 +67,7 @@ func run(ctx context.Context, args []string) error {
 	case len(args) == 2 && args[0] == "password":
 		return withPassword(func(password string) error { return db.SetPassword(ctx, args[1], password) })
 	}
-	return errors.New("usage: chan [boards | admin NAME | password NAME]")
+	return errors.New("usage: chan [admin NAME | password NAME]")
 }
 
 func withPassword(fn func(string) error) error {

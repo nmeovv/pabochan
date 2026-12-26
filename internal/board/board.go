@@ -41,7 +41,6 @@ type Board struct {
 	Slug        string
 	Title       string
 	Description string
-	Category    string
 	Position    int
 	Accent      string
 	BumpLimit   int
@@ -56,7 +55,6 @@ type Board struct {
 func (b *Board) Validate() error {
 	b.Title = strings.TrimSpace(b.Title)
 	b.Description = strings.TrimSpace(b.Description)
-	b.Category = strings.TrimSpace(b.Category)
 	switch {
 	case !slugPattern.MatchString(b.Slug):
 		return Invalid("Адрес доски: от 1 до 10 латинских букв и цифр.")
@@ -66,8 +64,6 @@ func (b *Board) Validate() error {
 		return Invalid("Название доски: от 1 до 100 символов.")
 	case utf8.RuneCountInString(b.Description) > 300:
 		return Invalid("Описание доски длиннее 300 символов.")
-	case b.Category == "" || utf8.RuneCountInString(b.Category) > 50:
-		return Invalid("Раздел: от 1 до 50 символов.")
 	case !slices.Contains(Accents, b.Accent):
 		return Invalid("Нет такого цвета.")
 	case b.BumpLimit < 10 || b.BumpLimit > 5000:
@@ -78,26 +74,6 @@ func (b *Board) Validate() error {
 		return Invalid("Файлов в посте: от 0 до 10.")
 	}
 	return nil
-}
-
-// Category is a titled group of boards on the front page.
-type Category struct {
-	Title  string
-	Boards []Board
-}
-
-// ByCategory groups boards and keeps their order.
-func ByCategory(boards []Board) []Category {
-	var out []Category
-	for _, b := range boards {
-		i := slices.IndexFunc(out, func(c Category) bool { return c.Title == b.Category })
-		if i < 0 {
-			out = append(out, Category{Title: b.Category})
-			i = len(out) - 1
-		}
-		out[i].Boards = append(out[i].Boards, b)
-	}
-	return out
 }
 
 // Thread carries only the posts that were asked for. Chat marks the thread that a Telegram chat shares.

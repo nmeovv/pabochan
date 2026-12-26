@@ -133,7 +133,8 @@
   .panel > h2, main > h2 { padding-bottom: 0.15rem; border-bottom: 1px solid var(--line); color: var(--subject); }
   .panel > ul:not(.cards, .releases) { padding: 0.35rem 0; list-style: none; }
   .panel > .cards, .panel > .links { margin-block: 0.4rem; }
-  .directory { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0.8rem 1.5rem; }
+  .directory ul { columns: 17rem 2; column-gap: 1.5rem; }
+  .directory li { break-inside: avoid; }
   .directory a { text-decoration: none; }
   .directory a:hover { text-decoration: underline; }
   .directory small { color: var(--muted); font-size: 0.9rem; }
