@@ -20,7 +20,7 @@ func TestBrowser(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("create thread: %d %+v", status, op)
 	}
-	status, longOP := s.browser().post("/kpop/", nil, "subject", "Long thread", "body", "Long OP")
+	status, longOP := s.browser().post("/kpop/", map[string][]byte{"photo.jpg": photo()}, "subject", "Long thread", "body", "Long OP")
 	if status != http.StatusCreated {
 		t.Fatalf("create long thread: %d %+v", status, longOP)
 	}
