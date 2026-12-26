@@ -1,6 +1,7 @@
 const en = document.documentElement.lang === 'en';
 const tr = (ru, enText) => (en ? enText : ru);
 const pad = (n) => String(n).padStart(2, '0');
+const formatDuration = (n) => (n > 0 ? (n >= 3600 ? `${Math.floor(n / 3600)}:${pad(Math.floor((n % 3600) / 60))}` : Math.floor(n / 60)) + `:${pad(n % 60)}` : '');
 const fileLimit = (maxFiles) => tr(`Файлов в посте может быть не больше ${maxFiles}.`, `You can attach up to ${maxFiles} files per post.`);
 
 function readStorage(key) {
@@ -36,4 +37,4 @@ function openDialog(label, heading, modal = true) {
   return dialog;
 }
 
-export { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog };
+export { en, tr, pad, formatDuration, fileLimit, readStorage, writeStorage, openDialog };

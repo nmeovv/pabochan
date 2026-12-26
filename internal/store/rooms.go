@@ -12,15 +12,18 @@ import (
 const (
 	roomsPerPerson = 1
 
-	roomFull       = board.Invalid("В очереди уже три ваших видео. Дождитесь, пока одно сыграет.")
-	roomRepeat     = board.Invalid("Это видео уже в очереди или играло меньше часа назад.")
-	roomTooLong    = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
-	roomHostOnly   = board.Invalid("В этой комнате видео ставит только ведущий.")
-	roomTaken      = board.Invalid("У вас уже есть комната. Новую можно открыть, когда старая закроется.")
-	roomVideoEnded = board.Invalid("Это видео уже не играет.")
-	roomOwnVideo   = board.Invalid("За своё видео голосовать нельзя.")
-	roomNotWatched = board.Invalid("Голосовать могут только те, у кого открыта комната.")
-	roomNoHost     = board.Invalid("Пароль не подходит к этой комнате.")
+	roomFull         = board.Invalid("В очереди уже три ваших видео. Дождитесь, пока одно сыграет.")
+	roomRepeat       = board.Invalid("Это видео уже в очереди или играло меньше часа назад.")
+	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
+	roomHostOnly     = board.Invalid("В этой комнате видео ставит только ведущий.")
+	roomPlaylistHost = board.Invalid("Загружать плейлисты может только ведущий комнаты.")
+	roomPlaylistFull = board.Invalid("В очереди уже максимум видео из плейлиста.")
+	roomPlaylistNone = board.Invalid("Ни одно видео из плейлиста не подошло для очереди.")
+	roomTaken        = board.Invalid("У вас уже есть комната. Новую можно открыть, когда старая закроется.")
+	roomVideoEnded   = board.Invalid("Это видео уже не играет.")
+	roomOwnVideo     = board.Invalid("За своё видео голосовать нельзя.")
+	roomNotWatched   = board.Invalid("Голосовать могут только те, у кого открыта комната.")
+	roomNoHost       = board.Invalid("Пароль не подходит к этой комнате.")
 
 	playedState  = "played"
 	skippedState = "skipped"
@@ -66,9 +69,13 @@ const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcod
 		SELECT v.*, coalesce(v.poster = $2, false) AS mine,
 			row_number() OVER (PARTITION BY v.actor ORDER BY v.position, v.id) AS turn,
 			lag(v.id, 1, 0) OVER owner AS prev_id, lead(v.id, 1, 0) OVER owner AS next_id,
-			(SELECT max(l.plays_from) FROM room_videos l
-				WHERE l.room_id = v.room_id AND l.actor = v.actor) AS last
-		FROM room_videos v WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
+			played.last
+		FROM room_videos v
+		LEFT JOIN (
+			SELECT actor, max(plays_from) AS last FROM room_videos
+			WHERE room_id = $1 AND plays_from IS NOT NULL GROUP BY actor
+		) played ON played.actor = v.actor
+		WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
 		WINDOW owner AS (PARTITION BY v.actor, v.poster ORDER BY v.position, v.id)) q
 	ORDER BY q.turn, q.last NULLS FIRST, q.position, q.id`
 
@@ -82,17 +89,22 @@ func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor) (board.Roo
 	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery()+` AND r.id = $1`, id); err != nil {
 		return v, err
 	}
-	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue, id, by.Poster); err != nil {
+	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue+` LIMIT $3`, id, by.Poster, board.RoomQueueRenderLimit); err != nil {
 		return v, err
 	}
 	own, err := one[struct {
 		Mine, Upped, Voted bool
+		OwnQueued          int
 	}](ctx, s.pool, `SELECT EXISTS (SELECT FROM room_videos v WHERE v.id = $1 AND v.poster = $3) AS mine,
 		EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'up' AND actor = $2) AS upped,
-		EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'skip' AND actor = $2) AS voted`, v.PlayingID, by.Actor, by.Poster)
+		EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'skip' AND actor = $2) AS voted,
+		(SELECT count(*) FROM room_videos q WHERE q.room_id = $4 AND q.state = 'queued'
+			AND (NOT q.requires_post OR q.post_id IS NOT NULL) AND q.poster = $3) AS own_queued`,
+		v.PlayingID, by.Actor, by.Poster, id)
 	if err != nil {
 		return v, err
 	}
+	v.OwnQueued = own.OwnQueued
 	v.IsHost = by.hosts(v.HostPoster)
 	v.Manages = v.IsHost || by.moderates()
 	v.CanSkip = own.Mine || v.Manages
@@ -158,43 +170,125 @@ func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
 	})
 }
 
+func (s *Store) AddPlaylist(ctx context.Context, n NewPost, videos []board.Video) (int, error) {
+	var added int
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		if _, err := s.admitForm(ctx, tx, n); err != nil {
+			return err
+		}
+		var err error
+		added, err = enqueueVideos(ctx, tx, n.ThreadID, nil, n, videos, true)
+		return err
+	})
+	return added, err
+}
+
+func (s *Store) ClearQueue(ctx context.Context, roomID int64, by RoomActor) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		r, err := lockRoom(ctx, tx, roomID)
+		if err != nil {
+			return err
+		}
+		if !by.hosts(r.HostPoster) {
+			return board.ErrForbidden
+		}
+		_, err = tx.Exec(ctx, `UPDATE room_videos SET state = $1
+			WHERE room_id = $2 AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL)
+			AND (actor = $3 OR ($4::bytea IS NOT NULL AND poster = $4))`,
+			removedState, roomID, by.Actor, by.Poster)
+		return err
+	})
+}
+
 func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost) error {
+	_, err := enqueueVideos(ctx, tx, roomID, postID, n, []board.Video{*n.Video}, false)
+	return err
+}
+
+func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost, videos []board.Video, playlist bool) (int, error) {
 	r, err := lockRoom(ctx, tx, roomID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	by := RoomActor{n.Actor, n.Poster, n.Staff}
-	if r.HostOnly && !by.hosts(r.HostPoster) && !by.moderates() {
-		return roomHostOnly
+	isHost := by.hosts(r.HostPoster)
+	if playlist {
+		if !isHost {
+			return 0, roomPlaylistHost
+		}
+	} else if r.HostOnly && !isHost && !by.moderates() {
+		return 0, roomHostOnly
 	}
-	if n.Video.Seconds > r.MaxSeconds {
-		return roomTooLong
+	limit := board.RoomQueueLimit
+	if isHost {
+		limit = board.RoomPlaylistLimit
 	}
-	queue, err := one[struct {
-		Mine   int
-		Repeat bool
-	}](ctx, tx, `SELECT (SELECT count(*) FROM room_videos v
-			WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL) AND v.actor = $2) AS mine,
-		EXISTS (SELECT FROM room_videos WHERE room_id = $1 AND video = $3
-			AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL))
-				OR (state = 'played' AND plays_from > now() - interval '1 hour'))) AS repeat`,
-		roomID, n.Actor, n.Video.Video)
-	switch {
-	case err != nil:
-		return err
-	case queue.Mine >= board.RoomQueueLimit:
-		return roomFull
-	case queue.Repeat:
-		return roomRepeat
+	mine, err := value[int](ctx, tx, `SELECT count(*) FROM room_videos v
+		WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
+		AND (v.actor = $2 OR ($3::bytea IS NOT NULL AND v.poster = $3))`,
+		roomID, n.Actor, n.Poster)
+	if err != nil {
+		return 0, err
 	}
-	_, err = tx.Exec(ctx, `WITH slot AS (SELECT nextval(pg_get_serial_sequence('room_videos', 'id')) AS id)
+	space := limit - mine
+	if space <= 0 {
+		if isHost {
+			return 0, roomPlaylistFull
+		}
+		return 0, roomFull
+	}
+	recent, err := list[struct{ Video string }](ctx, tx, `SELECT video FROM room_videos WHERE room_id = $1
+		AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL))
+			OR (state = 'played' AND plays_from > now() - interval '1 hour'))`, roomID)
+	if err != nil {
+		return 0, err
+	}
+	blocked := make(map[string]bool, len(recent))
+	for _, item := range recent {
+		blocked[item.Video] = true
+	}
+	var ready []board.Video
+	for _, v := range videos {
+		if len(ready) >= space {
+			break
+		}
+		if v.Seconds > r.MaxSeconds {
+			if !playlist {
+				return 0, roomTooLong
+			}
+			continue
+		}
+		if blocked[v.Video] {
+			if !playlist {
+				return 0, roomRepeat
+			}
+			continue
+		}
+		blocked[v.Video] = true
+		ready = append(ready, v)
+	}
+	if len(ready) == 0 {
+		return 0, roomPlaylistNone
+	}
+	vids := make([]string, len(ready))
+	titles := make([]string, len(ready))
+	secs := make([]int, len(ready))
+	for i, v := range ready {
+		vids[i], titles[i], secs[i] = v.Video, v.Title, v.Seconds
+	}
+	_, err = tx.Exec(ctx, `WITH rows AS (
+			SELECT nextval(pg_get_serial_sequence('room_videos', 'id')) AS id, v.video, v.title, v.seconds
+			FROM unnest($3::text[], $4::text[], $5::int[]) WITH ORDINALITY AS v(video, title, seconds, ord)
+			ORDER BY v.ord
+		)
 		INSERT INTO room_videos (id, position, room_id, post_id, video, title, seconds, author, tripcode, actor, poster, requires_post)
-		OVERRIDING SYSTEM VALUE SELECT id, id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $2::bigint IS NOT NULL FROM slot`,
-		roomID, postID, n.Video.Video, n.Video.Title, n.Video.Seconds, n.Author, n.Tripcode, n.Actor, n.Poster)
+		OVERRIDING SYSTEM VALUE
+		SELECT id, id, $1, $2, video, title, seconds, $6, $7, $8, $9, $2::bigint IS NOT NULL FROM rows`,
+		roomID, postID, vids, titles, secs, n.Author, n.Tripcode, n.Actor, n.Poster)
 	if err != nil || r.PlayingID != 0 {
-		return err
+		return len(ready), err
 	}
-	return playNext(ctx, tx, roomID)
+	return len(ready), playNext(ctx, tx, roomID)
 }
 
 func playNext(ctx context.Context, tx pgx.Tx, roomID int64) error {

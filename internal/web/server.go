@@ -55,6 +55,7 @@ type Server struct {
 	globalPosts *limiter
 	captchas    *limiter
 	previews    *limiter
+	covers      *limiter
 	searches    *limiter
 	logins      *limiter
 	lookups     *limiter
@@ -73,6 +74,7 @@ func New(d Deps) (http.Handler, error) {
 		hasher:      identity.NewHasher(d.Config.Secret),
 		resolver:    identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
 		previews:    newLimiter(500*time.Millisecond, 40),
+		covers:      newLimiter(100*time.Millisecond, 80),
 		searches:    newLimiter(time.Second, 12),
 		posts:       newLimiter(time.Second, 20),
 		globalPosts: newLimiter(100*time.Millisecond, 120),
@@ -124,6 +126,7 @@ func (s *Server) routes() http.Handler {
 	upload("POST /rooms/{$}", s.createRoom)
 	handle("GET /rooms/{id}/panel", s.roomPanel)
 	upload("POST /rooms/{id}/videos", s.addVideo)
+	handle("POST /rooms/{id}/queue/clear", s.clearQueue)
 	handle("POST /rooms/{id}/videos/{video}/up", s.upVideo)
 	handle("POST /rooms/{id}/videos/{video}/move", s.moveVideo)
 	handle("POST /rooms/{id}/videos/{video}/skip", s.skipVideo)

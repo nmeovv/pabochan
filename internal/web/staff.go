@@ -348,7 +348,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 		Polls:            checked(f, "polls"),
 		TelegramPreviews: checked(f, "telegram_previews"),
 		Players:          checked(f, "players"), Search: checked(f, "search"), ChatFeed: checked(f, "chat_feed"), ThreadTail: number(f, "thread_tail"),
-		Rooms: checked(f, "rooms"), RoomHours: number(f, "room_hours"),
+		Rooms: checked(f, "rooms"), RoomPlaylists: checked(f, "room_playlists"), RoomHours: number(f, "room_hours"),
 		Telegram: board.TelegramMode(f.Get("telegram")), ReleaseSettings: s.Store.Settings().ReleaseSettings,
 	}
 	var err error

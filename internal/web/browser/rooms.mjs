@@ -109,18 +109,25 @@ try {
   await guest.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
   const guestCmds = await commands(guest);
   assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
-  const search = host.locator('.queue-panel [name=link]');
-  for (const page of [host, guest]) {
-    await page.locator('.bar [data-open-queue]').click();
-    await page.locator('dialog.queue-dialog[open]').waitFor();
-  }
-  await search.fill('kpop');
-  await host.locator('.queue-panel [data-yt-search-btn]').click();
+  assert.ok(await host.locator('.quick-add').isVisible());
+  assert.ok(await guest.locator('.quick-add').isVisible());
+  await guest.locator('.quick-add [name=link]').fill('youtu.be/bbbbbbbbbbb');
+  await guest.locator('.quick-add > button').click();
+  await host.locator('[data-up-next]', { hasText: 'Video bbbbbbbbbbb' }).waitFor();
+  assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
+  assert.equal(await guest.locator('.quick-add [name=link]').inputValue(), '');
+
+  await host.locator('.quick-add [name=link]').fill('kpop');
+  await host.locator('.quick-add [data-yt-search-btn]').click();
+  await host.locator('dialog.queue-dialog[open]').waitFor();
   const result = host.locator('.queue-panel .yt-results button', { hasText: 'Found kpop' });
   await result.waitFor();
+  const search = host.locator('.queue-panel .add-video [name=link]');
+  await guest.locator('.bar [data-open-queue]').click();
+  await guest.locator('dialog.queue-dialog[open]').waitFor();
+  assert.equal(await host.locator('.playlist-toggle').count(), 1);
+  assert.equal(await guest.locator('.playlist-toggle').count(), 0);
   const messages = await host.locator('.feed .post').count();
-  await guest.locator('.add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
-  await guest.locator('.add-video > button').click();
   await host.locator('.queue-panel .queue li').waitFor();
   assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
   assert.equal(await search.inputValue(), 'kpop');
@@ -178,7 +185,7 @@ try {
   await guest.locator('#reply textarea').fill('привет из телефона');
   await guest.locator('#reply .post-form > button').click();
   await host.locator('.feed .body', { hasText: 'привет из телефона' }).waitFor();
-  assert.equal(await guest.locator('[name=link]').inputValue(), '');
+  assert.equal(await guest.locator('.add-video [name=link]').inputValue(), '');
   const wide = await guest.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(wide <= 0, `the phone page is ${wide}px too wide`);
   await shot(guest, 'phone-watching');

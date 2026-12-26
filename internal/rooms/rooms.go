@@ -45,6 +45,13 @@ func (s *Service) Video(ctx context.Context, id string) (board.Video, error) {
 	return s.lookup.Video(ctx, id)
 }
 
+func (s *Service) Playlist(ctx context.Context, id string) ([]board.Video, error) {
+	if s.lookup == nil {
+		return nil, ErrYouTubeDown
+	}
+	return s.lookup.Playlist(ctx, id)
+}
+
 func (s *Service) Search(ctx context.Context, query string) ([]board.Video, error) {
 	query = board.CutQuery(query)
 	if len([]rune(query)) < 2 {

@@ -5,10 +5,12 @@ import "time"
 const (
 	RoomsSlug = "rooms"
 
-	SharedRoomName    = "Общая"
-	SharedRoomText    = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
-	SharedRoomSeconds = 15 * 60
-	RoomQueueLimit    = 3
+	SharedRoomName       = "Общая"
+	SharedRoomText       = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
+	SharedRoomSeconds    = 15 * 60
+	RoomQueueLimit       = 3
+	RoomPlaylistLimit    = 500
+	RoomQueueRenderLimit = 50
 )
 
 var RoomLengths = []int{10 * 60, 60 * 60, 4 * 60 * 60}
@@ -21,6 +23,7 @@ var RoomsBoard = Board{
 type Video struct {
 	Video   string
 	Title   string
+	Channel string
 	Seconds int
 }
 
@@ -68,13 +71,14 @@ type QueuedVideo struct {
 
 type RoomView struct {
 	Room
-	Queue    []QueuedVideo
-	IsHost   bool
-	Manages  bool
-	CanSkip  bool
-	Upped    bool
-	Voted    bool
-	NeedSkip int
+	Queue     []QueuedVideo
+	OwnQueued int
+	IsHost    bool
+	Manages   bool
+	CanSkip   bool
+	Upped     bool
+	Voted     bool
+	NeedSkip  int
 }
 
 // Audience is who has the room open, seen by one visitor.
