@@ -337,7 +337,7 @@ try {
   await host.locator('#room-settings summary').click();
   await shot(host, 'settings-archive');
   await host.locator('#room-settings .danger').click();
-  for (const page of [host, guest]) {
+  for (const page of [host, guest, reader]) {
     await page.locator('.room-history li', { hasText: 'Video fffffffffff' }).waitFor();
     assert.equal(await page.locator('form.post-form, .add-video').count(), 0);
   }
