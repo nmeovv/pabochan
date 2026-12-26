@@ -29,7 +29,7 @@ export function preview(target) {
   const media = document.createElement(video ? 'video' : 'img');
   media.className = 'media-preview';
   const fit = (width, height) => {
-    const scale = Math.min(1, (innerWidth - 16) / width, (innerHeight - 16) / height);
+    const scale = Math.min(1, innerWidth * 0.6 / width, innerHeight * 0.8 / height);
     media.style.width = `${width * scale}px`;
     media.style.height = `${height * scale}px`;
   };

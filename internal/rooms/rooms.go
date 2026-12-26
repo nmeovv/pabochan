@@ -104,8 +104,8 @@ func (s *Service) takeChanged() map[int64]bool {
 	return changed
 }
 
-func (s *Service) View(ctx context.Context, id int64, by store.RoomActor) (board.RoomView, error) {
-	room, err := s.store.RoomView(ctx, id, by)
+func (s *Service) View(ctx context.Context, id int64, by store.RoomActor, rows int) (board.RoomView, error) {
+	room, err := s.store.RoomView(ctx, id, by, rows)
 	audience := s.audience(id, by)
 	room.Viewers, room.NeedSkip = audience.Viewers, audience.SkipsNeeded()
 	return room, err

@@ -3,6 +3,7 @@ import { tr } from './ui.js';
 const origin = 'https://www.youtube-nocookie.com';
 const drift = 3;
 const seekCooldown = 5000;
+const maxLead = 15;
 
 export function roomPlayer(screen, { problem, seek }) {
   let room = {};
@@ -16,6 +17,14 @@ export function roomPlayer(screen, { problem, seek }) {
   let resting = false;
   let stoppedHere = false;
   let movedAt = -Infinity;
+  // Where our last command sent the player, until it gets there.
+  let target;
+  let last;
+  let sought = false;
+  let settling = false;
+  let retries = 0;
+  // How far ahead to seek, so that the video is on time after buffering.
+  let lead = 0;
   let angle = 0;
   screen.classList.add('waiting');
 
@@ -40,6 +49,7 @@ export function roomPlayer(screen, { problem, seek }) {
 
   function open() {
     ready = startWhenReady = false;
+    expect(position());
     const query = new URLSearchParams({
       autoplay: watching && !paused() ? 1 : 0, enablejsapi: 1, playsinline: 1, rel: 0, origin: location.origin, start: Math.floor(position()),
     });
@@ -57,12 +67,39 @@ export function roomPlayer(screen, { problem, seek }) {
     turn();
   }
 
-  function moveTo() {
+  function expect(time) {
     movedAt = performance.now();
-    command('seekTo', position(), true);
+    target = time;
+    last = undefined;
+    sought = false;
+    settling = true;
   }
 
-  function follow(jumped = false) {
+  function moveTo() {
+    expect(position() + (paused() ? 0 : lead));
+    command('seekTo', target, true);
+  }
+
+  function catchUp(lag) {
+    if (performance.now() - movedAt <= seekCooldown * 2 ** retries) return;
+    if (settling) {
+      lead = Math.max(0, Math.min(maxLead, lead + lag));
+      retries = Math.min(retries + 1, 4);
+    }
+    moveTo();
+  }
+
+  function jumped(time) {
+    const now = performance.now();
+    const step = last && time - last.time;
+    const jump = last && (step < -drift || step > (now - last.at) / 1000 + drift);
+    last = { time, at: now };
+    if (target === undefined) return jump;
+    if (Math.abs(time - target) <= drift) target = undefined;
+    return false;
+  }
+
+  function follow(clockMoved = false) {
     const next = room.item;
     if (!watching && frame && next === item) return;
     if (!room.video) {
@@ -74,13 +111,13 @@ export function roomPlayer(screen, { problem, seek }) {
       close();
       open();
     } else if (next !== item) {
-      movedAt = performance.now();
+      expect(position());
       command(!watching || stoppedHere || paused() ? 'cueVideoById' : 'loadVideoById', room.video, position());
     } else if (paused() !== resting) {
       if (paused()) command('pauseVideo');
       else if (!stoppedHere) command('playVideo');
       moveTo();
-    } else if (jumped) {
+    } else if (clockMoved) {
       moveTo();
     }
     if (next !== item) problem('');
@@ -120,14 +157,25 @@ export function roomPlayer(screen, { problem, seek }) {
     const left = Number(room.seconds) - position();
     if (state === 1) stoppedHere = false;
     // The player also reports a pause right before the end.
-    else if (state === 2 && !paused() && left > 2) stoppedHere = true;
+    else if (state === 2 && !paused() && left > 2) {
+      stoppedHere = true;
+      settling = false;
+    }
     if (state !== undefined) frame.dataset.state = state;
-    if (time === undefined || frame.dataset.state !== '1' || paused() || left < drift) return;
-    if (Math.abs(time - position()) <= drift || performance.now() - movedAt <= seekCooldown) return;
-    if (!('host' in room)) {
-      moveTo();
+    if (time === undefined) return;
+    if (jumped(time)) sought = true;
+    if (frame.dataset.state !== '1' || paused() || left < drift) return;
+    const lag = position() - time;
+    if (Math.abs(lag) <= drift) {
+      sought = settling = false;
+      retries = 0;
       return;
     }
+    if (!sought || !('host' in room)) {
+      catchUp(lag);
+      return;
+    }
+    sought = false;
     room.elapsed = Math.max(0, Math.min(Math.floor(time), Number(room.seconds)));
     readAt = movedAt = performance.now();
     seek(room.elapsed);
@@ -142,6 +190,12 @@ export function roomPlayer(screen, { problem, seek }) {
       if (!frame) follow();
       else if (ready) start();
       else startWhenReady = true;
+    },
+    leave() {
+      watching = stoppedHere = false;
+      screen.classList.add('waiting');
+      close();
+      follow();
     },
     rotate() {
       angle = (angle + 90) % 360;

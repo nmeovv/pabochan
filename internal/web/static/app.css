@@ -404,7 +404,7 @@
   .ref { color: var(--ref); text-decoration: none; }
   .ref-dead { color: var(--muted); text-decoration: line-through; }
   .dice { padding: 0 0.3em; background: var(--mark); }
-  .replies { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; margin-top: 0.3rem; padding-inline-end: 2rem; color: var(--muted); font-size: 0.9rem; }
+  .replies { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; margin-top: 0.3rem; padding-inline-end: 2rem; color: var(--muted); font-size: 0.8rem; }
   .replies:not(:has(a)) { display: none; }
   .replies::before { content: "Ответы:"; }
   :root[lang="en"] .replies::before { content: "Replies:"; }
@@ -898,16 +898,16 @@
     main:not(.in-room) .thread:not(.gallery) {
       .post:not(.op) { position: relative; padding-inline-start: 1.3rem; }
       .post:not(.op)::before { content: ">>"; position: absolute; inset: 0 auto auto 0; color: var(--muted); line-height: 22px; }
+      .post { --edge: 0px; }
+      .post:not(.op) { --edge: 8px; }
       .post:not(.op) > .post-content { padding: 2px; }
-      .post:not(.op) :is(header, .replies, .reactions) { margin-inline-start: 4px; }
-      .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0; }
-      .post:not(.op) .files:has(figure:only-child > a[data-expand]) figcaption { margin-inline-start: 4px; }
-      .files:not(:has(figure:only-child > a[data-expand])) { margin: 3px 20px 5px; }
-      .files:has(figure:only-child > a[data-expand]) a[data-expand] { margin: 3px 20px 5px; }
-      .post-sticker { margin: 3px 20px 5px; }
-      :is(.body, .poll) { margin: 1rem 40px; padding-inline-end: 0; }
-      .post:has(.files figure:only-child > a[data-expand]) .body { margin-top: 1rem; }
-      .replies { clear: both; margin-block: 0 3px; padding-top: 1px; }
+      :is(header, .reactions) { margin-inline-start: var(--edge); }
+      .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0 0 0 var(--edge); }
+      .files:not(:has(figure:only-child > a[data-expand])),
+      .files:has(figure:only-child > a[data-expand]) a[data-expand],
+      .post-sticker { margin: 3px 20px 5px calc(var(--edge) + 4px); }
+      :is(.body, .poll), .post:has(.files figure:only-child > a[data-expand]) .body { margin: 0.5rem var(--edge) 4px; padding-inline-end: 0; }
+      .replies { clear: both; margin: 0 0 3px var(--edge); }
       .replies::before { content: none; }
     }
     .thread.gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.4rem; }

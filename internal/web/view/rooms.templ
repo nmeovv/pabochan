@@ -458,8 +458,9 @@ templ roomQueue(r board.RoomView) {
 					</li>
 				}
 			</ol>
-			if r.Queued > len(r.Queue) {
-				<p class="hint">{ tr(ctx, "Ещё в очереди:") } { fmt.Sprint(r.Queued - len(r.Queue)) }</p>
+			if r.Queued > len(r.Queue) && len(r.Queue) < board.RoomQueueMaxRows {
+				{{ rows := fmt.Sprint(len(r.Queue) + board.RoomQueuePage) }}
+				<p class="hint"><a href={ roomPath(r.ID, "?queue="+rows+"#queue-title") } data-more-queue={ rows } data-key="more-queue">{ tr(ctx, "Показать ещё") }</a> ({ fmt.Sprint(r.Queued - len(r.Queue)) })</p>
 			}
 			if r.OwnQueued == 0 {
 				<p class="hint queue-mine-empty">{ tr(ctx, "В очереди нет ваших видео.") }</p>

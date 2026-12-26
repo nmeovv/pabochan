@@ -168,7 +168,7 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 	if playlistID == "" {
 		return board.Post{}, board.Invalid("Вставьте ссылку на плейлист YouTube.")
 	}
-	room, err := s.Rooms.View(r.Context(), id, v.inRoom())
+	room, err := s.Rooms.View(r.Context(), id, v.inRoom(), 0)
 	if err != nil {
 		return board.Post{}, err
 	}
@@ -244,7 +244,7 @@ func (v *visitor) inRoom() store.RoomActor {
 }
 
 func (s *Server) showRoom(w http.ResponseWriter, r *http.Request, v *visitor, p view.Page, t board.Thread, posts templ.Component, form *view.Form, size int) error {
-	room, err := s.Rooms.View(r.Context(), t.ID, v.inRoom())
+	room, err := s.Rooms.View(r.Context(), t.ID, v.inRoom(), number(r.URL.Query(), "queue"))
 	if err != nil {
 		return err
 	}
@@ -274,7 +274,7 @@ func (s *Server) roomPanel(w http.ResponseWriter, r *http.Request, v *visitor) e
 	if err != nil {
 		return err
 	}
-	room, err := s.Rooms.View(r.Context(), id, v.inRoom())
+	room, err := s.Rooms.View(r.Context(), id, v.inRoom(), number(r.URL.Query(), "queue"))
 	if err != nil {
 		return err
 	}

@@ -186,13 +186,17 @@ export function setupRoom(el, fromServer) {
     dialog.append(queuePanel);
     close.hidden = false;
     if (quickAdd) quickAdd.hidden = false;
-    dialog.onclose = () => panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
+    dialog.onclose = () => {
+      queueRows = 0;
+      panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
+    };
     close.onclick = () => dialog.close();
     dialog.onclick = (event) => {
       if (event.target === dialog) dialog.close();
     };
   }
   let queue = el.querySelector('[data-room-queue]');
+  let queueRows = 0;
 
   function say(text, target = error) {
     target.textContent = text;
@@ -212,15 +216,42 @@ export function setupRoom(el, fromServer) {
 
   function showWatchButton() {
     const button = panel.querySelector('[data-watch]');
-    if (button) button.hidden = player.watching;
+    if (button) {
+      button.hidden = player.watching;
+      if (movedAway) button.textContent = `▶ ${tr('Смотреть здесь', 'Watch here')}`;
+    }
+    rotate.hidden = !player.watching;
   }
 
+  const tabs = new BroadcastChannel(`room-${el.dataset.room}`);
+  let movedAway = false;
   function watch() {
+    tabs.postMessage('watching');
     player.watch();
     showWatchButton();
-    rotate.hidden = false;
   }
+  tabs.onmessage = () => {
+    if (!player.watching) return;
+    movedAway = true;
+    player.leave();
+    showWatchButton();
+  };
   rotate.onclick = () => player.rotate();
+
+  function showMore(link) {
+    queueRows = Number(link.dataset.moreQueue);
+    refresh();
+  }
+  function loadOnScroll() {
+    const more = queue.querySelector('[data-more-queue]');
+    if (!more) return;
+    const observer = new IntersectionObserver(([{ isIntersecting }]) => {
+      if (!isIntersecting) return;
+      observer.disconnect();
+      showMore(more);
+    }, { root: queue, rootMargin: '0px 0px 400px' });
+    observer.observe(more);
+  }
 
   let loading = false;
   let stale = false;
@@ -234,7 +265,7 @@ export function setupRoom(el, fromServer) {
     }
     loading = true;
     try {
-      const response = await fetch(`/rooms/${el.dataset.room}/panel`);
+      const response = await fetch(`/rooms/${el.dataset.room}/panel?queue=${queueRows}`);
       if (response.status === 404) location.reload();
       if (!response.ok) return;
       const [nextPanel, nextQueue] = fromServer(await response.text()).children;
@@ -247,6 +278,7 @@ export function setupRoom(el, fromServer) {
       queuePanel.querySelector('[data-queue-total]').textContent = count.textContent;
       queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.dataset.own ?? nextQueue.querySelectorAll('li[data-mine]').length;
       [panel, queue] = [nextPanel, nextQueue];
+      loadOnScroll();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
       player.restartClock(panel.dataset);
       showWatchButton();
@@ -266,6 +298,11 @@ export function setupRoom(el, fromServer) {
       return;
     }
     if (event.target.closest('[data-watch]')) watch();
+    const more = event.target.closest('[data-more-queue]');
+    if (more && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      showMore(more);
+    }
   });
 
   el.addEventListener('submit', async (event) => {
@@ -315,6 +352,7 @@ export function setupRoom(el, fromServer) {
     }, true);
   }
   player.restartClock(panel.dataset);
+  loadOnScroll();
 
   return {
     onRoom: () => { timer ??= setTimeout(refresh, Math.random() * refreshSpread); },

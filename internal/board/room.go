@@ -5,13 +5,14 @@ import "time"
 const (
 	RoomsSlug = "rooms"
 
-	SharedRoomName       = "Общая"
-	SharedRoomText       = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
-	SharedRoomSeconds    = 15 * 60
-	RoomQueueLimit       = 3
-	RoomPlaylistLimit    = 500
-	RoomQueueRenderLimit = 50
-	RoomHistorySeconds   = 24 * 60 * 60
+	SharedRoomName     = "Общая"
+	SharedRoomText     = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
+	SharedRoomSeconds  = 15 * 60
+	RoomQueueLimit     = 3
+	RoomPlaylistLimit  = 500
+	RoomQueuePage      = 50
+	RoomQueueMaxRows   = 2000
+	RoomHistorySeconds = 24 * 60 * 60
 )
 
 var RoomLengths = []int{10 * 60, 60 * 60, 4 * 60 * 60}

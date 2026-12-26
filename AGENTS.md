@@ -20,7 +20,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/releases`: copies the K-pop release calendar from its source on a schedule.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
-- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room panel and queue), `roomplayer.js` (the YouTube frame of a room), `roomwindow.js` (a room over the page), `composer.js` (reply window and phone bar), `captcha.js` (captcha picture and sound), `menu.js` (popover menus), `movable.js` (dragging a dialog).
+- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `lens.js` (picture upload to Google Lens), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room panel and queue), `roomplayer.js` (the YouTube frame of a room), `roomwindow.js` (a room over the page), `composer.js` (reply window and phone bar), `captcha.js` (captcha picture and sound), `menu.js` (popover menus), `movable.js` (dragging a dialog).
 
 ## Rules
 
