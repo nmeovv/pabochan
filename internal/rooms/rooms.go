@@ -144,7 +144,7 @@ func (s *Service) announce(r board.Room) {
 		s.hub.RoomViewers(r.ID, r.Viewers)
 	}
 	if ok && (old.PlayingID != r.PlayingID || old.PlaysFrom != r.PlaysFrom || old.Paused != r.Paused ||
-		old.Queued != r.Queued || old.Ups != r.Ups || old.Skips != r.Skips) {
+		old.Queued != r.Queued || old.NewestQueued != r.NewestQueued || old.Ups != r.Ups || old.Skips != r.Skips) {
 		s.hub.RoomChanged(r.ID)
 	}
 }

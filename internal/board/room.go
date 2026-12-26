@@ -25,18 +25,19 @@ type Video struct {
 }
 
 type Room struct {
-	ID         int64
-	Name       string
-	Shared     bool
-	HostPoster []byte
-	HostOnly   bool
-	MaxSeconds int
-	Paused     bool
-	Idle       bool
-	ActiveAt   time.Time
-	Host       string
-	HostTrip   string
-	Queued     int
+	ID           int64
+	Name         string
+	Shared       bool
+	HostPoster   []byte
+	HostOnly     bool
+	MaxSeconds   int
+	Paused       bool
+	Idle         bool
+	ActiveAt     time.Time
+	Host         string
+	HostTrip     string
+	Queued       int
+	NewestQueued int64
 
 	PlayingID int64
 	Video     string
@@ -61,6 +62,8 @@ type QueuedVideo struct {
 	Author   string
 	Tripcode string
 	Mine     bool
+	PrevID   int64 `db:"prev_id"`
+	NextID   int64 `db:"next_id"`
 }
 
 type RoomView struct {

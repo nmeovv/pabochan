@@ -146,7 +146,7 @@ templ roomVideoForm(f RoomForm) {
 			<input name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } aria-label={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
 			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
 		</div>
-		<button>{ tr(ctx, "Добавить видео") }</button>
+		<button>{ tr(ctx, "Добавить") }</button>
 		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
 			<details class="extras">
@@ -192,12 +192,29 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				<div class="screen" data-screen></div>
 				@roomPlayer(r)
 				<p class="error" role="alert" data-room-error hidden></p>
-				if add != nil {
-					@roomVideoForm(*add)
-				} else if r.HostOnly {
-					<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
-				}
-				@roomQueue(r)
+				<section class="queue-panel">
+					<header>
+						<h2 id="queue-title">{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></h2>
+						<button type="button" class="dismiss" data-close-queue aria-label={ tr(ctx, "Закрыть") } hidden>×</button>
+					</header>
+					if add != nil {
+						@roomVideoForm(*add)
+					} else if r.HostOnly {
+						<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
+					}
+					<div class="queue-filter" role="radiogroup" aria-labelledby="queue-title">
+						<label>
+							<input type="radio" name="queue-view" value="all" checked/>
+							{ tr(ctx, "Вся") } <span data-queue-total>{ fmt.Sprint(len(r.Queue)) }</span>
+						</label>
+						<label>
+							<input type="radio" name="queue-view" value="mine"/>
+							{ tr(ctx, "Моя") } <span data-queue-mine>{ fmt.Sprint(ownVideos(r.Queue)) }</span>
+						</label>
+					</div>
+					<p class="error" role="alert" data-queue-error hidden></p>
+					@roomQueue(r)
+				</section>
 				if r.HostTrip != "" && !r.IsHost {
 					<details class="extras">
 						<summary>{ tr(ctx, "Это моя комната") }</summary>
@@ -208,7 +225,8 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					</details>
 				}
 			</section>
-			<div class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
+			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.") } tabindex="0" hidden></div>
+			<div id="room-chat" class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
 				@threadPages(t, pager)
 				<article
 					class={ "thread", templ.KV("closed", form == nil) }
@@ -263,6 +281,7 @@ templ roomPlayer(r board.RoomView) {
 						}
 					</small>
 				</div>
+				<a href={ watchLink(r.Video) } target="_blank" rel="noopener noreferrer">YouTube ↗</a>
 				<div class="bar">
 					@roomButton(r.ID, fmt.Sprintf("/videos/%d/up", r.PlayingID), "", "♥ "+fmt.Sprint(r.Ups), tr(ctx, "Нравится"), r.Upped)
 					if r.IsHost {
@@ -280,33 +299,73 @@ templ roomPlayer(r board.RoomView) {
 						{{ votes := fmt.Sprintf("%s %d/%d", tr(ctx, "Пропустить"), r.Skips, r.NeedSkip) }}
 						@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", r.PlayingID), "", votes, votes, r.Voted)
 					}
-					<a href={ watchLink(r.Video) } target="_blank" rel="noopener noreferrer">YouTube ↗</a>
+					@queueButton(r)
 				</div>
 			</div>
 		} else {
 			<div class="screen poster"><p>{ tr(ctx, "Очередь пуста. Добавьте видео, и оно сразу заиграет.") }</p></div>
+			<div class="bar">@queueButton(r)</div>
 		}
 	</div>
 }
 
+templ queueButton(r board.RoomView) {
+	<button type="button" data-open-queue data-key="queue" aria-haspopup="dialog">{ tr(ctx, "Очередь") } <span data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></button>
+}
+
+func ownVideos(queue []board.QueuedVideo) int {
+	n := 0
+	for _, q := range queue {
+		if q.Mine {
+			n++
+		}
+	}
+	return n
+}
+
 templ roomQueue(r board.RoomView) {
 	<div data-room-queue>
-		<h2>{ tr(ctx, "Дальше") } <span class="tag">{ fmt.Sprint(len(r.Queue)) }</span></h2>
 		if len(r.Queue) > 0 {
 			<ol class="queue">
 				for _, q := range r.Queue {
-					<li>
-						<span><b>{ q.Title }</b> <small>{ clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }</small></span>
+					<li data-mine?={ q.Mine }>
+						<img src={ videoCover(q.Video) } width="96" height="54" alt="" loading="lazy"/>
+						<span>
+							<b>{ q.Title }</b>
+							<small>
+								{ clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }
+								if q.Mine {
+									<em>{ tr(ctx, "Вы") }</em>
+								}
+							</small>
+						</span>
+						if q.Mine && q.PrevID != 0 {
+							@moveButton(r.ID, q, "up", "↑", tr(ctx, "Переместить выше"))
+						}
+						if q.Mine && q.NextID != 0 {
+							@moveButton(r.ID, q, "down", "↓", tr(ctx, "Переместить ниже"))
+						}
 						if q.Mine || r.Manages {
 							@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", q.ID), "", "×", tr(ctx, "Убрать из очереди")+": "+q.Title, false)
 						}
 					</li>
 				}
 			</ol>
+			if ownVideos(r.Queue) == 0 {
+				<p class="hint queue-mine-empty">{ tr(ctx, "В очереди нет ваших видео.") }</p>
+			}
 		} else {
 			<p class="hint">{ tr(ctx, "В очереди пока пусто.") }</p>
 		}
 	</div>
+}
+
+templ moveButton(id int64, q board.QueuedVideo, dir, text, label string) {
+	{{ path := fmt.Sprintf("/videos/%d/move", q.ID) }}
+	<form method="post" action={ roomPath(id, path) }>
+		<input type="hidden" name="dir" value={ dir }/>
+		<button aria-label={ label + ": " + q.Title } title={ label } data-key={ path + dir }>{ text }</button>
+	</form>
 }
 
 templ roomButton(id int64, path, control, text, label string, pressed bool) {
