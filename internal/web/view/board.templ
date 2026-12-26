@@ -177,7 +177,7 @@ templ threadPages(t board.Thread, pager Pager) {
 	}
 }
 
-templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Component, form *Form, live bool) {
+templ Thread(p Page, b board.Board, t board.Thread, watched []board.Video, pager Pager, posts templ.Component, form *Form, live bool) {
 	{{ p.Live = live && pager.Number == 0 && t.ArchivedAt == nil }}
 	@Layout(p) {
 		<div class="banner small">
@@ -187,10 +187,15 @@ templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Com
 			<div class="feed">
 				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
 					<a href={ templ.SafeURL("/" + b.Slug + "/") }>{ tr(ctx, "Назад") }</a>
-					<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					if b.Slug != board.RoomsSlug {
+						<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					}
 					<button type="button" class="gallery-toggle" hidden aria-pressed="false">{ tr(ctx, "Галерея") }</button>
 					<span class="count">{ plural(ctx, t.Replies(), "ответ", "ответа", "ответов") }</span>
 				</nav>
+				if len(watched) > 0 {
+					@roomHistory(watched)
+				}
 				@threadPages(t, pager)
 				<article
 					class={ "thread", templ.KV("closed", form == nil) }
@@ -224,6 +229,8 @@ templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Com
 			<div id="reply">
 				if form != nil {
 					@PostForm(*form)
+				} else if t.ArchivedAt != nil && b.Slug == board.RoomsSlug {
+					<p class="empty">{ tr(ctx, "Комната в архиве. Её можно читать, но нельзя писать и добавлять видео.") }</p>
 				} else if t.ArchivedAt != nil {
 					<p class="empty">{ tr(ctx, "Тред в архиве. Он удалится через неделю после закрытия.") }</p>
 				} else {

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/a-h/templ"
 
@@ -33,7 +34,11 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request, v *visitor) error
 			return err
 		}
 	}
-	return s.show(w, r, http.StatusOK, view.Rooms(s.roomsFrame(v, b), s.Rooms.All(), form))
+	archived, err := s.Store.ArchivedRooms(r.Context())
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.Rooms(s.roomsFrame(v, b), s.Rooms.All(), archived, form))
 }
 
 func (s *Server) roomsFrame(v *visitor, b board.Board) view.Page {
@@ -118,10 +123,9 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	}
 	if id == 0 {
 		n.Body = "https://www.youtube.com/watch?v=" + videoID
-		n.Subject = board.NormalizeLine(r.PostFormValue("subject"))
-		n.Room = &store.NewRoom{HostOnly: checked(r.PostForm, "host_only"), MaxSeconds: number(r.PostForm, "max_seconds")}
-		if !slices.Contains(board.RoomLengths, n.Room.MaxSeconds) {
-			return board.Post{}, board.Invalid("Выберите длину видео из списка.")
+		var err error
+		if n.Subject, n.Room, err = roomOptions(r.PostForm); err != nil {
+			return board.Post{}, err
 		}
 		if err := board.CheckText(true, n.Subject, n.Body, 0); err != nil {
 			return board.Post{}, err
@@ -255,7 +259,6 @@ func (s *Server) showRoom(w http.ResponseWriter, r *http.Request, v *visitor, p 
 	p.Title = name + " · " + view.TranslateError(v.lang, board.RoomsBoard.Title)
 	var add *view.RoomForm
 	if form != nil {
-		form.Compact = true
 		if s.Rooms.Ready() && (!room.HostOnly || room.Manages) {
 			add = &view.RoomForm{
 				Form:           *form,
@@ -333,13 +336,44 @@ func (s *Server) controlRoom(w http.ResponseWriter, r *http.Request, v *visitor)
 	})
 }
 
-func (s *Server) claimRoom(w http.ResponseWriter, r *http.Request, v *visitor) error {
+func (s *Server) updateRoom(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	return s.roomAction(w, r, v, func(id int64) error {
-		if !s.claims.allow(v.actor) {
-			return tooManyRequests
+		if err := r.ParseForm(); err != nil {
+			return err
 		}
-		s.ensurePoster(w, v)
-		return s.Store.ClaimRoom(r.Context(), id, s.hasher.Tripcode(r.PostFormValue("password")), v.poster)
+		name, room, err := roomOptions(r.PostForm)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return board.Invalid("Напишите название комнаты.")
+		}
+		if utf8.RuneCountInString(name) > board.MaxSubject {
+			return board.Invalid("Название длиннее 100 символов.")
+		}
+		if err := s.Store.UpdateRoom(r.Context(), id, v.inRoom(), name, *room); err != nil {
+			return err
+		}
+		s.Hub.RoomChanged(id)
+		return nil
+	})
+}
+
+func roomOptions(f url.Values) (string, *store.NewRoom, error) {
+	room := &store.NewRoom{HostOnly: checked(f, "host_only"), MaxSeconds: number(f, "max_seconds")}
+	if !slices.Contains(board.RoomLengths, room.MaxSeconds) {
+		return "", nil, board.Invalid("Выберите длину видео из списка.")
+	}
+	return board.NormalizeLine(f.Get("subject")), room, nil
+}
+
+func (s *Server) archiveRoom(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	return s.roomAction(w, r, v, func(id int64) error {
+		if err := s.Store.ArchiveRoom(r.Context(), id, v.inRoom()); err != nil {
+			return err
+		}
+		s.Hub.RoomChanged(id)
+		return nil
 	})
 }
 

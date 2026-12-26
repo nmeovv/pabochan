@@ -142,12 +142,12 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 	if !settings.Posting {
 		return board.Invalid("Постинг временно закрыт.")
 	}
-	kind, interval, cost := "reply", time.Duration(settings.ReplyInterval)*time.Second, replyCost
+	cost := replyCost
 	if n.ThreadID == 0 {
-		kind, interval, cost = "thread", s.threadInterval(), threadCost
-	}
-	if err := takeTurn(ctx, tx, n.Actor, kind, interval); err != nil {
-		return err
+		cost = threadCost
+		if err := takeTurn(ctx, tx, n.Actor, "thread", s.threadInterval()); err != nil {
+			return err
+		}
 	}
 	if !settings.Captcha {
 		return nil

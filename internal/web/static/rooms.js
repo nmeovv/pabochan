@@ -318,6 +318,8 @@ export function setupRoom(el, fromServer) {
     loading = true;
     try {
       const response = await fetch(`/rooms/${el.dataset.room}/panel`);
+      // The room went to the archive, which is another page.
+      if (response.status === 404) location.reload();
       if (!response.ok) return;
       const [nextPanel, nextQueue] = fromServer(await response.text()).children;
       const { key } = document.activeElement.dataset;
@@ -355,8 +357,7 @@ export function setupRoom(el, fromServer) {
 
   el.addEventListener('submit', async (event) => {
     const form = event.target;
-    const claim = 'roomClaim' in form.dataset;
-    if (!claim && !panel.contains(form) && !queue.contains(form)) return;
+    if (!panel.contains(form) && !queue.contains(form)) return;
     event.preventDefault();
     const button = form.querySelector('button');
     if (button.getAttribute('aria-disabled')) return;
@@ -370,7 +371,6 @@ export function setupRoom(el, fromServer) {
       });
       const answer = await response.json();
       if (answer.error) say(answer.error, target);
-      else if (claim) location.reload();
       else await refresh();
     } catch {
       say(tr('Не удалось получить ответ сервера.', 'No response from server.'), target);

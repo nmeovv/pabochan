@@ -35,7 +35,7 @@ type Settings struct {
 	AdaptiveCaptcha   bool         `json:"adaptive_captcha"`
 	PassCredits       int          `json:"pass_credits"`
 	ThreadInterval    int          `json:"thread_interval"`
-	ReplyInterval     int          `json:"reply_interval"`
+	ReplyLimit        bool         `json:"reply_limit"`
 	Uploads           bool         `json:"uploads"`
 	URLUploads        bool         `json:"url_uploads"`
 	AudioVideo        bool         `json:"audio_video"`
@@ -66,7 +66,7 @@ type ReleaseSettings struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, PassCredits: 20, ThreadInterval: 60, ReplyInterval: 5,
+		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, PassCredits: 20, ThreadInterval: 60, ReplyLimit: true,
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
 		Live: true, ThreadTail: 100, RoomHours: 24, Telegram: TelegramOn,
@@ -83,7 +83,6 @@ func (s Settings) Validate() error {
 	}{
 		{"Ответов на одну капчу", s.PassCredits, 10, 1000},
 		{"Пауза между тредами", s.ThreadInterval, 0, 3600},
-		{"Пауза между ответами", s.ReplyInterval, 0, 3600},
 		{"Ответов на странице треда", s.ThreadTail, 10, 1000},
 		{"Часов до удаления пустой комнаты", s.RoomHours, 1, 720},
 		{"Размер файла", s.MaxFileMB, 1, 90},

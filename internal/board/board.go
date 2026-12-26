@@ -205,6 +205,8 @@ type File struct {
 	ThumbWidth  int
 	ThumbHeight int
 	DurationMS  int64 `db:"duration_ms"`
+	Codec       string
+	HasAudio    bool
 	Name        string
 	Spoiler     bool
 }

@@ -53,13 +53,13 @@ type Server struct {
 	resolver    identity.Resolver
 	posts       *limiter
 	globalPosts *limiter
+	replies     *limiter
 	captchas    *limiter
 	previews    *limiter
 	covers      *limiter
 	searches    *limiter
 	logins      *limiter
 	lookups     *limiter
-	claims      *limiter
 	risk        *risk
 	cache       fragments
 	builds      *gate
@@ -78,10 +78,10 @@ func New(d Deps) (http.Handler, error) {
 		searches:    newLimiter(time.Second, 12),
 		posts:       newLimiter(time.Second, 20),
 		globalPosts: newLimiter(100*time.Millisecond, 120),
+		replies:     newLimiter(time.Second/3, 3),
 		captchas:    newLimiter(500*time.Millisecond, 30),
 		logins:      newLimiter(30*time.Second, 5),
 		lookups:     newLimiter(10*time.Second, 10),
-		claims:      newLimiter(30*time.Second, 5),
 		risk:        newRisk(),
 		cache:       fragments{builds: builds},
 		builds:      builds,
@@ -131,7 +131,8 @@ func (s *Server) routes() http.Handler {
 	handle("POST /rooms/{id}/videos/{video}/move", s.moveVideo)
 	handle("POST /rooms/{id}/videos/{video}/skip", s.skipVideo)
 	handle("POST /rooms/{id}/control", s.controlRoom)
-	handle("POST /rooms/{id}/claim", s.claimRoom)
+	handle("POST /rooms/{id}/settings", s.updateRoom)
+	handle("POST /rooms/{id}/archive", s.archiveRoom)
 
 	handle("GET /posts/player/{kind}/{mediaID}", s.playerPreview)
 	handle("GET /posts/player/youtube/{mediaID}/cover", s.cover)

@@ -110,12 +110,14 @@ try {
   const guestCmds = await commands(guest);
   assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   assert.ok(await host.locator('.quick-add').isVisible());
-  assert.ok(await guest.locator('.quick-add').isVisible());
-  await guest.locator('.quick-add [name=link]').fill('youtu.be/bbbbbbbbbbb');
-  await guest.locator('.quick-add > button').click();
+  assert.ok(await guest.locator('.quick-add').isHidden());
+  await guest.locator('[data-open-queue]').click();
+  await guest.locator('.queue-panel .add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
+  await guest.locator('.queue-panel .add-video button:not([type="button"])').last().click();
   await host.locator('[data-up-next]', { hasText: 'Video bbbbbbbbbbb' }).waitFor();
   assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
-  assert.equal(await guest.locator('.quick-add [name=link]').inputValue(), '');
+  assert.equal(await guest.locator('.queue-panel .add-video [name=link]').inputValue(), '');
+  await guest.locator('.queue-panel .dismiss').click();
 
   await host.locator('.quick-add [name=link]').fill('kpop');
   await host.locator('.quick-add [data-yt-search-btn]').click();
@@ -193,8 +195,9 @@ try {
   await guest.locator('.feed').scrollIntoViewIfNeeded();
   await guest.evaluate(() => scrollTo(0, document.body.scrollHeight));
   await shot(guest, 'phone-chat');
-  const screenTop = await guest.locator('.room > .screen').evaluate((el) => el.getBoundingClientRect().top);
-  assert.ok(screenTop >= 0 && screenTop < 60, `the player left the phone screen: ${screenTop}`);
+  const screen = await guest.locator('.room > .screen').evaluate((el) => el.getBoundingClientRect().toJSON());
+  assert.ok(screen.top >= 0 && screen.bottom < 640 / 2, `the player left the phone screen: ${JSON.stringify(screen)}`);
+  assert.ok(await guest.locator('#reply textarea').isVisible());
 
   await guest.setViewportSize({ width: 390, height: 844 });
   for (let i = 0; i < 14; i++) {
@@ -272,6 +275,28 @@ try {
   await plain.locator('#reply .post-form > button').click();
   assert.ok(await plain.locator('.feed .body', { hasText: 'без скриптов' }).isVisible());
   await shot(plain, 'plain');
+
+  await guest.goto(room);
+  await host.locator('.gear').click();
+  await shot(host, 'settings');
+  await host.locator('#room-settings [name=subject]').fill('Архивный вечер');
+  await host.locator('#room-settings [name=max_seconds]').selectOption('600');
+  await host.locator('#room-settings > form button').click();
+  await host.locator('h1', { hasText: 'Архивный вечер' }).waitFor();
+  await host.locator('.gear').click();
+  assert.equal(await host.locator('#room-settings [name=max_seconds]').inputValue(), '600');
+  await host.locator('#room-settings summary').click();
+  await shot(host, 'settings-archive');
+  await host.locator('#room-settings .danger').click();
+  for (const page of [host, guest]) {
+    await page.locator('.room-history li', { hasText: 'Video fffffffffff' }).waitFor();
+    assert.equal(await page.locator('form.post-form, .add-video').count(), 0);
+  }
+  await shot(host, 'archived');
+  await shot(guest, 'archived-phone');
+  await reader.goto(`${origin}/rooms/`);
+  await reader.locator('.cards strong', { hasText: 'Архивный вечер' }).waitFor();
+  await shot(reader, 'list-archive');
 
   for (const page of [host, guest, reader]) assert.deepEqual(page.errors, []);
 } finally {

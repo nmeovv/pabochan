@@ -9,7 +9,7 @@ import (
 )
 
 const fileColumns = `f.id, f.sha256, f.kind, f.ext, f.size, f.width, f.height, f.thumb_ext, f.thumb_width, f.thumb_height,
-	f.duration_ms`
+	f.duration_ms, f.codec, f.has_audio`
 
 // SaveFile records a file and calls keep to put it on disk. The row lock makes it safe next to DropUnusedFiles.
 func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (int64, error) {
@@ -30,10 +30,11 @@ func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (
 
 func recordFile(ctx context.Context, tx pgx.Tx, f board.File) (int64, error) {
 	return value[int64](ctx, tx, `INSERT INTO files
-			(sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-			ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint=excluded.fingerprint, clean_after=NULL RETURNING id`,
-		f.SHA256, f.Kind, f.Ext, f.Size, f.Width, f.Height, f.ThumbExt, f.ThumbWidth, f.ThumbHeight, f.DurationMS, f.Fingerprint)
+			(sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint, codec, has_audio)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint=excluded.fingerprint, clean_after=NULL,
+				codec=excluded.codec, has_audio=excluded.has_audio RETURNING id`,
+		f.SHA256, f.Kind, f.Ext, f.Size, f.Width, f.Height, f.ThumbExt, f.ThumbWidth, f.ThumbHeight, f.DurationMS, f.Fingerprint, f.Codec, f.HasAudio)
 }
 
 // DropUnusedFiles removes files that no post has used for an hour, one transaction per file.

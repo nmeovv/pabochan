@@ -360,7 +360,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("adaptive_captcha", "Умная капча: только для подозрительных посетителей, а при массовой атаке для всех. Работает, когда капча включена", s.AdaptiveCaptcha)
 			@amount("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits, 10, 1000)
 			@amount("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval, 0, 3600)
-			@amount("reply_interval", "Пауза между ответами, секунд", s.ReplyInterval, 0, 3600)
+			@check("reply_limit", "Не больше трёх ответов в секунду от одного человека", s.ReplyLimit)
 			@check("telegram_previews", "Превью ссылок при отправке в Telegram", s.TelegramPreviews)
 			@check("players", "Превью X, Imgur, YouTube и Spotify в постах", s.Players)
 			@check("search", "Поиск по постам", s.Search)

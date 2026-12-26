@@ -337,7 +337,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 		Posting: checked(f, "posting"), Names: checked(f, "names"), MaskMentions: checked(f, "mask_mentions"), Icons: checked(f, "icons"),
 		Stickers: checked(f, "stickers"), StickerPack: board.NormalizeLine(f.Get("sticker_pack")),
 		Captcha: checked(f, "captcha"), AdaptiveCaptcha: checked(f, "adaptive_captcha"), PassCredits: number(f, "pass_credits"),
-		ThreadInterval: number(f, "thread_interval"), ReplyInterval: number(f, "reply_interval"),
+		ThreadInterval: number(f, "thread_interval"), ReplyLimit: checked(f, "reply_limit"),
 		Uploads: checked(f, "uploads"), URLUploads: checked(f, "url_uploads"), AudioVideo: checked(f, "audio_video"), MaxFileMB: number(f, "max_file_mb"),
 		TelegramMaxFileMB: number(f, "telegram_max_file_mb"),
 		SimilarBans:       checked(f, "similar_bans"),

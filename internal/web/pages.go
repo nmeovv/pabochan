@@ -163,7 +163,13 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	if b.Slug == board.RoomsSlug && number == 0 && t.ArchivedAt == nil {
 		return s.showRoom(w, r, v, p, t, posts.html, form, size)
 	}
-	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
+	var watched []board.Video
+	if b.Slug == board.RoomsSlug && t.ArchivedAt != nil {
+		if watched, err = s.Store.RoomVideos(r.Context(), t.ID); err != nil {
+			return err
+		}
+	}
+	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, watched, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
 }
 
 // findPost sends links to single posts to the page that shows them now.

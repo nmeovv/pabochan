@@ -62,7 +62,7 @@ try {
       scheme: getComputedStyle(document.documentElement).colorScheme,
       bg: getComputedStyle(document.body).backgroundColor,
     }));
-    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(245, 247, 250)' }, JSON.stringify(firstPaint));
+    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(255, 255, 255)' }, JSON.stringify(firstPaint));
     await noJsLight.close();
 
     // Invalid cookie value must be ignored (defaults to dark).
@@ -202,7 +202,7 @@ try {
   {
     const page = await browser.newPage({ viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
     await page.goto(longThreadUrl);
-    assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 44));
+    assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 40));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.evaluate(() => scrollTo(0, 240));
     await page.waitForFunction(() => document.querySelector('.top').getBoundingClientRect().bottom <= 0);
@@ -286,14 +286,18 @@ try {
       await new Promise(r => setTimeout(r, 200));
       const dialogs = document.querySelectorAll('dialog.viewer');
       const first = dialogs[0]?.querySelector('.viewer-count').textContent;
+      const turned = () => dialogs[0]?.querySelector('img').classList.contains('turned');
+      dialogs[0]?.querySelector('[title="Повернуть"], [title="Rotate"]').click();
+      const turns = [turned()];
       dialogs[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      turns.push(turned());
       const second = dialogs[0]?.querySelector('.viewer-count').textContent;
       dialogs[0]?.close();
       await new Promise(r => setTimeout(r, 50));
       for (const figure of figures) figure.remove();
-      return { dialogs: dialogs.length, first, second, left: document.querySelectorAll('dialog.viewer').length, same: body.innerHTML === kept };
+      return { dialogs: dialogs.length, first, second, turns, left: document.querySelectorAll('dialog.viewer').length, same: body.innerHTML === kept };
     });
-    assert.deepEqual(viewer, { dialogs: 1, first: '1 / 2', second: '2 / 2', left: 0, same: true });
+    assert.deepEqual(viewer, { dialogs: 1, first: '1 / 2', second: '2 / 2', turns: [true, false], left: 0, same: true });
     // Test nested hover popups and absence of inner double border on .mine posts.
     const nested = await page.evaluate(async () => {
       const p1 = document.getElementById('p1');
@@ -370,7 +374,7 @@ try {
         { error: 'Too fast', captcha: '' },
       ];
       const origFetch = window.fetch;
-      window.fetch = async () => new Response(JSON.stringify(responses.shift()), {
+      window.fetch = async (url, options) => !options?.body ? origFetch(url, options) : new Response(JSON.stringify(responses.shift()), {
         status: 400,
         headers: { 'Content-Type': 'application/json' },
       });

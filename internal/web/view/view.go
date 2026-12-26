@@ -2,6 +2,7 @@
 package view
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -98,7 +99,6 @@ type Form struct {
 	VideoURL    string
 	VideoRotate int
 	MaxFileMB   int
-	Compact     bool
 	Error       string
 }
 
@@ -258,16 +258,13 @@ func Excerpt(body string, limit int) string {
 	return strings.TrimSpace(string(text[:limit])) + "…"
 }
 
-func fileInfo(ctx context.Context, f board.File) string {
-	parts := []string{strings.ToUpper(f.Ext)}
-	if f.Width > 0 {
-		parts = append(parts, fmt.Sprintf("%d×%d", f.Width, f.Height))
-	}
-	if f.DurationMS > 0 {
-		sec := f.DurationMS / 1000
-		parts = append(parts, fmt.Sprintf("%d:%02d", sec/60, sec%60))
-	}
-	return strings.Join(append(parts, fileSizeLang(ctx, f.Size)), ", ")
+func fileLength(f board.File) string {
+	sec := f.DurationMS / 1000
+	return fmt.Sprintf("%d:%02d", sec/60, sec%60)
+}
+
+func fileFormat(f board.File) string {
+	return strings.ToUpper(cmp.Or(f.Codec, f.Ext))
 }
 
 var (

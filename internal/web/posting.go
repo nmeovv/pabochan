@@ -125,6 +125,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	form := r.MultipartForm.Value
 	newThread := threadID == 0
 	settings := s.Store.Settings()
+	if !newThread && settings.ReplyLimit && v.staff.RoleOn(b.Slug) < board.Janitor && !s.replies.allow(v.actor) {
+		return board.Post{}, board.TooFast{}
+	}
 	var stickerID string
 	if settings.Stickers {
 		stickerID = r.PostFormValue("sticker")

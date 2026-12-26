@@ -5,7 +5,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/board"
 )
 
-templ Rooms(p Page, rooms []board.Room, form *RoomForm) {
+templ Rooms(p Page, rooms, archived []board.Room, form *RoomForm) {
 	@Layout(p) {
 		<main id="content" class="lobby">
 			<header>
@@ -30,7 +30,11 @@ templ Rooms(p Page, rooms []board.Room, form *RoomForm) {
 				<h2>{ tr(ctx, "Тихие комнаты") }</h2>
 				@roomCards(quiet)
 			}
-			if len(rooms) == 0 {
+			if len(archived) > 0 {
+				<h2>{ tr(ctx, "Архив") }</h2>
+				@roomCards(archived)
+			}
+			if len(rooms)+len(archived) == 0 {
 				<p class="empty">{ tr(ctx, "Комнат пока нет.") }</p>
 			}
 		</main>
@@ -92,10 +96,7 @@ templ viewerCount(n int) {
 templ roomCreateForm(f RoomForm) {
 	<form class="post-form" method="post" action="/rooms/" enctype="multipart/form-data" data-form data-yt-search="pick">
 		@roomFormStart(f)
-		<label>
-			{ tr(ctx, "Название") }
-			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
-		</label>
+		@roomNameField(f.Subject)
 		<label for="room-first-link">{ tr(ctx, "Первое видео") }</label>
 		<div class="yt-row">
 			<input id="room-first-link" name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
@@ -106,29 +107,77 @@ templ roomCreateForm(f RoomForm) {
 			<label>
 				{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
 				<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
-				<small>{ tr(ctx, "Без пароля управлять комнатой можно только из этого браузера.") }</small>
 			</label>
 		}
-		<label>
-			{ tr(ctx, "Длина видео, не больше") }
-			<select name="max_seconds">
-				for _, n := range board.RoomLengths {
-					<option value={ fmt.Sprint(n) } selected?={ n == f.MaxSeconds }>{ roomLength(ctx, n) }</option>
-				}
-			</select>
-		</label>
-		<label>
-			{ tr(ctx, "Кто ставит видео") }
-			<select name="host_only">
-				<option value="0">{ tr(ctx, "Все по очереди") }</option>
-				<option value="1" selected?={ f.HostOnly }>{ tr(ctx, "Только ведущий") }</option>
-			</select>
-		</label>
+		@roomOptions(f.MaxSeconds, f.HostOnly)
 		if !f.IsStaff {
 			@captcha(f.Form)
 		}
 		<button>{ tr(ctx, "Создать комнату") }</button>
 	</form>
+}
+
+templ roomNameField(name string) {
+	<label>
+		{ tr(ctx, "Название") }
+		<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ name } autocomplete="off"/>
+	</label>
+}
+
+templ roomOptions(maxSeconds int, hostOnly bool) {
+	<label>
+		{ tr(ctx, "Длина видео, не больше") }
+		<select name="max_seconds">
+			for _, n := range board.RoomLengths {
+				<option value={ fmt.Sprint(n) } selected?={ n == maxSeconds }>{ roomLength(ctx, n) }</option>
+			}
+		</select>
+	</label>
+	<label>
+		{ tr(ctx, "Кто ставит видео") }
+		<select name="host_only">
+			<option value="0">{ tr(ctx, "Все по очереди") }</option>
+			<option value="1" selected?={ hostOnly }>{ tr(ctx, "Только ведущий") }</option>
+		</select>
+	</label>
+}
+
+templ roomSettings(r board.RoomView) {
+	<button type="button" class="link gear" popovertarget="room-settings" aria-label={ tr(ctx, "Настройки комнаты") } title={ tr(ctx, "Настройки комнаты") }>
+		@glyph("M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+	</button>
+	<div id="room-settings" popover>
+		<h2>{ tr(ctx, "Настройки комнаты") }</h2>
+		<form method="post" action={ roomPath(r.ID, "/settings") }>
+			@roomNameField(r.Name)
+			@roomOptions(r.MaxSeconds, r.HostOnly)
+			<button>{ tr(ctx, "Сохранить") }</button>
+		</form>
+		<details>
+			<summary>{ tr(ctx, "Архивировать комнату") }</summary>
+			<form method="post" action={ roomPath(r.ID, "/archive") }>
+				<p>{ tr(ctx, "Комната останется в списке, и её можно будет читать. Писать и добавлять видео будет нельзя, вернуть её из архива тоже.") }</p>
+				<button class="danger">{ tr(ctx, "В архив") }</button>
+			</form>
+		</details>
+	</div>
+}
+
+templ roomHistory(videos []board.Video) {
+	<details class="room-history" open?={ len(videos) <= 10 }>
+		<summary>{ tr(ctx, "Видео комнаты") } <span class="tag">{ fmt.Sprint(len(videos)) }</span></summary>
+		<ol class="queue">
+			for _, v := range videos {
+				<li>
+					<img src={ videoCover(v.Video) } width="96" height="54" alt="" loading="lazy"/>
+					<span>
+						<b><a href={ watchLink(v.Video) } target="_blank" rel="noopener noreferrer">{ v.Title }</a></b>
+						<small>{ clock(v.Seconds) }</small>
+					</span>
+				</li>
+			}
+		</ol>
+	</details>
 }
 
 templ roomFormStart(f RoomForm) {
@@ -212,6 +261,9 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					<span class="viewers">
 						@viewerCount(r.Viewers)
 					</span>
+					if r.IsHost {
+						@roomSettings(r)
+					}
 				</nav>
 				<div class="screen" data-screen></div>
 				@roomPlayer(r)
@@ -242,15 +294,6 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					<p class="error" role="alert" data-queue-error hidden></p>
 					@roomQueue(r)
 				</section>
-				if r.HostTrip != "" && !r.IsHost {
-					<details class="extras">
-						<summary>{ tr(ctx, "Это моя комната") }</summary>
-						<form class="inline" method="post" action={ roomPath(r.ID, "/claim") } data-room-claim>
-							<input type="password" name="password" required maxlength="100" placeholder={ tr(ctx, "Пароль от трипкода") } aria-label={ tr(ctx, "Пароль от трипкода") } autocomplete="off"/>
-							<button>{ tr(ctx, "Управлять") }</button>
-						</form>
-					</details>
-				}
 			</section>
 			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.") } tabindex="0" hidden></div>
 			<div id="room-chat" class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
@@ -267,7 +310,7 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				</article>
 				<a href="#reply" class="unread" aria-live="polite" hidden></a>
 			</div>
-			<div id="reply">
+			<div id="reply" class="dock">
 				if form != nil {
 					@PostForm(*form)
 				} else {

@@ -26,7 +26,7 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     if (!link || link.contains(event.relatedTarget) || !link.querySelector('img')) return;
     const timer = setTimeout(() => {
       (viewerMod ||= import('./viewer.js')).then(({ preview }) => preview(link));
-    }, 350);
+    }, 100);
     link.addEventListener('pointerleave', () => clearTimeout(timer), { once: true });
   });
 }
@@ -104,7 +104,9 @@ const topBar = document.querySelector('.top');
 const narrow = matchMedia('(width < 46rem)');
 let lastScroll = scrollY;
 addEventListener('scroll', () => {
-  if (!narrow.matches || (scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
+  if (!narrow.matches) return;
+  root.classList.toggle('at-end', atEnd());
+  if ((scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
   topBar.classList.toggle('away', scrollY > topBar.offsetHeight && scrollY > lastScroll);
   lastScroll = scrollY;
 }, { passive: true });
@@ -133,27 +135,6 @@ theme.onchange = () => {
 };
 
 const reply = document.querySelector('#reply');
-function movable(dialog) {
-  const grip = dialog.querySelector('header');
-  function place(x, y) {
-    dialog.style.right = 'auto';
-    dialog.style.left = Math.max(0, Math.min(x, innerWidth - dialog.offsetWidth)) + 'px';
-    dialog.style.top = Math.max(0, Math.min(y, innerHeight - dialog.offsetHeight - 64)) + 'px';
-  }
-  grip.onpointerdown = (event) => {
-    if (event.button || event.target !== grip) return;
-    grip.setPointerCapture(event.pointerId);
-    const dx = event.clientX - dialog.offsetLeft, dy = event.clientY - dialog.offsetTop;
-    grip.onpointermove = (move) => place(move.clientX - dx, move.clientY - dy);
-    grip.onlostpointercapture = () => { grip.onpointermove = null; };
-  };
-  // The window grows when its options open, and the button must stay on screen.
-  new ResizeObserver(() => place(dialog.offsetLeft, dialog.offsetTop)).observe(dialog);
-  const reset = () => { dialog.style.left = dialog.style.top = dialog.style.right = ''; };
-  addEventListener('resize', reset);
-  dialog.addEventListener('close', () => removeEventListener('resize', reset));
-}
-
 function atEnd() {
   return scroller.scrollHeight - scroller.scrollTop - (chatBox?.clientHeight ?? innerHeight) < 32;
 }
@@ -183,19 +164,8 @@ function setupFeed() {
   }
 }
 
-function placeNear(dialog, anchor) {
-  if (!anchor) return;
-  const r = anchor.getBoundingClientRect();
-  const w = dialog.offsetWidth, h = dialog.offsetHeight;
-  const gap = 8;
-  const bottomLimit = innerHeight - 64;
-  // Open to the bottom-right of the trigger; flip above or clamp when near viewport edges.
-  let top = r.bottom + gap;
-  if (top + h > bottomLimit) top = r.top - h - gap;
-  dialog.style.right = 'auto';
-  dialog.style.left = Math.max(8, Math.min(r.right + gap, innerWidth - w - 8)) + 'px';
-  dialog.style.top = Math.max(8, Math.min(top, bottomLimit - h)) + 'px';
-}
+let composerMod;
+const loadComposer = () => composerMod ||= import('./composer.js');
 
 function compose(anchor) {
   const form = reply?.querySelector('form');
@@ -203,28 +173,30 @@ function compose(anchor) {
     document.querySelector('.composer textarea')?.focus();
     return;
   }
-  if (chatBox) {
+  ensurePickers(form);
+  if (reply.classList.contains('dock')) {
     form.elements.body.focus();
     return;
   }
-  const compact = matchMedia('(width < 46rem)').matches;
-  const heading = tr('Ответ в тред', 'Reply to thread');
-  const dialog = openDialog(heading, heading, compact);
-  dialog.className = 'composer';
-  dialog.append(form);
-  ensurePickers(form);
-  if (!compact) {
-    movable(dialog);
-    placeNear(dialog, anchor);
-  }
-  dialog.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') dialog.close();
-  });
-  dialog.onclose = () => {
-    if (reply.isConnected && !reply.textContent.trim()) reply.append(form);
-    if (!compact && anchor?.isConnected) anchor.focus({ preventScroll: true });
+  loadComposer().then(({ openComposer }) => openComposer(form, reply, anchor));
+}
+
+// Rooms always keep the reply form under the chat, threads only on a narrow screen.
+function placeReply(form) {
+  const dock = () => loadComposer().then(({ setupDock }) => setupDock(form, reply));
+  const place = () => {
+    reply.classList.toggle('dock', narrow.matches);
+    reply.hidden = !narrow.matches;
+    if (!narrow.matches) return;
+    ensurePickers(form);
+    dock();
   };
-  form.elements.body.focus();
+  if (chatBox) {
+    dock();
+    return;
+  }
+  place();
+  narrow.addEventListener('change', place);
 }
 
 document.querySelector('.respond')?.addEventListener('click', (event) => {
@@ -438,7 +410,7 @@ function insertPost(id, html) {
   addReplyLinks(post, id);
   changeCount(1);
   if (follow) latest();
-  const edge = chatBox?.getBoundingClientRect().bottom ?? document.querySelector('.jump')?.getBoundingClientRect().top ?? innerHeight;
+  const edge = chatBox?.getBoundingClientRect().bottom ?? document.querySelector('.dock, .jump')?.getBoundingClientRect().top ?? innerHeight;
   if (document.hidden || post.getBoundingClientRect().bottom > edge + 1) {
     if (!unread) counter.href = '#p' + id;
     unread += 1;
@@ -490,6 +462,16 @@ function showCaptcha(form, id) {
   form.elements.captcha_id.value = id;
   form.elements.captcha.value = '';
 }
+
+// A captcha expires before a slow reader starts to write.
+document.addEventListener('error', async (event) => {
+  const box = event.target.closest?.('[data-captcha]');
+  if (!box || box.dataset.renewed) return;
+  box.dataset.renewed = '1';
+  const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
+  const id = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]')?.value;
+  if (id && !box.hidden) showCaptcha(box.closest('form'), id);
+}, true);
 
 // Keep name and icon across form.reset() and page reloads.
 function rememberIdentity(form) {
@@ -579,7 +561,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
         return;
       }
       form.reset();
-      showCaptcha(form, null);
+      for (const other of document.querySelectorAll('[data-form]')) showCaptcha(other, null);
       if (notice && answer.notice) { notice.textContent = answer.notice; notice.hidden = false; }
       if (!answer.id) return;
       form.closest('dialog')?.close();
@@ -606,7 +588,8 @@ document.querySelectorAll('.post[id]').forEach(restorePost);
 loadPersonal();
 localTimes(document);
 loadPlayers(document);
-if (reply?.querySelector('form') && !chatBox) reply.hidden = true;
+const replyForm = reply?.querySelector('form');
+if (replyForm) placeReply(replyForm);
 if (chatFeed) setupFeed();
 if (thread && new URLSearchParams(location.search).has('reply')) {
   // The fragment can move focus after the module runs.

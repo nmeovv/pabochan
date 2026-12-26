@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rawizhere/kpmchan/internal/identity"
 )
@@ -21,11 +22,14 @@ const (
 	minDwell    = 1500 * time.Millisecond
 	maxStampAge = 24 * time.Hour
 
+	// People repeat short chat answers.
+	minRepeat = 10
+
 	burstWindow  = 3 * time.Minute
 	replyWeight  = 1
 	threadWeight = 7
-	actorBurst   = 20
-	subnetBurst  = 60
+	actorBurst   = 40
+	subnetBurst  = 120
 
 	panicWindow      = 2 * time.Minute
 	panicTime        = 15 * time.Minute
@@ -227,9 +231,9 @@ func headerRisk(h http.Header) int {
 
 // textKey ignores case and spacing, the cheapest ways to vary a repeated post.
 func textKey(hasher identity.Hasher, body string) string {
-	words := strings.Fields(strings.ToLower(body))
-	if len(words) == 0 {
+	text := strings.Join(strings.Fields(strings.ToLower(body)), " ")
+	if utf8.RuneCountInString(text) < minRepeat {
 		return ""
 	}
-	return string(hasher.Text(strings.Join(words, " ")))
+	return string(hasher.Text(text))
 }
