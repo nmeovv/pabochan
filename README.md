@@ -113,6 +113,13 @@ An open room where nothing plays and nobody writes moves to the archive after 7 
 You need Go 1.27, ffmpeg, golangci-lint and PostgreSQL 18 with pg_trgm. The migration enables the extension. On managed databases, ask the database owner to enable it if the app role lacks permission.
 
 ```sh
+make dev ARGS="admin yourname"
+make dev
+```
+
+The first command creates an admin and asks for a password, run it once. `make dev` starts PostgreSQL in Docker on port 5440 and serves the site at http://127.0.0.1:8080. It works without `.env`. All checkouts share this database and the files in `~/.cache/pabochan-dev`. A new database has no boards, create them at `/staff/boards`.
+
+```sh
 docker run -d --name chan-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:5439:5432 postgres:18-alpine
 export TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:5439/postgres?sslmode=disable'
 make test lint
