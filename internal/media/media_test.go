@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -88,6 +89,9 @@ func TestJPEGLosesMetadataAndKeepsRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if staged.File.Size != int64(len(clean)) || staged.File.SHA256 != fmt.Sprintf("%x", sha256.Sum256(clean)) {
+		t.Fatal("wrong cleaned image identity")
+	}
 	if bytes.Contains(clean, []byte("GPS")) {
 		t.Error("metadata is still there")
 	}
@@ -166,6 +170,9 @@ func TestStoreAndRemove(t *testing.T) {
 	defer staged.Discard()
 	if err := staged.Keep(); err != nil {
 		t.Fatal(err)
+	}
+	if err := staged.Keep(); err != nil {
+		t.Fatalf("repeat Keep: %v", err)
 	}
 	path, err := l.Source(staged.File.SourceName())
 	if err != nil {

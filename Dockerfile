@@ -11,6 +11,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM alpine:3.24
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates ffmpeg lottieconverter \
     && adduser -D -H -u 10001 chan && install -d -o chan -g chan /data
+ARG WITH_YTDLP=0
+RUN if [ "$WITH_YTDLP" = 1 ]; then apk add --no-cache yt-dlp; fi
 COPY --from=build /chan /usr/local/bin/chan
 USER chan
 ENV DATA_DIR=/data

@@ -16,16 +16,30 @@ const (
 	releaseOrder = "day, at NULLS LAST, artist"
 )
 
-// Releases lists one month in the order of its days and any longer period from the newest.
 func (s *Store) Releases(ctx context.Context, f board.ReleaseFilter) ([]board.Release, error) {
 	order := "day DESC, at DESC NULLS LAST, artist"
 	if f.OneMonth() {
 		order = releaseOrder
 	}
-	return s.listReleases(ctx, `($1 = 0 OR extract(year FROM r.day) = $1)
-		AND ($2 = 0 OR extract(month FROM r.day) = $2)
-		AND ($3 = 0 OR $3 = ANY(p.artist_ids))
-		AND ($4 = '' OR strpos(lower(r.artist), lower($4)) > 0 OR strpos(lower(r.title), lower($4)) > 0 OR strpos(lower(r.track), lower($4)) > 0)`, order, board.ReleaseLimit, f.Year, int(f.Month), f.ArtistID, f.Query)
+	var from, to *time.Time
+	monthOnly := 0
+	if f.Year != 0 {
+		var start, end time.Time
+		if f.Month != 0 {
+			start = time.Date(f.Year, f.Month, 1, 0, 0, 0, 0, time.UTC)
+			end = start.AddDate(0, 1, 0)
+		} else {
+			start = time.Date(f.Year, time.January, 1, 0, 0, 0, 0, time.UTC)
+			end = start.AddDate(1, 0, 0)
+		}
+		from, to = &start, &end
+	} else if f.Month != 0 {
+		monthOnly = int(f.Month)
+	}
+	return s.listReleases(ctx, `($1::date IS NULL OR (r.day >= $1 AND r.day < $2))
+		AND ($3 = 0 OR extract(month FROM r.day) = $3)
+		AND ($4 = 0 OR $4 = ANY(p.artist_ids))
+		AND ($5 = '' OR strpos(lower(r.artist), lower($5)) > 0 OR strpos(lower(r.title), lower($5)) > 0 OR strpos(lower(r.track), lower($5)) > 0)`, order, board.ReleaseLimit, from, to, monthOnly, f.ArtistID, f.Query)
 }
 
 func (s *Store) NextReleases(ctx context.Context, from time.Time, limit int) ([]board.Release, error) {
@@ -155,6 +169,10 @@ func (s *Store) SetReleaseCovers(ctx context.Context, posts []int64, from, names
 
 func (s *Store) ReleaseCovers(ctx context.Context) ([]string, error) {
 	return column[string](ctx, s.pool, `SELECT DISTINCT cover FROM release_posts WHERE cover <> ''`)
+}
+
+func (s *Store) CalendarStatus(ctx context.Context) (board.CalendarStatus, error) {
+	return one[board.CalendarStatus](ctx, s.pool, `SELECT EXISTS (SELECT FROM release_posts) AS ready, finished_at FROM release_checks`)
 }
 
 func (s *Store) ReleaseStatus(ctx context.Context) (board.ReleaseStatus, error) {

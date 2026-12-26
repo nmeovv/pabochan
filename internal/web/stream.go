@@ -2,8 +2,10 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -154,39 +156,107 @@ var contentTypes = map[string]string{
 	"mp4": "video/mp4", "webm": "video/webm", "ogg": "audio/ogg", "mp3": "audio/mpeg",
 }
 
-func (s *Server) media(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	path, err := s.stored(r, s.Library.Source, false)
-	return serveFile(w, r, path, err)
+type mediaFile struct {
+	file   *os.File
+	info   os.FileInfo
+	name   string
+	strong bool
 }
 
-func (s *Server) thumb(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	path, err := s.stored(r, s.Library.Thumb, true)
-	return serveFile(w, r, path, err)
+func openMediaFile(path, name string, strong bool) (mediaFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return mediaFile{}, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return mediaFile{}, err
+	}
+	return mediaFile{file: f, info: info, name: name, strong: strong}, nil
 }
 
-// stored also finds files that got a new name when their metadata was removed, because old links stay in chats.
-func (s *Server) stored(r *http.Request, locate func(string) (string, error), thumb bool) (string, error) {
-	name := r.PathValue("name")
+func (s *Server) publicFile(open func(*http.Request) (mediaFile, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m, err := open(r)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = board.ErrNotFound
+			}
+			s.fail(w, r, nil, err)
+			return
+		}
+		defer func() { _ = m.file.Close() }()
+		if m.info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mediaTimeout))
+		h := w.Header()
+		h.Set("Content-Type", contentTypes[m.name[strings.LastIndexByte(m.name, '.')+1:]])
+		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		if m.strong {
+			h.Set("ETag", `"`+m.name+`"`)
+		} else {
+			h.Set("ETag", fmt.Sprintf(`W/"%x-%x"`, m.info.Size(), m.info.ModTime().UnixNano()))
+		}
+		http.ServeContent(mediaResponse{w}, r, m.name, m.info.ModTime(), m.file)
+	})
+}
+
+type mediaResponse struct{ http.ResponseWriter }
+
+func (w mediaResponse) WriteHeader(status int) {
+	if status < http.StatusBadRequest {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("CDN-Cache-Control", "public, max-age=600")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w mediaResponse) ReadFrom(src io.Reader) (int64, error) {
+	return io.Copy(w.ResponseWriter, src)
+}
+
+func (s *Server) mediaFile(r *http.Request) (mediaFile, error) {
+	return s.openStored(r.Context(), r.PathValue("name"), s.Library.Source, false)
+}
+
+func (s *Server) thumbFile(r *http.Request) (mediaFile, error) {
+	return s.openStored(r.Context(), r.PathValue("name"), s.Library.Thumb, true)
+}
+
+func (s *Server) openStored(ctx context.Context, name string, locate func(string) (string, error), thumb bool) (mediaFile, error) {
 	path, err := locate(name)
 	if err != nil {
-		return "", err
+		return mediaFile{}, err
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		return path, err
+	m, err := openMediaFile(path, name, !thumb)
+	if errors.Is(err, os.ErrNotExist) {
+		name, err = s.Store.MediaAlias(ctx, name, thumb)
+		if err != nil {
+			return mediaFile{}, err
+		}
+		path, err = locate(name)
+		if err != nil {
+			return mediaFile{}, err
+		}
+		return openMediaFile(path, name, !thumb)
 	}
-	if name, err = s.Store.MediaAlias(r.Context(), name, thumb); err != nil {
-		return "", err
-	}
-	return locate(name)
+	return m, err
 }
 
-func (s *Server) sticker(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	id, ok := strings.CutSuffix(r.PathValue("name"), ".webp")
+func (s *Server) stickerFile(r *http.Request) (mediaFile, error) {
+	name := r.PathValue("name")
+	id, ok := strings.CutSuffix(name, ".webp")
 	if !ok {
-		return board.ErrNotFound
+		return mediaFile{}, board.ErrNotFound
 	}
 	path, err := s.Library.Sticker(id)
-	return serveFile(w, r, path, err)
+	if err != nil {
+		return mediaFile{}, err
+	}
+	return openMediaFile(path, name, false)
 }
 
 func (s *Server) stickersJSON(w http.ResponseWriter, r *http.Request, _ *visitor) error {
@@ -205,32 +275,6 @@ func (s *Server) stickersJSON(w http.ResponseWriter, r *http.Request, _ *visitor
 	w.Header().Set("Cache-Control", "public, max-age=60")
 	writeJSON(w, r, http.StatusOK, stickers)
 	return nil
-}
-
-// serveFile lets browsers keep a file for a year and a CDN for ten minutes, so removed files leave the CDN soon.
-func serveFile(w http.ResponseWriter, r *http.Request, path string, err error) error {
-	if err != nil {
-		return err
-	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mediaTimeout))
-	h := w.Header()
-	h.Set("Content-Type", contentTypes[path[strings.LastIndexByte(path, '.')+1:]])
-	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	http.ServeFile(cacheOK{w}, r, path)
-	return nil
-}
-
-// cacheOK marks only found files as cacheable.
-type cacheOK struct{ http.ResponseWriter }
-
-func (c cacheOK) Unwrap() http.ResponseWriter { return c.ResponseWriter }
-
-func (c cacheOK) WriteHeader(status int) {
-	if status < http.StatusBadRequest {
-		c.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		c.Header().Set("CDN-Cache-Control", "public, max-age=600")
-	}
-	c.ResponseWriter.WriteHeader(status)
 }
 
 func (s *Server) captchaFile(w http.ResponseWriter, r *http.Request, v *visitor) error {

@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
-	"time"
 
 	"github.com/a-h/templ"
 
@@ -125,10 +123,20 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	}
 	posts, err := s.fragment(r.Context(), fmt.Sprintf("thread/%d/%d/%d", id, number, size), func(ctx context.Context) (fragment, templ.Component, error) {
 		t, err := s.Store.ThreadPage(ctx, id, number, size)
+		if err != nil {
+			return fragment{}, nil, err
+		}
 		content := view.Posts(t, number, size, s.site.Location)
-		sizeHint := postsSizeHint(t.Posts)
-		t.Posts = slices.Clone(t.Posts[:min(1, len(t.Posts))])
-		return fragment{thread: t, size: sizeHint}, content, err
+		f := fragment{thread: t, size: postsSizeHint(t.Posts)}
+		f.thread.Posts = nil
+		if len(t.Posts) > 0 {
+			op := t.Posts[0]
+			f.description = view.Excerpt(op.Body, 200)
+			if len(op.Files) > 0 && op.Files[0].ThumbExt != "" && !op.Files[0].Spoiler {
+				f.image = "/thumb/" + op.Files[0].ThumbName()
+			}
+		}
+		return f, content, nil
 	})
 	if err != nil {
 		return err
@@ -144,12 +152,9 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	p := s.page(v, view.PageTitle(t))
 	p.ThreadID, p.Reactions = t.ID, s.Store.Settings().Reactions
 	p.Accent, p.Current = b.Accent, b.Slug
-	if len(t.Posts) > 0 {
-		op := t.Posts[0]
-		p.Description = view.Excerpt(op.Body, 200)
-		if len(op.Files) > 0 && op.Files[0].ThumbExt != "" && !op.Files[0].Spoiler && !b.NSFW {
-			p.Image = "/thumb/" + op.Files[0].ThumbName()
-		}
+	p.Description = posts.description
+	if !b.NSFW {
+		p.Image = posts.image
 	}
 	var form *view.Form
 	if s.canPost(v, b) && t.ArchivedAt == nil && (!t.Locked || v.staff.RoleOn(b.Slug) >= board.Moderator) {
@@ -208,7 +213,7 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 		Polls: settings.Polls, Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo,
 		URLUploads: settings.URLUploads && settings.Uploads && settings.AudioVideo && b.MaxFiles > 0,
 		MaxFileMB:  settings.MaxFileMB,
-		Stamp:      s.hasher.Stamp(time.Now()),
+		Stamp:      s.admission.newStamp(),
 	}
 	var err error
 	if f.CaptchaID, err = s.admission.challenge(ctx, v, b, threadID == 0); err != nil {

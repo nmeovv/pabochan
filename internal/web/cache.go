@@ -20,10 +20,12 @@ const (
 
 // fragment is the part of a page that is the same for every visitor.
 type fragment struct {
-	html   templ.Component
-	thread board.Thread
-	pages  int
-	size   int
+	html        templ.Component
+	thread      board.Thread
+	description string
+	image       string
+	pages       int
+	size        int
 }
 
 // Reserve the repeated markup up front to avoid copying large threads as the buffer grows.

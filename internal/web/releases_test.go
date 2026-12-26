@@ -56,6 +56,7 @@ func TestReleases(t *testing.T) {
 	for path, want := range map[string]string{
 		"/releases/?year=":                       "Next song,Past song,Old song",
 		"/releases/?artist=&month=&year=2020":    "Old song",
+		"/releases/?artist=&month=3&year=&q=old": "Old song",
 		"/releases/?artist=12":                   "Next song,Old song",
 		"/releases/?artist=12&month=3&year=2020": "Old song",
 		"/releases/?artist=11&month=3&year=2020": "",

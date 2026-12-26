@@ -168,7 +168,7 @@ type roomState struct {
 }
 
 func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		if _, err := s.admitForm(ctx, tx, n); err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
 
 func (s *Store) AddPlaylist(ctx context.Context, n NewPost, videos []board.Video) (int, error) {
 	var added int
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
 		if _, err := s.admitForm(ctx, tx, n); err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func (s *Store) AddPlaylist(ctx context.Context, n NewPost, videos []board.Video
 }
 
 func (s *Store) ClearQueue(ctx context.Context, roomID int64, by RoomActor) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		r, err := lockRoom(ctx, tx, roomID)
 		if err != nil {
 			return err
@@ -202,6 +202,25 @@ func (s *Store) ClearQueue(ctx context.Context, roomID int64, by RoomActor) erro
 			WHERE room_id = $2 AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL)
 			AND (actor = $3 OR ($4::bytea IS NOT NULL AND poster = $4))`,
 			removedState, roomID, by.Actor, by.Poster)
+		return err
+	})
+}
+
+func (s *Store) ShuffleOwnVideos(ctx context.Context, roomID int64, by RoomActor) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		if _, err := lockRoom(ctx, tx, roomID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH mine AS (
+				SELECT id, actor, rank, position,
+					row_number() OVER (PARTITION BY actor ORDER BY id) AS place,
+					row_number() OVER (PARTITION BY actor ORDER BY random()) AS pick
+				FROM room_videos
+				WHERE room_id = $1 AND poster = $2 AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL)
+			)
+			UPDATE room_videos v SET rank = target.rank, position = target.position
+			FROM mine JOIN mine target ON target.actor = mine.actor AND target.place = mine.pick
+			WHERE v.id = mine.id`, roomID, by.Poster)
 		return err
 	})
 }
@@ -339,7 +358,7 @@ func (s *Store) EndVideo(ctx context.Context, r board.Room) error {
 
 // MoveVideo lets the host and moderators reorder the whole queue. Others, and anyone with own set, only swap turns among their videos.
 func (s *Store) MoveVideo(ctx context.Context, roomID, videoID int64, by RoomActor, dir string, own bool) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		r, err := lockRoom(ctx, tx, roomID)
 		if err != nil {
 			return err

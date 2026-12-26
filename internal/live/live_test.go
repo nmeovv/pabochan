@@ -2,6 +2,7 @@ package live
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -84,5 +85,22 @@ func TestRenderOncePerLanguage(t *testing.T) {
 	h.Posted(board.Post{ID: 5, ThreadID: 1})
 	if calls != 2 || <-ru != Posted(5, "ru") || <-en != Posted(5, "en") || <-other != Posted(5, "en") {
 		t.Fatal("incorrect language fan-out")
+	}
+}
+
+func BenchmarkPosted(b *testing.B) {
+	html := strings.Repeat("<article>reply</article>", 128)
+	h := NewHub(func(board.Post, string) string { return html })
+	defer h.Close()
+	readers := make([]<-chan Event, 500)
+	for i := range readers {
+		readers[i], _ = h.Subscribe(1, strconv.Itoa(i), "ru")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		h.Posted(board.Post{ThreadID: 1, ID: 5})
+		for _, r := range readers {
+			<-r
+		}
 	}
 }

@@ -1,4 +1,4 @@
-import { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog } from './ui.js';
+import { en, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
 import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
@@ -36,15 +36,6 @@ document.addEventListener('loadedmetadata', (event) => {
     (viewerMod ||= import('./viewer.js')).then(({ resume }) => resume(media));
   }
 }, true);
-
-const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
-
-// Only HTML rendered by our own server goes through here.
-function fromServer(html) {
-  const template = document.createElement('template');
-  template.innerHTML = policy ? policy.createHTML(html) : html;
-  return template.content;
-}
 
 const thread = document.querySelector('[data-thread]');
 // Only the page with the newest replies takes new posts.
@@ -103,12 +94,19 @@ if (gallery) {
 const topBar = document.querySelector('.top');
 const narrow = matchMedia('(width < 46rem)');
 let lastScroll = scrollY;
+let scrollFrame = 0;
 addEventListener('scroll', () => {
-  if (!narrow.matches) return;
-  root.classList.toggle('at-end', atEnd());
-  if ((scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
-  topBar.classList.toggle('away', scrollY > topBar.offsetHeight && scrollY > lastScroll);
-  lastScroll = scrollY;
+  if (!narrow.matches || scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const y = scrollY;
+    const end = atEnd();
+    const barHeight = topBar.offsetHeight;
+    root.classList.toggle('at-end', end);
+    if (y > 0 && Math.abs(y - lastScroll) < 6) return;
+    topBar.classList.toggle('away', y > barHeight && y > lastScroll);
+    lastScroll = y;
+  });
 }, { passive: true });
 
 const roomsLink = document.querySelector('.rooms-link');
@@ -119,7 +117,7 @@ function roomsMenu(event) {
     if (!roomsLink.matches('.playing-now')) return;
     event.preventDefault();
   }
-  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, fromServer, hovering));
+  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, hovering));
 }
 roomsLink?.addEventListener('pointerenter', roomsMenu);
 roomsLink?.addEventListener('click', roomsMenu);
@@ -163,9 +161,9 @@ function setupFeed() {
     latest();
   };
 
-  // Lazy thumbnails can grow after the initial scroll or a live update.
   let following = false;
-  document.addEventListener('scroll', () => { following = atEnd(); }, { capture: true, passive: true });
+  const feed = chatBox || document;
+  feed.addEventListener('scroll', () => { following = atEnd(); }, { passive: true });
   new ResizeObserver(() => {
     if (following && !document.hidden && !unread) latest();
   }).observe(thread);
@@ -293,7 +291,7 @@ document.addEventListener('click', (event) => {
     import('./menu.js').then(({ pickReaction }) => pickReaction(link), () => location.assign(link.href));
   } else if (link.matches('.actions') && 'showPopover' in HTMLElement.prototype && !event.altKey) {
     event.preventDefault();
-    import('./menu.js').then(({ postMenu }) => postMenu(link, { fromServer, thread, removePost, hidePost }),
+    import('./menu.js').then(({ postMenu }) => postMenu(link, { thread, removePost, hidePost }),
       () => location.assign(link.href));
   } else if (link.dataset.expand) {
     event.preventDefault();
@@ -445,6 +443,7 @@ function removePost(id) {
   fetched.delete(String(id));
   const post = document.getElementById('p' + id);
   if (!post) return;
+  playersMod?.then(({ removePlayers }) => removePlayers(post));
   post.remove();
   changeCount(-1);
   for (const link of document.querySelectorAll(`.replies [data-ref="${id}"]`)) link.remove();
@@ -467,25 +466,23 @@ function markRead() {
   document.title = title;
 }
 document.addEventListener('visibilitychange', markRead);
-document.addEventListener('scroll', markRead, { capture: true, passive: true });
+document.addEventListener('scroll', markRead, { passive: true });
+chatBox?.addEventListener('scroll', markRead, { passive: true });
 
 let captchaMod;
 function loadCaptcha() {
-  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, setCaptcha));
+  return captchaMod ||= import('./captcha.js').then((captcha) => {
+    captcha.setupCaptcha();
+    return captcha;
+  });
 }
 if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
 
 function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
-  box.hidden = box.disabled = !id;
-  box.querySelector('audio')?.remove();
-  if (!id) return;
-  loadCaptcha();
-  box.querySelector('img').src = `/captcha/${id}.png`;
-  box.querySelector('a').href = `/captcha/${id}.wav`;
-  form.elements.captcha_id.value = id;
-  form.elements.captcha.value = '';
+  if (!id) box.hidden = box.disabled = true;
+  if (id || captchaMod) loadCaptcha().then((captcha) => captcha.setCaptcha(form, id));
 }
 
 // Keep name and icon across form.reset() and page reloads.
@@ -625,7 +622,7 @@ if (thread && 'live' in thread.dataset) {
   const room = document.querySelector('[data-room]');
   Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
     stopLive = setupLive(thread, {
-      ...rooms?.setupRoom(room, fromServer),
+      ...rooms?.setupRoom(room),
       onPost: insertPost,
       onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
       onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
@@ -636,10 +633,11 @@ if (thread && 'live' in thread.dataset) {
 const catalogFilter = document.querySelector('[data-catalog-filter]');
 if (catalogFilter) {
   catalogFilter.hidden = false;
+  const items = [...document.querySelectorAll('.cards > li, .artists > li')].map((card) => [card, card.textContent.toLowerCase()]);
   catalogFilter.addEventListener('input', () => {
     const q = catalogFilter.value.trim().toLowerCase();
-    for (const card of document.querySelectorAll('.cards > li, .artists > li')) {
-      card.hidden = Boolean(q) && !card.textContent.toLowerCase().includes(q);
+    for (const [card, text] of items) {
+      card.hidden = Boolean(q) && !text.includes(q);
     }
   });
 }

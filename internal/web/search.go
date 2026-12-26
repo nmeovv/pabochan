@@ -13,6 +13,26 @@ import (
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
+const searchTimeout = 3 * time.Second
+
+func (s *Server) boundedSearch(ctx context.Context, v *visitor, find func(context.Context) error) error {
+	if !s.searches.allow(v.actor) {
+		return tooManyRequests
+	}
+	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+	leave, err := s.builds.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	err = find(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")
+	}
+	return err
+}
+
 func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	if !s.Store.Settings().Search {
 		return board.ErrNotFound
@@ -63,20 +83,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	var hits []board.SearchHit
 	var next string
 	if q != "" {
-		if !s.searches.allow(v.actor) {
-			return tooManyRequests
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		leave, err := s.builds.enter(ctx)
-		if err != nil {
+		err := s.boundedSearch(r.Context(), v, func(ctx context.Context) (err error) {
+			hits, err = s.Store.Search(ctx, p.Current, threadID, before, q)
 			return err
-		}
-		defer leave()
-		hits, err = s.Store.Search(ctx, p.Current, threadID, before, q)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")
-		}
+		})
 		if err != nil {
 			return err
 		}

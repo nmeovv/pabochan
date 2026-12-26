@@ -63,14 +63,33 @@ func (s *Store) BoardPage(ctx context.Context, slug string, number int) (Page, e
 	return page, s.fillThreads(ctx, page.Threads, board.PreviewReplies)
 }
 
-// Catalog returns threads with only their opening posts.
-func (s *Store) Catalog(ctx context.Context, slug string, limit int) ([]board.Thread, error) {
-	threads, err := list[board.Thread](ctx, s.pool, `SELECT `+s.threadFields()+liveThreads+threadOrder+` LIMIT $2`,
-		slug, limit)
+func (s *Store) Catalog(ctx context.Context, slug string, limit int) ([]board.Card, error) {
+	cards, err := list[board.Card](ctx, s.pool, `WITH picked AS (
+		SELECT t.*`+liveThreads+threadOrder+` LIMIT $2
+	) SELECT `+s.threadFields()+`, `+s.visibleText("p.body")+` AS body
+	FROM picked t JOIN posts p ON p.id = t.id`+threadOrder, slug, limit)
+	if err != nil || len(cards) == 0 {
+		return cards, err
+	}
+	ids := make([]int64, len(cards))
+	index := make(map[int64]*board.Card, len(cards))
+	for i := range cards {
+		ids[i] = cards[i].ID
+		index[ids[i]] = &cards[i]
+	}
+	covers, err := list[struct {
+		PostID int64
+		board.File
+	}](ctx, s.pool, `SELECT DISTINCT ON (pf.post_id) pf.post_id, `+fileColumns+`, pf.name, pf.spoiler
+		FROM post_files pf JOIN files f ON f.id = pf.file_id
+		WHERE pf.post_id = ANY($1) ORDER BY pf.post_id, pf.position`, ids)
 	if err != nil {
 		return nil, err
 	}
-	return threads, s.fillThreads(ctx, threads, 0)
+	for i := range covers {
+		index[covers[i].PostID].Cover = &covers[i].File
+	}
+	return cards, nil
 }
 
 // openingAnd selects the opening post of each listed thread and the replies that the clause picks.
@@ -161,6 +180,11 @@ func (s *Store) PostsAfter(ctx context.Context, threadID, after int64, limit int
 	return posts, s.fillPosts(ctx, posts)
 }
 
+func (s *Store) PostLink(ctx context.Context, id int64) (board.Link, error) {
+	return one[board.Link](ctx, s.pool, `SELECT p.id AS post_id, p.thread_id, t.board
+		FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1`, id)
+}
+
 func (s *Store) Post(ctx context.Context, id int64) (board.Post, error) {
 	p, err := one[board.Post](ctx, s.pool, `SELECT `+s.postFields()+` FROM posts p JOIN threads t ON t.id = p.thread_id
 		WHERE p.id = $1`, id)
@@ -219,37 +243,45 @@ func (s *Store) fillPosts(ctx context.Context, posts []board.Post) error {
 		p.Files = append(p.Files, f.File)
 	}
 
-	type link struct {
-		Owner int64
-		board.Link
-	}
-	links, err := list[link](ctx, s.pool, `SELECT l.source AS owner, p.id AS post_id, p.thread_id, t.board
-		FROM post_links l JOIN posts p ON p.id = l.target JOIN threads t ON t.id = p.thread_id
-		JOIN boards b ON b.slug = t.board JOIN posts own ON own.id = l.source JOIN threads ot ON ot.id = own.thread_id
-		WHERE l.source = ANY($1) AND (NOT b.staff_only OR t.board = ot.board)`, ids)
-	if err != nil {
-		return err
-	}
-	for _, l := range links {
-		p := index[l.Owner]
-		if p.Links == nil {
-			p.Links = map[int64]board.Link{}
-		}
-		p.Links[l.PostID] = l.Link
-	}
+	return s.fillLinks(ctx, ids, index)
+}
 
-	replies, err := list[link](ctx, s.pool, `SELECT l.target AS owner, p.id AS post_id, p.thread_id, t.board
-		FROM post_links l JOIN posts p ON p.id = l.source JOIN threads t ON t.id = p.thread_id
-		JOIN boards b ON b.slug = t.board JOIN posts own ON own.id = l.target JOIN threads ot ON ot.id = own.thread_id
-		WHERE l.target = ANY($1) AND (NOT b.staff_only OR t.board = ot.board) ORDER BY p.id`, ids)
+func (s *Store) fillLinks(ctx context.Context, ids []int64, posts map[int64]*board.Post) error {
+	rows, err := s.pool.Query(ctx, `
+		WITH links AS (
+			SELECT source AS owner, target AS other, false AS reply FROM post_links WHERE source = ANY($1)
+			UNION ALL
+			SELECT target, source, true FROM post_links WHERE target = ANY($1)
+		)
+		SELECT l.owner, l.reply, p.id, p.thread_id, t.board, b.staff_only
+		FROM links l JOIN posts p ON p.id = l.other
+		JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board
+		ORDER BY p.id`, pgx.QueryExecModeExec, ids)
 	if err != nil {
 		return err
 	}
-	for _, l := range replies {
-		p := index[l.Owner]
-		p.Replies = append(p.Replies, l.Link)
+	defer rows.Close()
+	var owner int64
+	var reply, staffOnly bool
+	var link board.Link
+	for rows.Next() {
+		if err := rows.Scan(&owner, &reply, &link.PostID, &link.ThreadID, &link.Board, &staffOnly); err != nil {
+			return err
+		}
+		post := posts[owner]
+		if staffOnly && post.Board != link.Board {
+			continue
+		}
+		if reply {
+			post.Replies = append(post.Replies, link)
+			continue
+		}
+		if post.Links == nil {
+			post.Links = make(map[int64]board.Link)
+		}
+		post.Links[link.PostID] = link
 	}
-	return nil
+	return rows.Err()
 }
 
 var escapeLike = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
@@ -265,14 +297,16 @@ func (s *Store) Search(ctx context.Context, slug string, threadID, before int64,
 		}
 		return filter
 	}
-	const scope = ` FROM posts p JOIN threads t ON t.id=p.thread_id JOIN boards b ON b.slug=t.board
+	const scope = ` JOIN boards b ON b.slug=t.board
  WHERE (($1='all' AND NOT b.staff_only AND b.slug<>'` + board.RoomsSlug + `') OR t.board=$1)
-   AND ($2::bigint=0 OR t.id=$2) AND ($3::bigint=0 OR p.id<$3) AND `
+   AND ($2::bigint=0 OR t.id=$2) AND `
 	const tail = ` ORDER BY p.id DESC LIMIT $5`
 	return list[board.SearchHit](ctx, s.pool, `WITH hits AS (
- (SELECT p.id`+scope+match("p.body", body)+tail+`)
+ (SELECT p.id FROM posts p JOIN threads t ON t.id=p.thread_id`+scope+`
+   ($3::bigint=0 OR p.id<$3) AND `+match("p.body", body)+tail+`)
  UNION
- (SELECT p.id`+scope+`p.id=t.id AND `+match("t.subject", subject)+tail+`)
+ (SELECT t.id FROM threads t`+scope+`
+   ($3::bigint=0 OR t.id<$3) AND `+match("t.subject", subject)+` ORDER BY t.id DESC LIMIT $5)
  )
  SELECT p.id AS post_id, p.thread_id, t.board, `+subject+` AS subject, `+body+` AS body, p.created_at
  FROM hits JOIN posts p USING(id) JOIN threads t ON t.id=p.thread_id`+tail,

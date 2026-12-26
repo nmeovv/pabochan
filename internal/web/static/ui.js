@@ -20,6 +20,14 @@ function writeStorage(key, value) {
   }
 }
 
+const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
+
+function fromServer(html) {
+  const template = document.createElement('template');
+  template.innerHTML = policy ? policy.createHTML(html) : html;
+  return template.content;
+}
+
 function openDialog(label, heading, modal = true) {
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-label', label);
@@ -37,4 +45,4 @@ function openDialog(label, heading, modal = true) {
   return dialog;
 }
 
-export { en, tr, pad, formatDuration, fileLimit, readStorage, writeStorage, openDialog };
+export { en, tr, pad, formatDuration, fileLimit, readStorage, writeStorage, fromServer, openDialog };

@@ -118,6 +118,29 @@ func TestFit(t *testing.T) {
 	}
 }
 
+func BenchmarkToMarkup(b *testing.B) {
+	plain := strings.Repeat("Привет, это обычное сообщение из чата без разметки! 🎤 ", 20)
+	formatted := "🎤 Привет " + strings.Repeat("жирный текст и обычные слова ", 20) + "конец"
+	ents := []entity{
+		{Type: "bold", Offset: 3, Length: 6},
+		{Type: "italic", Offset: 15, Length: 12},
+		{Type: "spoiler", Offset: 40, Length: 10},
+		{Type: "text_link", Offset: 80, Length: 10, URL: "https://example.com/test"},
+	}
+	b.Run("plain", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = toMarkup(plain, nil)
+		}
+	})
+	b.Run("formatted", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = toMarkup(formatted, ents)
+		}
+	})
+}
+
 func FuzzToMarkup(f *testing.F) {
 	f.Add("🎤 a\nb", 0, 3, 1, 2)
 	f.Fuzz(func(_ *testing.T, text string, a, b, c, d int) {

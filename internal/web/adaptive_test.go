@@ -124,3 +124,22 @@ func TestAdaptiveCaptchaRespectsTheMainSwitch(t *testing.T) {
 		t.Errorf("captcha is off: %d %+v", status, a)
 	}
 }
+
+func TestAdaptiveCaptchaForgetsFailedRooms(t *testing.T) {
+	settings := storetest.Relaxed()
+	settings.Captcha, settings.AdaptiveCaptcha, settings.Rooms = true, true, true
+	b := newSite(t, settings).person("198.51.100.1")
+	for try := range 2 {
+		status, a := b.post("/rooms/", nil, "subject", "s", "link", "https://youtu.be/"+longVideo, "max_seconds", "600", "form_ts", stamp(time.Minute))
+		if status != http.StatusUnprocessableEntity || a.Error == "" || a.Captcha != "" {
+			t.Fatalf("try %d: %d %+v", try, status, a)
+		}
+	}
+}
+
+func TestHoneypotWithoutAdaptiveCaptcha(t *testing.T) {
+	b := newSite(t, storetest.Relaxed()).browser()
+	if status, a := b.post("/kpop/", nil, "subject", "s", "body", "b", "website", "x"); status != http.StatusUnprocessableEntity || a.Error != "Не удалось отправить пост." {
+		t.Errorf("not refused: %d %+v", status, a)
+	}
+}

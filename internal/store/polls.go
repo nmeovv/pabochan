@@ -22,41 +22,35 @@ func insertPoll(ctx context.Context, tx pgx.Tx, postID int64, p board.NewPoll) e
 
 func (s *Store) loadPolls(ctx context.Context, q querier, ids []int64) (map[int64]*board.Poll, error) {
 	rows, err := list[struct {
-		ID       int64
+		PollID   int64
 		PostID   int64
 		Question string
-	}](ctx, q, `SELECT id, post_id, `+s.visibleText("question")+` AS question FROM polls WHERE post_id = ANY($1)`, ids)
+		board.PollOption
+	}](ctx, q, `SELECT p.id AS poll_id, p.post_id, `+s.visibleText("p.question")+` AS question,
+		o.id, o.position, `+s.visibleText("o.label")+` AS label, count(v.actor) AS votes
+		FROM polls p JOIN poll_options o ON o.poll_id = p.id
+		LEFT JOIN poll_votes v ON v.option_id = o.id
+		WHERE p.post_id = ANY($1)
+		GROUP BY p.id, o.id ORDER BY p.id, o.position`, ids)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	pollIDs := make([]int64, len(rows))
-	byPoll := make(map[int64]*board.Poll, len(rows))
-	byPost := make(map[int64]*board.Poll, len(rows))
-	for i, r := range rows {
-		pollIDs[i] = r.ID
-		p := &board.Poll{ID: r.ID, PostID: r.PostID, Question: r.Question}
-		byPoll[r.ID] = p
-		byPost[r.PostID] = p
-	}
-	options, err := list[struct {
-		PollID   int64
-		ID       int64
-		Position int
-		Label    string
-		Votes    int
-	}](ctx, q, `SELECT o.poll_id, o.id, o.position, `+s.visibleText("o.label")+` AS label, count(v.actor)::int AS votes
-		FROM poll_options o LEFT JOIN poll_votes v ON v.option_id = o.id
-		WHERE o.poll_id = ANY($1)
-		GROUP BY o.id ORDER BY o.poll_id, o.position`, pollIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range options {
-		p := byPoll[o.PollID]
-		p.Options = append(p.Options, board.PollOption{ID: o.ID, Position: o.Position, Label: o.Label, Votes: o.Votes})
-		p.Total += o.Votes
+	byPost := make(map[int64]*board.Poll)
+	for _, row := range rows {
+		poll := byPost[row.PostID]
+		if poll == nil {
+			poll = &board.Poll{ID: row.PollID, PostID: row.PostID, Question: row.Question}
+			byPost[row.PostID] = poll
+		}
+		poll.Options = append(poll.Options, row.PollOption)
+		poll.Total += row.Votes
 	}
 	return byPost, nil
+}
+
+func (s *Store) Poll(ctx context.Context, postID int64) (*board.Poll, error) {
+	polls, err := s.loadPolls(ctx, s.pool, []int64{postID})
+	return polls[postID], err
 }
 
 func (s *Store) VotePoll(ctx context.Context, postID, optionID int64, actor []byte) error {

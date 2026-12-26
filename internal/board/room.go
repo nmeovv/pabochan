@@ -9,7 +9,7 @@ const (
 	SharedRoomText     = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
 	SharedRoomSeconds  = 15 * 60
 	RoomQueueLimit     = 3
-	RoomPlaylistLimit  = 500
+	RoomPlaylistLimit  = 1000
 	RoomQueuePage      = 50
 	RoomQueueMaxRows   = 2000
 	RoomHistorySeconds = 24 * 60 * 60

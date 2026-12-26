@@ -40,9 +40,15 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return err
 		}
 	}
+	if !v.staff.CanPost(b) {
+		return board.Invalid("На этой доске пишут только модераторы.")
+	}
+	if !s.Store.Settings().Posting && v.staff.RoleOn(b.Slug) < board.Janitor {
+		return board.Invalid("Постинг временно закрыт.")
+	}
 	return s.receive(w, r, v, b, threadID, sentForm{
-		create: func() (board.Post, error) { return s.create(w, r, v, b, threadID) },
-		path:   func(p board.Post) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.ID) },
+		create: func() (board.Link, error) { return s.create(w, r, v, b, threadID) },
+		path:   func(p board.Link) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.PostID) },
 		again: func(f view.Form) templ.Component {
 			f.Icon, f.Sticker = r.PostFormValue("icon"), r.PostFormValue("sticker")
 			f.Body, f.Sage = r.PostFormValue("body"), checked(r.PostForm, "sage")
@@ -55,8 +61,8 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 
 // sentForm describes a post or video submission.
 type sentForm struct {
-	create func() (board.Post, error)
-	path   func(board.Post) string
+	create func() (board.Link, error)
+	path   func(board.Link) string
 	again  func(view.Form) templ.Component
 	notice func() string
 }
@@ -66,24 +72,23 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
-	if err := readUpload(w, r); err != nil {
+	if err := s.readUpload(w, r); err != nil {
 		return err
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 
-	if r.PostFormValue("website") != "" && !s.Store.Settings().Adaptive() {
-		return s.reject(w, r, v, b, threadID, sent, board.Invalid("Не удалось отправить пост."))
+	if err := s.admission.checkHoneypot(r); err != nil {
+		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	post, err := sent.create()
 	if err != nil {
-		s.admission.release(v)
 		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	path := sent.path(post)
 	if wantsJSON(r) {
 		answer := map[string]any{"url": path}
-		if post.ID != 0 {
-			answer["id"] = post.ID
+		if post.PostID != 0 {
+			answer["id"] = post.PostID
 		}
 		if sent.notice != nil {
 			if msg := sent.notice(); msg != "" {
@@ -104,7 +109,13 @@ func keepOpen(w http.ResponseWriter, d time.Duration) error {
 }
 
 // readUpload gives slow connections and media processing more time than ordinary requests get.
-func readUpload(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) error {
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	default:
+		return errBusy
+	}
 	if err := keepOpen(w, uploadTimeout); err != nil {
 		return err
 	}
@@ -118,10 +129,10 @@ func readUpload(w http.ResponseWriter, r *http.Request) error {
 	return board.Invalid("Форма не читается. Обновите страницу.")
 }
 
-func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64) (board.Post, error) {
+func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64) (board.Link, error) {
 	settings := s.Store.Settings()
 	if threadID != 0 && settings.ReplyLimit && v.staff.RoleOn(b.Slug) < board.Janitor && !s.replies.allow(v.actor) {
-		return board.Post{}, board.TooFast{}
+		return board.Link{}, board.TooFast{}
 	}
 	n := store.NewPost{
 		Board: b.Slug, ThreadID: threadID, Staff: v.staff,
@@ -136,12 +147,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	}
 	uploads := formUploads(r)
 	if err := s.Posting.Check(r.Context(), n, uploads); err != nil {
-		return board.Post{}, err
+		return board.Link{}, err
 	}
-	if err := s.signAndSpendCaptcha(w, r, v, b, &n); err != nil {
-		return board.Post{}, err
-	}
-	return s.Posting.Create(r.Context(), n, uploads)
+	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
+		return s.Posting.Create(r.Context(), n, uploads)
+	})
 }
 
 func formUploads(r *http.Request) []posting.Upload {
@@ -160,17 +170,22 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
+func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
-		return err
+		return board.Link{}, err
 	}
 	s.ensurePoster(w, v)
-	if n.PassOptional, err = s.admission.admit(r, v, b, n.ThreadID == 0, n.Body); err != nil {
-		return err
+	passOptional, attempt, err := s.admission.admit(r, v, b, n.ThreadID == 0, n.Body)
+	if err != nil {
+		return board.Link{}, err
 	}
-	n.Actor, n.Poster = v.actor, v.poster
-	return nil
+	n.PassOptional, n.Actor, n.Poster = passOptional, v.actor, v.poster
+	link, err := write()
+	if err != nil {
+		s.admission.release(attempt)
+	}
+	return link, err
 }
 
 func (s *Server) author(r *http.Request) (name, tripcode string, err error) {
@@ -196,12 +211,21 @@ func (s *Server) ensurePoster(w http.ResponseWriter, v *visitor) {
 	}
 }
 
-func (s *Server) writablePost(r *http.Request, v *visitor) (board.Post, error) {
-	p, err := s.visiblePost(r, v)
+func (s *Server) postTarget(r *http.Request, v *visitor) (board.Link, board.Board, error) {
+	id, err := pathID(r, "id")
 	if err != nil {
-		return p, err
+		return board.Link{}, board.Board{}, err
 	}
-	b, err := s.findBoard(v, p.Board)
+	post, err := s.Store.PostLink(r.Context(), id)
+	if err != nil {
+		return post, board.Board{}, err
+	}
+	b, err := s.findBoard(v, post.Board)
+	return post, b, err
+}
+
+func (s *Server) writablePost(r *http.Request, v *visitor) (board.Link, error) {
+	p, b, err := s.postTarget(r, v)
 	if err != nil {
 		return p, err
 	}
@@ -218,15 +242,15 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request, v *visitor) error
 		return err
 	}
 	s.ensurePoster(w, v)
-	p, err = s.Posting.React(ctx, p.ID, v.poster, r.PostFormValue("emoji"))
+	counts, err := s.Posting.React(ctx, p, v.poster, r.PostFormValue("emoji"))
 	if err != nil {
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, p.Reactions)
+		writeJSON(w, r, http.StatusOK, counts)
 		return nil
 	}
-	return seeOther(w, r, board.Link{Board: p.Board, ThreadID: p.ThreadID, PostID: p.ID}.Path())
+	return seeOther(w, r, p.Path())
 }
 
 func (s *Server) votePoll(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -239,15 +263,15 @@ func (s *Server) votePoll(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil || optionID <= 0 {
 		return board.Invalid("Выберите вариант ответа.")
 	}
-	p, err = s.Posting.VotePoll(ctx, p.ID, optionID, v.actor)
+	poll, err := s.Posting.VotePoll(ctx, p, optionID, v.actor)
 	if err != nil {
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, p.Poll)
+		writeJSON(w, r, http.StatusOK, poll)
 		return nil
 	}
-	return seeOther(w, r, board.Link{Board: p.Board, ThreadID: p.ThreadID, PostID: p.ID}.Path())
+	return seeOther(w, r, p.Path())
 }
 
 // reject returns the form with the typed text and a fresh captcha when it is needed.
@@ -261,10 +285,7 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err != nil {
 		return err
 	}
-	// A second try right after an error is not a bot in a hurry.
-	if _, ok := freshStamp(s.hasher, r.PostFormValue("form_ts")); ok {
-		f.Stamp = r.PostFormValue("form_ts")
-	}
+	f.Stamp = s.admission.stampAfterError(r)
 	if wantsJSON(r) {
 		// An empty captcha tells the page to hide the solved one. Errors from other places leave it alone.
 		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID, "form_ts": f.Stamp})
@@ -275,14 +296,14 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	p, err := s.visiblePost(r, v)
+	p, _, err := s.postTarget(r, v)
 	if err != nil {
 		return err
 	}
 	if err := s.Store.CheckBan(r.Context(), v.actor, p.Board); err != nil {
 		return err
 	}
-	if err := s.Store.Report(r.Context(), p.ID, v.actor, board.NormalizeLine(r.PostFormValue("reason"))); err != nil {
+	if err := s.Store.Report(r.Context(), p.PostID, v.actor, board.NormalizeLine(r.PostFormValue("reason"))); err != nil {
 		return err
 	}
 	if wantsJSON(r) {
@@ -293,23 +314,23 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) erro
 }
 
 func (s *Server) deleteOwn(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	p, err := s.visiblePost(r, v)
+	p, _, err := s.postTarget(r, v)
 	if err != nil {
 		return err
 	}
-	removed, err := s.Posting.DeleteOwn(r.Context(), p.ID, v.poster)
+	removed, err := s.Posting.DeleteOwn(r.Context(), p.PostID, v.poster)
 	if err != nil {
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, map[string]any{"deleted": p.ID, "url": afterRemoval(p, removed)})
+		writeJSON(w, r, http.StatusOK, map[string]any{"deleted": p.PostID, "url": afterRemoval(p, removed)})
 		return nil
 	}
 	return seeOther(w, r, afterRemoval(p, removed))
 }
 
 // afterRemoval leads back to the thread, or to the board when the thread is gone.
-func afterRemoval(p board.Post, removed []store.Removed) string {
+func afterRemoval(p board.Link, removed []store.Removed) string {
 	for _, gone := range removed {
 		if gone.PostID == p.ThreadID {
 			return "/" + p.Board + "/"

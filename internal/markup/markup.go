@@ -100,10 +100,10 @@ func (p *parser) line(s string) {
 		return
 	}
 	if strings.HasPrefix(s, ">") && !refStart.MatchString(s) {
-		p.out = append(p.out, Node{Kind: Quote, Children: inline(s, 0)})
+		p.out = append(p.out, Node{Kind: Quote, Children: inline(nil, s, 0)})
 		return
 	}
-	p.out = append(p.out, inline(s, 0)...)
+	p.out = inline(p.out, s, 0)
 }
 
 func dice(s string) (Kind, bool) {
@@ -116,8 +116,7 @@ func dice(s string) (Kind, bool) {
 }
 
 // inline parses one line. open is a bit set of the marks already open around it.
-func inline(s string, open int) []Node {
-	var out []Node
+func inline(out []Node, s string, open int) []Node {
 	start := 0
 	flush := func(end int) {
 		if end > start {
@@ -125,6 +124,11 @@ func inline(s string, open int) []Node {
 		}
 	}
 	for i := 0; i < len(s); {
+		next := strings.IndexAny(s[i:], "@`>h*~|%")
+		if next < 0 {
+			break
+		}
+		i += next
 		if s[i] == '@' {
 			if name := maskedName.FindString(s[i:]); name != "" {
 				i += len(name)
@@ -133,8 +137,7 @@ func inline(s string, open int) []Node {
 		}
 		node, size := match(s, i, open)
 		if size == 0 {
-			_, w := utf8.DecodeRuneInString(s[i:])
-			i += w
+			i++
 			continue
 		}
 		flush(i)
@@ -178,7 +181,7 @@ func match(s string, i, open int) (Node, int) {
 		if unicode.IsSpace(first) || unicode.IsSpace(last) {
 			continue
 		}
-		return Node{Kind: pair.kind, Children: inline(inner[:end], open|bit)}, end + 2*len(pair.mark)
+		return Node{Kind: pair.kind, Children: inline(nil, inner[:end], open|bit)}, end + 2*len(pair.mark)
 	}
 	return Node{}, 0
 }
@@ -208,6 +211,9 @@ func findURL(s string, i int) string {
 		return ""
 	}
 	link := urlStart.FindString(s[i:])
+	if link == "" {
+		return ""
+	}
 	for _, mark := range []string{"**", "~~", "||", "%%"} {
 		link, _, _ = strings.Cut(link, mark)
 	}

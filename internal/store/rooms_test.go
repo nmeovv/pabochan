@@ -329,6 +329,111 @@ func TestRoomPlaylistHostOnly(t *testing.T) {
 	}
 }
 
+func TestShuffleKeepsTurnsAndOtherVideos(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host, guest := who("alice"), who("bob")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, host, "a1", "a2", "a3", "a4", "a5", "a6")
+	mustAdd(t, s, room, guest, "b1", "b2", "b3")
+	queue := func() (all, hosts, guests []string) {
+		for _, q := range view(t, s, room, host).Queue {
+			all = append(all, q.Video)
+			if q.Mine {
+				hosts = append(hosts, q.Video)
+			} else {
+				guests = append(guests, q.Video)
+			}
+		}
+		return all, hosts, guests
+	}
+	q := view(t, s, room, host).Queue
+	if err := s.MoveVideo(ctx, room, q[len(q)-1].ID, host, "top", false); err != nil {
+		t.Fatal(err)
+	}
+	before, hosts, guests := queue()
+	changed := false
+	for range 20 {
+		if err := s.ShuffleOwnVideos(ctx, room, host); err != nil {
+			t.Fatal(err)
+		}
+		after, nowHosts, nowGuests := queue()
+		if !slices.Equal(nowGuests, guests) {
+			t.Fatalf("the guest's order changed: %v, want %v", nowGuests, guests)
+		}
+		for i := range before {
+			if before[i][0] != after[i][0] {
+				t.Fatalf("turns changed: %v, want the owners of %v", after, before)
+			}
+		}
+		changed = changed || !slices.Equal(nowHosts, hosts)
+		slices.Sort(nowHosts)
+		if !slices.Equal(nowHosts, slices.Sorted(slices.Values(hosts))) {
+			t.Fatalf("videos lost or repeated: %v", nowHosts)
+		}
+	}
+	if !changed {
+		t.Error("the order never changed")
+	}
+	if v := view(t, s, room, host); v.Video != "first" {
+		t.Errorf("the playing video changed to %s", v.Video)
+	}
+	_, hosts, _ = queue()
+	if err := s.ShuffleOwnVideos(ctx, room, guest); err != nil {
+		t.Fatal(err)
+	}
+	if _, after, _ := queue(); !slices.Equal(after, hosts) {
+		t.Errorf("a guest changed the host's order: %v, want %v", after, hosts)
+	}
+}
+
+func TestShuffleKeepsTurnsOfOnePersonOnTwoAddresses(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("alice")
+	home := store.RoomActor{Actor: []byte("home"), Poster: host.Poster}
+	phone := store.RoomActor{Actor: []byte("phone"), Poster: host.Poster}
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, home, "h1", "h2", "h3")
+	mustAdd(t, s, room, phone, "p1", "p2", "p3")
+	addresses := func() (all string) {
+		for _, q := range view(t, s, room, home).Queue {
+			all += q.Video[:1]
+		}
+		return all
+	}
+	want := addresses()
+	for range 20 {
+		if err := s.ShuffleOwnVideos(ctx, room, home); err != nil {
+			t.Fatal(err)
+		}
+		if got := addresses(); got != want {
+			t.Fatalf("turns changed: %s, want %s", got, want)
+		}
+	}
+}
+
+func TestPlaylistStopsAtTheLimit(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("alice")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	videos := make([]board.Video, 1001)
+	for i := range videos {
+		videos[i] = board.Video{Video: fmt.Sprint("p", i), Title: "p", Seconds: 60}
+	}
+	added, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: room, Actor: host.Actor, Poster: host.Poster}, videos)
+	if err != nil || added != 1000 {
+		t.Fatalf("added %d, %v; want 1000", added, err)
+	}
+}
+
 func TestUnusedRoomIsDeleted(t *testing.T) {
 	s, dsn, room := openRooms(t)
 	mustAdd(t, s, room, who("alice"), "a1", "a2")
@@ -448,5 +553,31 @@ func TestRoomsStayApart(t *testing.T) {
 	rooms, err := s.Rooms(ctx)
 	if err != nil || len(rooms) != 1 || rooms[0].ID != room || rooms[0].Video != "a1" {
 		t.Errorf("after off and on: %+v %v", rooms, err)
+	}
+}
+
+func TestRoomQueueDoesNotInvalidatePages(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("host")
+	mine, err := s.CreatePost(ctx, store.NewPost{
+		Board: board.RoomsSlug, Subject: "Room", Body: "https://youtu.be/a1",
+		Actor: host.Actor, Poster: host.Poster,
+		Room:  &store.NewRoom{MaxSeconds: 3600},
+		Video: &board.Video{Video: "a1", Title: "a1", Seconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Changes()
+	mustAdd(t, s, mine, host, "a2", "a3")
+	q := view(t, s, mine, host).Queue
+	if err := s.MoveVideo(ctx, mine, q[1].ID, host, "up", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearQueue(ctx, mine, host); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Changes(); got != before {
+		t.Fatalf("queue edits bumped changes from %d to %d", before, got)
 	}
 }

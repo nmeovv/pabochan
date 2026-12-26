@@ -39,8 +39,6 @@ type visitor struct {
 	theme    string
 	framed   bool
 	newcomer bool
-	// attempt is set once the captcha rules let a post through.
-	attempt *attempt
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, v *visitor) error
