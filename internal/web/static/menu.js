@@ -1,5 +1,38 @@
 import { tr } from './ui.js';
 
+// Keeps a popover next to its anchor until it closes.
+function openNear(popover, anchor) {
+  const position = () => {
+    const rect = anchor.getBoundingClientRect();
+    if (!anchor.isConnected || rect.bottom < 0 || rect.top > innerHeight) {
+      popover.hidePopover();
+      return;
+    }
+    const below = rect.bottom + 4;
+    const y = below + popover.offsetHeight < innerHeight ? below : rect.top - popover.offsetHeight - 4;
+    popover.style.left = Math.max(8, Math.min(rect.left, innerWidth - popover.offsetWidth - 8)) + 'px';
+    popover.style.top = Math.max(8, y) + 'px';
+  };
+  const observer = new ResizeObserver(position);
+  const closed = new AbortController();
+  popover.addEventListener('beforetoggle', (event) => {
+    if (event.newState === 'open') return;
+    observer.disconnect();
+    closed.abort();
+  }, { signal: closed.signal });
+  popover.showPopover();
+  position();
+  observer.observe(popover);
+  addEventListener('resize', position, { signal: closed.signal });
+  addEventListener('scroll', position, { capture: true, passive: true, signal: closed.signal });
+}
+
+export function pickReaction(link) {
+  const picker = document.querySelector('#react');
+  picker.setAttribute('action', link.closest('form').getAttribute('action'));
+  openNear(picker, link);
+}
+
 export async function postMenu(link, { fromServer, thread, removePost, hidePost }) {
   if (link.dataset.loading) return;
   link.dataset.loading = '1';
@@ -50,33 +83,13 @@ export async function postMenu(link, { fromServer, thread, removePost, hidePost 
     menu.append(hide);
   }
   document.body.append(menu);
-  const position = () => {
-    const rect = link.getBoundingClientRect();
-    if (!link.isConnected || rect.bottom < 0 || rect.top > innerHeight) {
-      menu.hidePopover();
-      return;
-    }
-    const x = Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8));
-    const below = rect.bottom + 4;
-    const y = below + menu.offsetHeight < innerHeight ? below : rect.top - menu.offsetHeight - 4;
-    menu.style.left = x + 'px';
-    menu.style.top = Math.max(8, y) + 'px';
-  };
-  const observer = new ResizeObserver(position);
   menu.ontoggle = () => {
     if (menu.matches(':popover-open')) return;
     const returnFocus = menu.contains(document.activeElement) || document.activeElement === document.body;
-    observer.disconnect();
-    removeEventListener('resize', position);
-    removeEventListener('scroll', position, { passive: true });
     menu.remove();
     if (returnFocus && link.isConnected) link.focus({ preventScroll: true });
   };
-  menu.showPopover();
-  position();
-  observer.observe(menu);
-  addEventListener('resize', position);
-  addEventListener('scroll', position, { passive: true });
+  openNear(menu, link);
   menu.querySelector('summary')?.focus({ preventScroll: true });
 }
 

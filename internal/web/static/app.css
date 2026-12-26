@@ -93,7 +93,7 @@
   .banner h1, .banner a { font: 650 1.65rem/1.2 system-ui, sans-serif; color: var(--accent); text-decoration: none; }
   .banner p { color: var(--muted); }
   .banner span { color: var(--text); }
-  main:has(> .thread), .discussion, .feed { width: 100%; max-width: none; margin: 0; padding-inline: 1rem; }
+  main:has(> .thread), .discussion { width: 100%; max-width: none; margin: 0; padding-inline: 1rem; }
   .discussion { padding-bottom: 5rem; }
   #reply .post-form { margin-inline: 0; }
   .banner.small { width: 100%; text-align: left; margin: 1rem 0 0.4rem; padding-inline: 1rem; }
@@ -128,7 +128,6 @@
   .cards strong, .cards p { display: block; margin: 0.2rem 0.45rem 0; }
   .cards strong { margin-top: 0.5rem; font-size: 0.95rem; line-height: 1.25; }
   .cards p:not(.meta) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-  .catalog-filter { width: min(100%, 16rem); margin-inline-start: auto; padding: 0.35rem 0.6rem; font-size: 0.9rem; }
   .cards .meta { color: var(--muted); font-size: 0.82rem; }
   .cards img, .cards .cover, .blank { display: grid; place-items: center; width: 100%; height: auto; aspect-ratio: 1.3; object-fit: cover; background: var(--mark); }
   .blank { font: 600 2.1rem var(--pixel); background: radial-gradient(circle, var(--line) 1.6px, transparent 2px) 0 0 / 9px 9px var(--mark); }
@@ -302,6 +301,8 @@
       max-width: calc(100% - 1.5rem);
       margin-inline-start: 1.5rem;
     }
+    .post.op > .post-content > header { width: fit-content; }
+    .in-room .post.op > .post-content > header { width: auto; }
     .thread .post:not(.op) header::before {
       content: "»";
       position: absolute;
@@ -440,9 +441,9 @@
   .reactions { margin-top: 0.4rem; }
   .reactions:has(.totals:empty) { margin-top: 0; }
   .reactions .totals { padding-inline-end: 2rem; }
-  .reactions details { position: absolute; inset-inline-end: 0.55rem; inset-block-end: 0.35rem; }
-  .totals:empty, .thread.closed .reactions details, .preview .reactions details { display: none; }
-  .totals button, .reactions summary {
+  .react { position: absolute; inset-inline-end: 0.55rem; inset-block-end: 0.35rem; }
+  .totals:empty, .thread.closed .react, .preview .react, .narrow .react { display: none; }
+  .totals button, .react {
     display: inline-flex; align-items: center; justify-content: center; padding: 0 0.45rem; min-height: 1.7rem;
     border: 1px solid var(--line); background: var(--raised); color: var(--text); border-radius: 2rem;
     font-size: 0.88rem; font-weight: 500; font-variant-numeric: tabular-nums;
@@ -450,16 +451,15 @@
   .totals button:disabled { opacity: 1; cursor: default; }
   .totals button:enabled:hover { background: var(--mark); border-color: var(--accent); }
   .totals button:active { transform: scale(0.96); }
-  .reactions summary::-webkit-details-marker { display: none; }
-  .reactions summary {
-    list-style: none; color: var(--muted); cursor: pointer; width: fit-content; font-size: 1rem;
+  .react {
+    color: var(--muted); width: fit-content; font-size: 1rem;
     min-height: 28px; padding: 0 0.35rem; border-color: transparent; background: transparent; opacity: 0.65;
   }
-  .post:is(:hover, :focus-within) .reactions summary, .reactions details[open] summary { opacity: 0.9; }
-  .reactions summary:hover, .choices button:hover { opacity: 1; background: var(--mark); border-color: var(--line); color: var(--text); }
-  .reactions details[open] > .choices {
-    position: absolute; inset-block-end: calc(100% + 0.35rem); inset-inline-end: 0; z-index: 3;
-    width: max-content; max-width: min(22rem, 88vw); margin: 0; padding: 0.4rem;
+  .post:is(:hover, :focus-within) .react { opacity: 0.9; }
+  .react:hover, .choices button:hover { opacity: 1; background: var(--mark); border-color: var(--line); color: var(--text); }
+  .choices[popover]:not(:popover-open) { display: none; }
+  .choices[popover] {
+    position: fixed; inset: auto; width: max-content; max-width: min(22rem, 88vw); margin: 0; padding: 0.4rem;
     background: var(--raised); border: 1px solid var(--line); border-radius: 0.65rem; box-shadow: 0 8px 28px #0005;
   }
   .choices { gap: 0.15rem; }
@@ -515,7 +515,7 @@
   .yt-add { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--surface); color: var(--accent); font-size: 1.25rem; font-weight: 600; }
   .yt-results button:is(:hover, :focus-visible) .yt-add { background: var(--accent); color: var(--on-accent); }
   .post-form small { color: var(--muted); font-weight: 400; }
-  .lobby input.catalog-filter { width: min(100%, 16rem); }
+  input.catalog-filter { width: min(100%, 16rem); margin-inline-start: auto; }
   .extras { width: 100%; }
   .extras summary { color: var(--accent); font-size: 0.9rem; font-weight: 600; cursor: pointer; }
   .extras > * + * { margin-top: 0.5rem; }
@@ -534,7 +534,7 @@
     .in-room .post header :is(.answer, .actions) { position: absolute; top: -0.2rem; inset-inline-end: 0; background: var(--raised); }
     .in-room .post header .answer { inset-inline-end: 2.4rem; }
     .in-room .post .answer span { display: none; }
-    .in-room .post:not(:hover, :focus-within) :is(.answer, .actions, .reactions details:not([open])) { opacity: 0; }
+    .in-room .post:not(:hover, :focus-within) :is(.answer, .actions, .react) { opacity: 0; }
   }
   .new-thread { text-align: center; }
   .new-thread summary { display: inline-block; padding: 0.28rem 0.7rem; font-size: 1rem; font-weight: 700; cursor: pointer; }
@@ -554,7 +554,8 @@
   .hint { color: var(--muted); font-size: 0.87rem; }
   .hint summary { padding-block: 0.2rem; cursor: pointer; }
   .hint code { margin-inline-end: 0.5rem; }
-  .captcha { display: grid; justify-items: start; gap: 0.5rem; padding: 0.7rem; border: 1px solid var(--line); }
+  .captcha { display: grid; grid-template-columns: auto minmax(5rem, 1fr); align-items: center; justify-items: start; gap: 0.2rem 0.6rem; padding: 0.3rem 0.6rem 0.5rem; border: 1px solid var(--line); }
+  .captcha label { grid-area: 1 / 2; }
   .captcha img { background: white; }
   .error { padding: 0.5rem 0.7rem; border: 1px solid; color: var(--danger); font-weight: 600; }
   input[type="file"] { width: 100%; padding: 0.5rem; border: 1px dashed var(--muted); font-weight: 400; }
@@ -700,8 +701,8 @@
   .show-post { font-size: 0.87rem; }
 
   @media (pointer: coarse) {
-    .new-thread summary, .post-menu summary, .image-search a, .reactions summary { display: inline-flex; align-items: center; min-height: 44px; }
-    .image-search a, .reactions summary { min-width: 44px; justify-content: center; }
+    .new-thread summary, .post-menu summary, .image-search a, .react { display: inline-flex; align-items: center; min-height: 44px; }
+    .image-search a, .react { min-width: 44px; justify-content: center; }
     .reactions .totals { padding-inline-end: 3rem; }
   }
   @media (width < 46rem), (pointer: coarse) {
@@ -719,6 +720,8 @@
   }
   @media (width < 46rem) {
     main { width: calc(100% - 1rem); }
+    main:has(> .thread), .discussion { width: 100%; padding-inline: 0.5rem; }
+    .banner.small { padding-inline: 0.5rem; }
     .top { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); gap: 0; }
     .top.away:not(:has(:focus-visible, details[open])) { transform: translateY(-100%); }
     .top.away:not(:has(:focus-visible, details[open])) ~ main .room > .screen { top: 0; }
@@ -731,7 +734,7 @@
     .answer span { display: none; }
     .post .actions { min-width: 44px; }
     .post time { font-size: 0.78rem; }
-    .reactions summary { min-height: var(--control); display: grid; align-items: center; }
+    .react { min-height: var(--control); }
     .post:not(.op) .files figure:only-child img { width: auto; max-height: 13rem; }
     .jump a { padding-inline: 0.45rem; }
     .jump .respond { margin-left: 0; }
@@ -739,7 +742,7 @@
     .files figure:has(img, .cover):not(:only-child) { width: calc(50% - 0.3rem); }
     .files figure:not(:only-child) img { width: auto; max-height: 10rem; }
     .cards { gap: 0.4rem; }
-    .lobby input.catalog-filter { width: 100%; }
+    input.catalog-filter { width: 100%; }
     dialog textarea { min-height: 5rem; }
     table { min-width: 46rem; }
     .search-form { grid-template-columns: minmax(0, 1fr) auto; }

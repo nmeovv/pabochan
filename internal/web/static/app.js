@@ -147,6 +147,8 @@ function movable(dialog) {
     grip.onpointermove = (move) => place(move.clientX - dx, move.clientY - dy);
     grip.onlostpointercapture = () => { grip.onpointermove = null; };
   };
+  // The window grows when its options open, and the button must stay on screen.
+  new ResizeObserver(() => place(dialog.offsetLeft, dialog.offsetTop)).observe(dialog);
   const reset = () => { dialog.style.left = dialog.style.top = dialog.style.right = ''; };
   addEventListener('resize', reset);
   dialog.addEventListener('close', () => removeEventListener('resize', reset));
@@ -302,7 +304,10 @@ document.addEventListener('click', (event) => {
   if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const link = event.target.closest('a');
   if (!link) return;
-  if (link.matches('.actions') && 'showPopover' in HTMLElement.prototype && !event.altKey) {
+  if (link.matches('.react') && 'showPopover' in HTMLElement.prototype) {
+    event.preventDefault();
+    import('./menu.js').then(({ pickReaction }) => pickReaction(link), () => location.assign(link.href));
+  } else if (link.matches('.actions') && 'showPopover' in HTMLElement.prototype && !event.altKey) {
     event.preventDefault();
     import('./menu.js').then(({ postMenu }) => postMenu(link, { fromServer, thread, removePost, hidePost }),
       () => location.assign(link.href));
@@ -511,6 +516,12 @@ function recallIdentity(form) {
   }
 }
 
+// A saved name must stay visible while its field is folded.
+function showIdentity(form) {
+  const label = form.querySelector('[data-identity]');
+  if (label) label.textContent = form.elements.name?.value.split('#')[0].trim() || '';
+}
+
 async function send(form) {
   const response = await fetch(form.action, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' } });
   return response.json();
@@ -519,6 +530,8 @@ async function send(form) {
 for (const form of document.querySelectorAll('[data-form]')) {
   const button = form.querySelector(':scope > button');
   recallIdentity(form);
+  showIdentity(form);
+  form.addEventListener('input', () => showIdentity(form));
   const disclosure = form.closest('details.new-thread');
   if (disclosure) {
     if (disclosure.open) ensurePickers(form);

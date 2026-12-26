@@ -84,7 +84,9 @@ func (s *Server) boardPage(w http.ResponseWriter, r *http.Request, v *visitor) e
 			return err
 		}
 	}
-	return s.show(w, r, http.StatusOK, view.Board(s.boardFrame(v, b), b, number, page.pages, page.html, form))
+	p := s.boardFrame(v, b)
+	p.Reactions = s.Store.Settings().Reactions
+	return s.show(w, r, http.StatusOK, view.Board(p, b, number, page.pages, page.html, form))
 }
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -140,7 +142,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		return seeOther(w, r, view.ThreadPath(t, number))
 	}
 	p := s.page(v, view.PageTitle(t))
-	p.ThreadID = t.ID
+	p.ThreadID, p.Reactions = t.ID, s.Store.Settings().Reactions
 	p.Accent, p.Current = b.Accent, b.Slug
 	if len(t.Posts) > 0 {
 		op := t.Posts[0]
