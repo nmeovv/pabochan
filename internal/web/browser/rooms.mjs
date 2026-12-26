@@ -133,6 +133,7 @@ try {
   await host.locator('[data-up-next]', { hasText: 'Video bbbbbbbbbbb' }).waitFor();
   assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
   assert.equal(await guest.locator('.queue-panel .add-video [name=link]').inputValue(), '');
+  assert.ok(await guest.locator('[data-key="/queue/shuffle"]').isDisabled());
   await guest.locator('.queue-panel .dismiss').click();
 
   await host.locator('.quick-add [name=link]').fill('kpop');
@@ -185,6 +186,10 @@ try {
   await host.locator('.queue li:visible [data-key$="up"]:visible').click();
   await host.locator('.queue li:visible').first().filter({ hasText: 'iiiiiiiiiii' }).waitFor();
   await shot(host, 'queue-mine');
+  const shuffled = host.waitForResponse((r) => r.url().endsWith('/queue/shuffle'));
+  await host.locator('[data-key="/queue/shuffle"]').click();
+  assert.equal((await shuffled).status(), 200);
+  assert.equal(await host.locator('.queue li:visible').count(), 2);
   await host.locator('.queue-filter label', { hasText: 'Вся' }).click();
   assert.equal(await host.locator('.queue li:visible').count(), 4);
   await shot(host, 'queue');

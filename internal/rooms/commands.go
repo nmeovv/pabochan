@@ -53,6 +53,10 @@ func (s *Service) ClearQueue(ctx context.Context, id int64, by store.RoomActor) 
 	return s.change(id, func() error { return s.store.ClearQueue(ctx, id, by) })
 }
 
+func (s *Service) ShuffleQueue(ctx context.Context, id int64, by store.RoomActor) error {
+	return s.change(id, func() error { return s.store.ShuffleQueue(ctx, id, by) })
+}
+
 func (s *Service) Up(ctx context.Context, id, video int64, by store.RoomActor) error {
 	return s.change(id, func() error { return s.store.UpVideo(ctx, id, video, by) })
 }

@@ -206,6 +206,27 @@ func (s *Store) ClearQueue(ctx context.Context, roomID int64, by RoomActor) erro
 	})
 }
 
+// ShuffleQueue swaps places only among the videos of one person, so nobody else's turn or order changes.
+func (s *Store) ShuffleQueue(ctx context.Context, roomID int64, by RoomActor) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		if _, err := lockRoom(ctx, tx, roomID); err != nil {
+			return err
+		}
+		// Turns are counted per actor, so videos added from different addresses do not trade places.
+		_, err := tx.Exec(ctx, `WITH mine AS (
+				SELECT id, actor, rank, position,
+					row_number() OVER (PARTITION BY actor ORDER BY id) AS place,
+					row_number() OVER (PARTITION BY actor ORDER BY random()) AS pick
+				FROM room_videos
+				WHERE room_id = $1 AND poster = $2 AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL)
+			)
+			UPDATE room_videos v SET rank = target.rank, position = target.position
+			FROM mine JOIN mine target ON target.actor = mine.actor AND target.place = mine.pick
+			WHERE v.id = mine.id`, roomID, by.Poster)
+		return err
+	})
+}
+
 func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost) error {
 	_, err := enqueueVideos(ctx, tx, roomID, postID, n, []board.Video{*n.Video}, false)
 	return err

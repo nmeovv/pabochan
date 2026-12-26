@@ -423,11 +423,14 @@ templ queueButton(r board.RoomView) {
 
 templ roomQueue(r board.RoomView) {
 	<div data-room-queue data-total={ fmt.Sprint(r.Queued) } data-own={ fmt.Sprint(r.OwnQueued) }>
-		if r.IsHost && r.OwnQueued > 1 {
-			<div class="queue-actions">
+		<div class="queue-actions">
+			<form method="post" action={ roomPath(r.ID, "/queue/shuffle") }>
+				<button title={ tr(ctx, "Перемешать мои видео в очереди") } data-key="/queue/shuffle" disabled?={ r.OwnQueued < 2 }>{ tr(ctx, "Перемешать мои") }</button>
+			</form>
+			if r.IsHost && r.OwnQueued > 1 {
 				@roomButton(r.ID, "/queue/clear", "", tr(ctx, "Очистить мои"), tr(ctx, "Очистить мои видео из очереди"), false)
-			</div>
-		}
+			}
+		</div>
 		if len(r.Queue) > 0 {
 			<ol class="queue">
 				for i, q := range r.Queue {

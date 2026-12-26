@@ -329,6 +329,84 @@ func TestRoomPlaylistHostOnly(t *testing.T) {
 	}
 }
 
+func TestShuffleKeepsTurnsAndOtherVideos(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host, guest := who("alice"), who("bob")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, host, "a1", "a2", "a3", "a4", "a5", "a6")
+	mustAdd(t, s, room, guest, "b1", "b2", "b3")
+	queue := func() (all, hosts, guests []string) {
+		for _, q := range view(t, s, room, host).Queue {
+			all = append(all, q.Video)
+			if q.Mine {
+				hosts = append(hosts, q.Video)
+			} else {
+				guests = append(guests, q.Video)
+			}
+		}
+		return all, hosts, guests
+	}
+	// A pinned video gives the queue different ranks.
+	q := view(t, s, room, host).Queue
+	if err := s.MoveVideo(ctx, room, q[len(q)-1].ID, host, "top", false); err != nil {
+		t.Fatal(err)
+	}
+	before, hosts, guests := queue()
+	changed := false
+	for range 20 {
+		if err := s.ShuffleQueue(ctx, room, host); err != nil {
+			t.Fatal(err)
+		}
+		after, nowHosts, nowGuests := queue()
+		if !slices.Equal(nowGuests, guests) {
+			t.Fatalf("the guest's order changed: %v, want %v", nowGuests, guests)
+		}
+		for i := range before {
+			if before[i][0] != after[i][0] {
+				t.Fatalf("turns changed: %v, want the owners of %v", after, before)
+			}
+		}
+		changed = changed || !slices.Equal(nowHosts, hosts)
+		slices.Sort(nowHosts)
+		if !slices.Equal(nowHosts, slices.Sorted(slices.Values(hosts))) {
+			t.Fatalf("videos lost or repeated: %v", nowHosts)
+		}
+	}
+	if !changed {
+		t.Error("the order never changed")
+	}
+	if v := view(t, s, room, host); v.Video != "first" {
+		t.Errorf("the playing video changed to %s", v.Video)
+	}
+	_, hosts, _ = queue()
+	if err := s.ShuffleQueue(ctx, room, guest); err != nil {
+		t.Fatal(err)
+	}
+	if _, after, _ := queue(); !slices.Equal(after, hosts) {
+		t.Errorf("a guest changed the host's order: %v, want %v", after, hosts)
+	}
+}
+
+func TestPlaylistStopsAtTheLimit(t *testing.T) {
+	s, _, _ := openRooms(t)
+	host := who("alice")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	videos := make([]board.Video, 1001)
+	for i := range videos {
+		videos[i] = board.Video{Video: fmt.Sprint("p", i), Title: "p", Seconds: 60}
+	}
+	added, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: room, Actor: host.Actor, Poster: host.Poster}, videos)
+	if err != nil || added != 1000 {
+		t.Fatalf("added %d, %v; want 1000", added, err)
+	}
+}
+
 func TestUnusedRoomIsDeleted(t *testing.T) {
 	s, dsn, room := openRooms(t)
 	mustAdd(t, s, room, who("alice"), "a1", "a2")
