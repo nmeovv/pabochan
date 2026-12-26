@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
 func TestBrowser(t *testing.T) {

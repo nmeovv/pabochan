@@ -10,7 +10,7 @@ import (
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 const (

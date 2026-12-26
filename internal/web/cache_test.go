@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/web/view"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/web/view"
 
 	"github.com/a-h/templ"
 )

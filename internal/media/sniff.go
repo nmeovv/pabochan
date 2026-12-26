@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"slices"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 // format describes an accepted container. demuxer and muxer are ffmpeg names, empty for images.

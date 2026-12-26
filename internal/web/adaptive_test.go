@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/identity"
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
 // person sends the headers of a real browser from its own address.

@@ -13,11 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/identity"
-	"github.com/rawizhere/kpmchan/internal/media"
-	"github.com/rawizhere/kpmchan/internal/posting"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/media"
+	"github.com/rawizhere/pabochan/internal/posting"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 const (

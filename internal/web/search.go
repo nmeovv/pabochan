@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/web/view"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) error {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func insertPoll(ctx context.Context, tx pgx.Tx, postID int64, p board.NewPoll) error {

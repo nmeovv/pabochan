@@ -13,8 +13,8 @@ import (
 
 	"github.com/a-h/templ"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/markup"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/markup"
 )
 
 // Site is the part of a page that does not depend on the visitor.

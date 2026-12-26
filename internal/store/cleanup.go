@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/media"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/media"
 )
 
 // MediaAlias resolves a cached URL after the original has been collected.

@@ -10,10 +10,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/live"
-	"github.com/rawizhere/kpmchan/internal/media"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/live"
+	"github.com/rawizhere/pabochan/internal/media"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 // mediaBudget is shorter than the upload request, so a visitor sees the reason instead of a broken connection.

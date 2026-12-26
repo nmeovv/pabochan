@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/live"
-	"github.com/rawizhere/kpmchan/internal/store"
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/live"
+	"github.com/rawizhere/pabochan/internal/store"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
 func TestTickMovesTheRoom(t *testing.T) {

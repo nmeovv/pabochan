@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func TestParseVideo(t *testing.T) {

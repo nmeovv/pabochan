@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rawizhere/kpmchan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/identity"
 )
 
 const (

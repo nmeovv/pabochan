@@ -1,4 +1,4 @@
-module github.com/rawizhere/kpmchan
+module github.com/rawizhere/pabochan
 
 go 1.27.5
 

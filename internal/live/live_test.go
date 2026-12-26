@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func newHub() *Hub { return NewHub(func(board.Post, string) string { return "html" }) }

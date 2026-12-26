@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func sample(w, h int, alpha uint8) *image.NRGBA {

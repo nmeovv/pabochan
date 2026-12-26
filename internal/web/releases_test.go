@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
 func seedReleases(t *testing.T, s site) {

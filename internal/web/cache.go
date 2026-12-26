@@ -9,8 +9,8 @@ import (
 	"github.com/a-h/templ"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/web/view"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 const (

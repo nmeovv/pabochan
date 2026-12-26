@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/posting"
-	"github.com/rawizhere/kpmchan/internal/store"
-	"github.com/rawizhere/kpmchan/internal/web/view"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/posting"
+	"github.com/rawizhere/pabochan/internal/store"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 const defaultCategory = "Кейпоп"

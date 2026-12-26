@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/identity"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 // Admin may do everything.

@@ -78,7 +78,7 @@ jobs:
       - name: Back up and restore
         run: |
           printf 'SECRET=%s\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
-          docker tag chan:scan kpmchan
+          docker tag chan:scan pabochan
           docker compose up -d --no-build --wait
           hash=$(printf test | sha256sum | cut -d ' ' -f 1)
           docker compose exec -T app sh -c "mkdir -p /data/media/${hash:0:2} && printf test > /data/media/${hash:0:2}/$hash.png"

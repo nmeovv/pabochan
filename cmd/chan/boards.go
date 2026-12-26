@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 var starterBoards = []board.Board{

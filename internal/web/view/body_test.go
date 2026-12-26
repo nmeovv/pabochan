@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func render(t testing.TB, p board.Post) string {

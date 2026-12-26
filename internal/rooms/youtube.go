@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 const (

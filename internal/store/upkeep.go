@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 // Expire deletes everything that has outlived its purpose.

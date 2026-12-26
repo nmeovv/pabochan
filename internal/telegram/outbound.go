@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/markup"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/markup"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 // Limits of the Bot API.

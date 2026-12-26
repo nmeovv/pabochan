@@ -22,17 +22,17 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/config"
-	"github.com/rawizhere/kpmchan/internal/live"
-	"github.com/rawizhere/kpmchan/internal/media"
-	"github.com/rawizhere/kpmchan/internal/posting"
-	"github.com/rawizhere/kpmchan/internal/releases"
-	"github.com/rawizhere/kpmchan/internal/rooms"
-	"github.com/rawizhere/kpmchan/internal/store"
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
-	"github.com/rawizhere/kpmchan/internal/web"
-	"github.com/rawizhere/kpmchan/internal/web/view"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/config"
+	"github.com/rawizhere/pabochan/internal/live"
+	"github.com/rawizhere/pabochan/internal/media"
+	"github.com/rawizhere/pabochan/internal/posting"
+	"github.com/rawizhere/pabochan/internal/releases"
+	"github.com/rawizhere/pabochan/internal/rooms"
+	"github.com/rawizhere/pabochan/internal/store"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/web"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 // solved accepts the answer "ok".

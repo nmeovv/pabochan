@@ -5,7 +5,7 @@ set -eu
 export LC_ALL=C
 
 snapshot=${1:?usage: scripts/restore-check.sh <snapshot>}
-db=kpmchan-restore-check-$$
+db=pabochan-restore-check-$$
 work=$(mktemp -d)
 trap 'docker rm -fv "$db" > /dev/null 2>&1; rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM

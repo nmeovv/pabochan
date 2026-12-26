@@ -1,6 +1,6 @@
 services:
   app:
-    image: kpmchan
+    image: pabochan
     build: .
     restart: unless-stopped
     env_file: .env

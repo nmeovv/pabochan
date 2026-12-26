@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 func TestLayoutTheme(t *testing.T) {
@@ -20,7 +20,7 @@ func TestLayoutTheme(t *testing.T) {
 		{"evil", "", false},
 	} {
 		var b strings.Builder
-		p := Page{Site: Site{Name: "kpmchan"}, Theme: tc.theme}
+		p := Page{Site: Site{Name: "pabochan"}, Theme: tc.theme}
 		if err := Layout(p).Render(WithLang(context.Background(), "ru"), &b); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestEnglishMarkupHintAndBoardTitles(t *testing.T) {
 	// Admin-authored board title matching a Russian UI string must not be translated, while built-in /all/ must be.
 	var pageBuf strings.Builder
 	p := Page{
-		Site:   Site{Name: "kpmchan"},
+		Site:   Site{Name: "pabochan"},
 		Boards: []board.Board{{Slug: "find", Title: "Поиск", Category: "General"}},
 	}
 	if err := Layout(p).Render(ctx, &pageBuf); err != nil {

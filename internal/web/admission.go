@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/rawizhere/kpmchan/internal/board"
-	"github.com/rawizhere/kpmchan/internal/identity"
-	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/store"
 )
 
 const wrongCaptcha = board.Invalid("Капча введена неверно.")

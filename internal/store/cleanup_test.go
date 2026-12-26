@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/rawizhere/kpmchan/internal/media"
-	"github.com/rawizhere/kpmchan/internal/store"
-	"github.com/rawizhere/kpmchan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/media"
+	"github.com/rawizhere/pabochan/internal/store"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
 
 func TestSimilarBan(t *testing.T) {
