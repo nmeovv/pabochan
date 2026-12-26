@@ -1,0 +1,16 @@
+name: pabochan-dev
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: dev
+    ports: ["127.0.0.1:5440:5432"]
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 1s
+      retries: 60
+
+volumes:
+  db:
