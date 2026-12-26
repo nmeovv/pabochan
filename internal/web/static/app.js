@@ -527,6 +527,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
     ensurePickers(form);
   }
   const error = form.querySelector('.error');
+  const notice = form.querySelector('[data-form-notice]');
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const filesInput = form.elements.files;
@@ -546,6 +547,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
     }
     button.disabled = true;
     error.hidden = true;
+    if (notice) notice.hidden = true;
     try {
       const answer = await send(form);
       if (answer.error) {
@@ -565,6 +567,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       }
       form.reset();
       showCaptcha(form, null);
+      if (notice && answer.notice) { notice.textContent = answer.notice; notice.hidden = false; }
       if (!answer.id) return;
       form.closest('dialog')?.close();
       ownPosts.add(String(answer.id));

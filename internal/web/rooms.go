@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -74,11 +76,21 @@ func (s *Server) room(r *http.Request, v *visitor) (board.Board, int64, error) {
 }
 
 func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64) error {
+	var notice string
 	return s.receive(w, r, v, b, id, sentForm{
-		create: func() (board.Post, error) { return s.createVideo(w, r, v, b, id) },
+		create: func() (board.Post, error) { return s.createVideo(w, r, v, b, id, &notice) },
 		path:   func(p board.Post) string { return fmt.Sprintf("/%s/%d", b.Slug, p.ThreadID) },
+		notice: func() string { return notice },
 		again: func(f view.Form) templ.Component {
-			room := view.RoomForm{Form: f, Link: r.PostFormValue("link"), HostOnly: checked(r.PostForm, "host_only"), MaxSeconds: defaultRoomTime}
+			wantPlaylist := id != 0 && checked(r.PostForm, "playlist")
+			room := view.RoomForm{
+				Form:           f,
+				Link:           r.PostFormValue("link"),
+				HostOnly:       checked(r.PostForm, "host_only"),
+				MaxSeconds:     defaultRoomTime,
+				AllowPlaylists: wantPlaylist && s.Store.Settings().RoomPlaylists,
+				Playlist:       wantPlaylist,
+			}
 			if n := number(r.PostForm, "max_seconds"); n > 0 {
 				room.MaxSeconds = n
 			}
@@ -87,8 +99,17 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 	})
 }
 
-func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64) (board.Post, error) {
-	videoID := youtubeID(r.PostFormValue("link"))
+func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, notice *string) (board.Post, error) {
+	link := r.PostFormValue("link")
+	wantPlaylist := id != 0 && checked(r.PostForm, "playlist")
+	playlistID := ""
+	if id != 0 {
+		playlistID = youtubePlaylistID(link, !wantPlaylist)
+	}
+	if wantPlaylist || playlistID != "" {
+		return s.importPlaylist(w, r, v, b, id, playlistID, notice)
+	}
+	videoID := youtubeID(link)
 	if videoID == "" {
 		return board.Post{}, board.Invalid("Нужна ссылка на видео YouTube.")
 	}
@@ -124,9 +145,87 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	}
 	n.Video = &video
 	if id != 0 {
-		return board.Post{ThreadID: id}, s.Store.AddVideo(r.Context(), n)
+		if err := s.Store.AddVideo(r.Context(), n); err != nil {
+			return board.Post{}, err
+		}
+		s.Hub.RoomChanged(id)
+		return board.Post{ThreadID: id}, nil
 	}
 	return s.Posting.Create(r.Context(), n, nil)
+}
+
+func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, playlistID string, notice *string) (board.Post, error) {
+	if !s.Store.Settings().RoomPlaylists {
+		return board.Post{}, board.Invalid("Загрузка плейлистов выключена.")
+	}
+	if playlistID == "" {
+		return board.Post{}, board.Invalid("Нужна ссылка на плейлист YouTube.")
+	}
+	room, err := s.Rooms.View(r.Context(), id, v.inRoom())
+	if err != nil {
+		return board.Post{}, err
+	}
+	if !room.IsHost {
+		return board.Post{}, board.Invalid("Загружать плейлисты может только ведущий комнаты.")
+	}
+	n := store.NewPost{
+		Board: b.Slug, ThreadID: id, Actor: v.actor, Staff: v.staff,
+	}
+	if n.Author, n.Tripcode, err = s.author(r); err != nil {
+		return board.Post{}, err
+	}
+	if n.PassOptional, err = s.spendCaptcha(w, r, v, b, false, ""); err != nil {
+		return board.Post{}, err
+	}
+	s.ensurePoster(w, v)
+	n.Poster = v.poster
+	if !s.lookups.allow(v.actor) {
+		return board.Post{}, tooManyRequests
+	}
+	videos, err := s.Rooms.Playlist(r.Context(), playlistID)
+	if err != nil {
+		return board.Post{}, err
+	}
+	added, err := s.Store.AddPlaylist(r.Context(), n, videos)
+	if err != nil {
+		return board.Post{}, err
+	}
+	if v.lang == "en" {
+		*notice = fmt.Sprintf("Added %d of %d videos.", added, len(videos))
+	} else {
+		*notice = fmt.Sprintf("Добавлено видео: %d из %d.", added, len(videos))
+	}
+	s.Hub.RoomChanged(id)
+	return board.Post{ThreadID: id}, nil
+}
+
+var playlistIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{10,64}$`)
+
+func youtubePlaylistID(link string, strict bool) string {
+	link = board.NormalizeLine(link)
+	if link == "" {
+		return ""
+	}
+	if !strings.Contains(link, "://") {
+		link = "https://" + link
+	}
+	u, err := url.Parse(link)
+	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com", "youtu.be":
+	default:
+		return ""
+	}
+	if strict && u.Path != "/playlist" {
+		return ""
+	}
+	id := u.Query().Get("list")
+	if !playlistIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 func youtubeID(link string) string {
@@ -158,7 +257,10 @@ func (s *Server) showRoom(w http.ResponseWriter, r *http.Request, v *visitor, p 
 	if form != nil {
 		form.Compact = true
 		if s.Rooms.Ready() && (!room.HostOnly || room.Manages) {
-			add = &view.RoomForm{Form: *form}
+			add = &view.RoomForm{
+				Form:           *form,
+				AllowPlaylists: room.IsHost && s.Store.Settings().RoomPlaylists,
+			}
 		}
 	}
 	pager := view.Pager{Total: t.Pages(size)}
@@ -179,6 +281,16 @@ func (s *Server) roomPanel(w http.ResponseWriter, r *http.Request, v *visitor) e
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return s.show(w, r, http.StatusOK, view.RoomPanel(room))
+}
+
+func (s *Server) clearQueue(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	return s.roomAction(w, r, v, func(id int64) error {
+		if err := s.Store.ClearQueue(r.Context(), id, v.inRoom()); err != nil {
+			return err
+		}
+		s.Hub.RoomChanged(id)
+		return nil
+	})
 }
 
 func (s *Server) upVideo(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -264,13 +376,21 @@ func (s *Server) searchYouTube(w http.ResponseWriter, r *http.Request, v *visito
 		return err
 	}
 	type item struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		Cover string `json:"cover"`
+		ID      string `json:"id"`
+		Title   string `json:"title"`
+		Channel string `json:"channel,omitempty"`
+		Seconds int    `json:"seconds,omitempty"`
+		Cover   string `json:"cover"`
 	}
 	items := make([]item, len(found))
 	for i, video := range found {
-		items[i] = item{ID: video.Video, Title: video.Title, Cover: "/posts/player/youtube/" + video.Video + "/cover"}
+		items[i] = item{
+			ID:      video.Video,
+			Title:   video.Title,
+			Channel: video.Channel,
+			Seconds: video.Seconds,
+			Cover:   "/posts/player/youtube/" + video.Video + "/cover",
+		}
 	}
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	writeJSON(w, r, http.StatusOK, map[string][]item{"items": items})
@@ -284,7 +404,7 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request, v *visitor) error
 	}
 	info, cached := s.players.find("youtube", id)
 	if !cached {
-		if !s.previews.allow(v.actor) {
+		if !s.covers.allow(v.actor) {
 			return tooManyRequests
 		}
 		info = s.players.load(r.Context(), "youtube", id)

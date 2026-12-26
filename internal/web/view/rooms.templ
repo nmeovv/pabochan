@@ -133,6 +133,7 @@ templ roomCreateForm(f RoomForm) {
 
 templ roomFormStart(f RoomForm) {
 	<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
+	<p class="hint" role="status" data-form-notice hidden></p>
 	@botChecks(f.Form)
 }
 
@@ -147,6 +148,12 @@ templ roomVideoForm(f RoomForm) {
 			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
 		</div>
 		<button>{ tr(ctx, "Добавить") }</button>
+		if f.AllowPlaylists {
+			<label class="playlist-toggle">
+				<input type="checkbox" name="playlist" value="1" checked?={ f.Playlist }/>
+				{ tr(ctx, "Загрузить весь плейлист YouTube") }
+			</label>
+		}
 		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
 			<details class="extras">
@@ -157,6 +164,23 @@ templ roomVideoForm(f RoomForm) {
 				</label>
 			</details>
 		}
+	</form>
+}
+
+templ roomQuickAddForm(f RoomForm) {
+	<form class="quick-add" method="post" action={ roomPath(f.ThreadID, "/videos") } enctype="multipart/form-data" data-form data-yt-search="quick" hidden>
+		@roomFormStart(f)
+		if f.Names {
+			<input type="hidden" name="name" value={ f.Name }/>
+		}
+		if !f.IsStaff {
+			@captcha(f.Form)
+		}
+		<div class="yt-row">
+			<input name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } aria-label={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
+			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
+		</div>
+		<button>{ tr(ctx, "Добавить") }</button>
 	</form>
 }
 
@@ -192,9 +216,12 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				<div class="screen" data-screen></div>
 				@roomPlayer(r)
 				<p class="error" role="alert" data-room-error hidden></p>
+				if add != nil {
+					@roomQuickAddForm(*add)
+				}
 				<section class="queue-panel">
 					<header>
-						<h2 id="queue-title">{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></h2>
+						<h2 id="queue-title">{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(r.Queued) }</span></h2>
 						<button type="button" class="dismiss" data-close-queue aria-label={ tr(ctx, "Закрыть") } hidden>×</button>
 					</header>
 					if add != nil {
@@ -205,11 +232,11 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					<div class="queue-filter" role="radiogroup" aria-labelledby="queue-title">
 						<label>
 							<input type="radio" name="queue-view" value="all" checked/>
-							{ tr(ctx, "Вся") } <span data-queue-total>{ fmt.Sprint(len(r.Queue)) }</span>
+							{ tr(ctx, "Вся") } <span data-queue-total>{ fmt.Sprint(r.Queued) }</span>
 						</label>
 						<label>
 							<input type="radio" name="queue-view" value="mine"/>
-							{ tr(ctx, "Моя") } <span data-queue-mine>{ fmt.Sprint(ownVideos(r.Queue)) }</span>
+							{ tr(ctx, "Моя") } <span data-queue-mine>{ fmt.Sprint(r.OwnQueued) }</span>
 						</label>
 					</div>
 					<p class="error" role="alert" data-queue-error hidden></p>
@@ -306,25 +333,34 @@ templ roomPlayer(r board.RoomView) {
 			<div class="screen poster"><p>{ tr(ctx, "Очередь пуста. Добавьте видео, и оно сразу заиграет.") }</p></div>
 			<div class="bar">@queueButton(r)</div>
 		}
+		if len(r.Queue) > 0 {
+			{{ next := r.Queue[0] }}
+			<button type="button" class="up-next" data-up-next>
+				<img src={ videoCover(next.Video) } width="64" height="36" alt="" loading="lazy"/>
+				<span class="up-next-info">
+					<small>{ tr(ctx, "Дальше") }</small>
+					<b>{ next.Title }</b>
+					<small>{ clock(next.Seconds) } · { signature(ctx, next.Author, next.Tripcode) }</small>
+				</span>
+				if r.Queued > 1 {
+					<span class="tag">+{ fmt.Sprint(r.Queued - 1) }</span>
+				}
+			</button>
+		}
 	</div>
 }
 
 templ queueButton(r board.RoomView) {
-	<button type="button" data-open-queue data-key="queue" aria-haspopup="dialog">{ tr(ctx, "Очередь") } <span data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></button>
-}
-
-func ownVideos(queue []board.QueuedVideo) int {
-	n := 0
-	for _, q := range queue {
-		if q.Mine {
-			n++
-		}
-	}
-	return n
+	<button type="button" data-open-queue data-key="queue" aria-haspopup="dialog">{ tr(ctx, "Очередь") } <span data-queue-count>{ fmt.Sprint(r.Queued) }</span></button>
 }
 
 templ roomQueue(r board.RoomView) {
-	<div data-room-queue>
+	<div data-room-queue data-total={ fmt.Sprint(r.Queued) } data-own={ fmt.Sprint(r.OwnQueued) }>
+		if r.IsHost && r.OwnQueued > 1 {
+			<div class="queue-actions">
+				@roomButton(r.ID, "/queue/clear", "", tr(ctx, "Очистить мои"), tr(ctx, "Очистить мои видео из очереди"), false)
+			</div>
+		}
 		if len(r.Queue) > 0 {
 			<ol class="queue">
 				for _, q := range r.Queue {
@@ -351,7 +387,10 @@ templ roomQueue(r board.RoomView) {
 					</li>
 				}
 			</ol>
-			if ownVideos(r.Queue) == 0 {
+			if r.Queued > len(r.Queue) {
+				<p class="hint">{ tr(ctx, "Ещё в очереди:") } { fmt.Sprint(r.Queued - len(r.Queue)) }</p>
+			}
+			if r.OwnQueued == 0 {
 				<p class="hint queue-mine-empty">{ tr(ctx, "В очереди нет ваших видео.") }</p>
 			}
 		} else {

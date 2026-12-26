@@ -1,4 +1,4 @@
-import { tr, pad } from './ui.js';
+import { tr, formatDuration } from './ui.js';
 
 function mediaLink(link) {
   if (!link.dataset.media) return;
@@ -22,7 +22,7 @@ async function loadCover(card) {
     if (card.classList.contains('x') || card.classList.contains('imgur')) {
       const by = card.querySelector('small');
       by.textContent = (card.classList.contains('imgur') ? 'Imgur' : 'X · ' + author);
-      if (duration) by.textContent += ' · ' + Math.floor(duration / 60) + ':' + pad(duration % 60);
+      if (duration) by.textContent += ' · ' + formatDuration(duration);
       if (video) {
         card.dataset.video = video;
         card.querySelector('button').title = tr('Открыть видео', 'Open video');

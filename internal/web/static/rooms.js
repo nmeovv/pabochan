@@ -1,4 +1,4 @@
-import { readStorage, tr, writeStorage } from './ui.js';
+import { formatDuration, readStorage, tr, writeStorage } from './ui.js';
 
 const origin = 'https://www.youtube-nocookie.com';
 const refreshSpread = 400;
@@ -7,11 +7,12 @@ const drift = 3;
 export function setupYouTubeSearch() {
   const looksLikeLink = (text) => /^(?:https?:\/\/|www\.|youtube(?:-nocookie)?\.com\/|youtu\.be\/)/i.test(text);
   for (const form of document.querySelectorAll('form[data-yt-search]')) {
+    const mode = form.dataset.ytSearch;
     const input = form.elements.link;
     const searchBtn = form.querySelector('[data-yt-search-btn]');
     const list = form.querySelector('[data-yt-results]');
     const err = form.querySelector('.error');
-    if (!input || !searchBtn || !list) continue;
+    if (!input || !searchBtn || (mode !== 'quick' && !list)) continue;
     const label = tr('Ссылка или поиск на YouTube', 'YouTube link or search');
     input.placeholder = matchMedia('(width < 36rem)').matches ? tr('Ссылка / поиск', 'Link / search') : label;
     if (input.hasAttribute('aria-label')) input.setAttribute('aria-label', label);
@@ -24,12 +25,27 @@ export function setupYouTubeSearch() {
       err.hidden = !text;
     };
     const clear = () => {
+      if (!list) return;
       list.replaceChildren();
       list.hidden = true;
     };
     async function runSearch() {
       const text = input.value.trim();
       if (!text) return;
+      if (mode === 'quick') {
+        const room = form.closest('.room');
+        const dialog = room?.querySelector('dialog.queue-dialog');
+        const target = room?.querySelector('.queue-panel form[data-yt-search="add"]');
+        if (dialog && target) {
+          if (!dialog.open) dialog.showModal();
+          target.elements.link.value = text;
+          input.value = '';
+          showError('');
+          target.querySelector('[data-yt-search-btn]')?.click();
+          target.elements.link.focus({ preventScroll: true });
+        }
+        return;
+      }
       showError('');
       clear();
       searchBtn.disabled = true;
@@ -54,14 +70,30 @@ export function setupYouTubeSearch() {
           img.width = 120;
           img.height = 68;
           img.loading = 'lazy';
-          const title = document.createElement('span');
+          const meta = document.createElement('span');
+          meta.className = 'yt-meta';
+          const title = document.createElement('b');
           title.textContent = item.title;
-          choice.append(img, title);
+          meta.append(title);
+          const parts = [formatDuration(item.seconds), item.channel].filter(Boolean);
+          if (parts.length) {
+            const sub = document.createElement('small');
+            sub.textContent = parts.join(' · ');
+            meta.append(sub);
+          }
+          choice.append(img, meta);
+          if (mode === 'add') {
+            const plus = document.createElement('span');
+            plus.className = 'yt-add';
+            plus.textContent = '+';
+            plus.setAttribute('aria-hidden', 'true');
+            choice.append(plus);
+          }
           choice.addEventListener('click', () => {
             input.value = `https://www.youtube.com/watch?v=${item.id}`;
             clear();
             showError('');
-            if (form.dataset.ytSearch === 'add') form.requestSubmit();
+            if (mode === 'add') form.requestSubmit();
           });
           li.append(choice);
           list.append(li);
@@ -145,6 +177,7 @@ export function setupRoom(el, fromServer) {
   const count = el.querySelector('#queue-title [data-queue-count]');
   const close = el.querySelector('[data-close-queue]');
   const queuePanel = el.querySelector('.queue-panel');
+  const quickAdd = el.querySelector('.quick-add');
   const dialog = document.createElement('dialog');
   if (dialog.showModal) {
     dialog.className = 'queue-dialog';
@@ -152,6 +185,7 @@ export function setupRoom(el, fromServer) {
     queuePanel.before(dialog);
     dialog.append(queuePanel);
     close.hidden = false;
+    if (quickAdd) quickAdd.hidden = false;
     dialog.onclose = () => panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
     close.onclick = () => dialog.close();
     dialog.onclick = (event) => {
@@ -292,9 +326,9 @@ export function setupRoom(el, fromServer) {
       const scrollTop = queue.scrollTop;
       queue.replaceWith(nextQueue);
       nextQueue.scrollTop = scrollTop;
-      count.textContent = nextPanel.querySelector('[data-queue-count]').textContent;
+      count.textContent = nextQueue.dataset.total ?? nextPanel.querySelector('[data-queue-count]').textContent;
       queuePanel.querySelector('[data-queue-total]').textContent = count.textContent;
-      queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.querySelectorAll('li[data-mine]').length;
+      queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.dataset.own ?? nextQueue.querySelectorAll('li[data-mine]').length;
       [panel, queue] = [nextPanel, nextQueue];
       readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
@@ -310,8 +344,8 @@ export function setupRoom(el, fromServer) {
   }
 
   el.addEventListener('click', (event) => {
-    if (event.target.closest('[data-open-queue]')) {
-      dialog.showModal();
+    if (event.target.closest('[data-open-queue], [data-up-next]')) {
+      if (dialog.showModal && !dialog.open) dialog.showModal();
       return;
     }
     if (!event.target.closest('[data-watch]')) return;

@@ -228,6 +228,56 @@ func TestRoomHost(t *testing.T) {
 	}
 }
 
+func TestRoomPlaylistHostOnly(t *testing.T) {
+	s, _, shared := openRooms(t)
+	host, guest := who("alice"), who("bob")
+	room, err := newRoom(s, host, store.NewRoom{MaxSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := []board.Video{
+		{Video: "p1", Title: "Track 1", Seconds: 180},
+		{Video: "p2", Title: "Too long", Seconds: 400},
+		{Video: "p3", Title: "Track 3", Seconds: 200},
+		{Video: "p1", Title: "Duplicate", Seconds: 180},
+		{Video: "p4", Title: "Track 4", Seconds: 120},
+		{Video: "p5", Title: "Track 5", Seconds: 120},
+	}
+	if _, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: room, Actor: guest.Actor, Poster: guest.Poster}, batch); err == nil {
+		t.Error("guest was allowed to load a playlist")
+	}
+	if _, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: shared, Actor: host.Actor, Poster: host.Poster}, batch); err == nil {
+		t.Error("playlist was allowed in shared room")
+	}
+	added, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: room, Actor: host.Actor, Poster: host.Poster}, batch)
+	if err != nil {
+		t.Fatalf("host playlist: %v", err)
+	}
+	if added != 4 {
+		t.Fatalf("added %d, want 4", added)
+	}
+	q := view(t, s, room, host).Queue
+	if len(q) != 4 || q[0].Video != "p1" || q[1].Video != "p3" || q[2].Video != "p4" || q[3].Video != "p5" {
+		t.Fatalf("unexpected queue: %+v", q)
+	}
+	if _, err := s.AddPlaylist(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: room, Actor: host.Actor, Poster: host.Poster}, batch); err == nil {
+		t.Error("re-adding same playlist succeeded with 0 new videos")
+	}
+	mustAdd(t, s, room, host, "single1")
+	if v := view(t, s, room, host); v.Queued != 5 || v.OwnQueued != 5 {
+		t.Fatalf("after single add: queued=%d own=%d", v.Queued, v.OwnQueued)
+	}
+	if err := s.ClearQueue(ctx, room, guest); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("guest clear queue: %v", err)
+	}
+	if err := s.ClearQueue(ctx, room, host); err != nil {
+		t.Fatalf("host clear queue: %v", err)
+	}
+	if v := view(t, s, room, host); v.Queued != 0 || v.OwnQueued != 0 {
+		t.Fatalf("after clear: queued=%d own=%d", v.Queued, v.OwnQueued)
+	}
+}
+
 func TestUnusedRoomIsDeleted(t *testing.T) {
 	s, dsn, room := openRooms(t)
 	mustAdd(t, s, room, who("alice"), "a1", "a2")

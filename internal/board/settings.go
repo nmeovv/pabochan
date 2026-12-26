@@ -50,6 +50,7 @@ type Settings struct {
 	Live              bool         `json:"live"`
 	ThreadTail        int          `json:"thread_tail"`
 	Rooms             bool         `json:"rooms"`
+	RoomPlaylists     bool         `json:"room_playlists"`
 	RoomHours         int          `json:"room_hours"`
 	Telegram          TelegramMode `json:"telegram"`
 	ReleaseSettings

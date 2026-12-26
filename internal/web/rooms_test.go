@@ -18,12 +18,22 @@ func (videos) Video(_ context.Context, id string) (board.Video, error) {
 }
 
 func (videos) Search(_ context.Context, query string) ([]board.Video, error) {
-	return []board.Video{{Video: "aaaaaaaaaaa", Title: "Found " + query}}, nil
+	return []board.Video{{Video: "aaaaaaaaaaa", Title: "Found " + query, Channel: "KPopTV", Seconds: 195}}, nil
+}
+
+func (videos) Playlist(_ context.Context, _ string) ([]board.Video, error) {
+	return []board.Video{
+		{Video: "pppppppppp1", Title: "Playlist 1", Seconds: 180},
+		{Video: "pppppppppp2", Title: "Playlist 2", Seconds: 210},
+		{Video: "pppppppppp3", Title: "Playlist 3", Seconds: 150},
+		{Video: "pppppppppp4", Title: "Playlist 4", Seconds: 240},
+	}, nil
 }
 
 func roomSite(t *testing.T) site {
 	settings := storetest.Relaxed()
 	settings.Rooms = true
+	settings.RoomPlaylists = true
 	return newSite(t, settings)
 }
 
@@ -55,5 +65,36 @@ func TestRoomPasswordCannotBeGuessed(t *testing.T) {
 	}
 	if p := thief.form(claim, "password", "secret"); p.status != http.StatusTooManyRequests {
 		t.Errorf("guessing is not limited: %d", p.status)
+	}
+}
+
+func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
+	s := roomSite(t)
+	host, guest := s.browser(), s.browser()
+	status, a := host.post("/rooms/", nil, "subject", "s", "link", "https://youtu.be/aaaaaaaaaaa", "max_seconds", "600")
+	if status != http.StatusCreated {
+		t.Fatalf("open a room: %d %+v", status, a)
+	}
+	endpoint := fmt.Sprintf("/rooms/%d/videos", a.ID)
+	pl := "https://www.youtube.com/playlist?list=PL1234567890abcdef"
+	if status, _ := guest.post(endpoint, nil, "link", pl); status != http.StatusUnprocessableEntity {
+		t.Errorf("guest playlist status: %d", status)
+	}
+	if status, _ := host.post(endpoint, nil, "link", pl); status != http.StatusCreated {
+		t.Fatalf("host playlist status: %d", status)
+	}
+	if p := host.form(fmt.Sprintf("/rooms/%d/queue/clear", a.ID)); p.status != http.StatusOK {
+		t.Fatalf("host clear queue: %d", p.status)
+	}
+	if status, _ := host.post(endpoint, nil, "link", "https://youtu.be/ccccccccccc?list=PL1234567890abcdef", "playlist", "1"); status != http.StatusCreated {
+		t.Fatalf("host youtu.be playlist status: %d", status)
+	}
+	settings := s.store.Settings()
+	settings.RoomPlaylists = false
+	if err := s.store.SaveSettings(t.Context(), storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := host.post(endpoint, nil, "link", pl); status != http.StatusUnprocessableEntity {
+		t.Errorf("disabled playlist status: %d", status)
 	}
 }

@@ -60,6 +60,7 @@ type sentForm struct {
 	create func() (board.Post, error)
 	path   func(board.Post) string
 	again  func(view.Form) templ.Component
+	notice func() string
 }
 
 // Scripts get JSON, plain forms get a redirect.
@@ -85,6 +86,11 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 		answer := map[string]any{"url": path}
 		if post.ID != 0 {
 			answer["id"] = post.ID
+		}
+		if sent.notice != nil {
+			if msg := sent.notice(); msg != "" {
+				answer["notice"] = msg
+			}
 		}
 		writeJSON(w, r, http.StatusCreated, answer)
 		return nil

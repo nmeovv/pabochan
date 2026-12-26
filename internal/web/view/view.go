@@ -103,9 +103,11 @@ type Form struct {
 
 type RoomForm struct {
 	Form
-	Link       string
-	HostOnly   bool
-	MaxSeconds int
+	Link           string
+	HostOnly       bool
+	MaxSeconds     int
+	AllowPlaylists bool
+	Playlist       bool
 }
 
 func Watched(rooms []board.Room) []board.Room {

@@ -39,18 +39,52 @@ func TestParseVideo(t *testing.T) {
 
 func TestParseSearch(t *testing.T) {
 	data := `{"items":[
-		{"id":{"videoId":"aaaaaaaaaaa"},"snippet":{"title":"Rock &amp; &#39;Roll&#39;"}},
+		{"id":{"videoId":"aaaaaaaaaaa"},"snippet":{"title":"Rock &amp; &#39;Roll&#39;","channelTitle":"SMTOWN"}},
 		{"id":{"videoId":"bad"},"snippet":{"title":"Ignored"}},
-		{"id":{"videoId":"bbbbbbbbbbb"},"snippet":{"title":"  Second  video "}}
+		{"id":{"videoId":"bbbbbbbbbbb"},"snippet":{"title":"  Second  video ","channelTitle":"HYBE &amp; Co"}}
 	]}`
 	got, err := parseSearch([]byte(data))
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if len(got) != 2 || got[0].Video != "aaaaaaaaaaa" || got[0].Title != "Rock & 'Roll'" || got[1].Video != "bbbbbbbbbbb" || got[1].Title != "Second video" {
+	if len(got) != 2 || got[0].Video != "aaaaaaaaaaa" || got[0].Title != "Rock & 'Roll'" || got[0].Channel != "SMTOWN" ||
+		got[1].Video != "bbbbbbbbbbb" || got[1].Title != "Second video" || got[1].Channel != "HYBE & Co" {
 		t.Fatalf("got %+v", got)
 	}
 	if _, err := parseSearch([]byte(`<html>`)); !errors.Is(err, ErrYouTubeDown) {
 		t.Errorf("broken json: %v", err)
+	}
+}
+
+func TestParsePlaylist(t *testing.T) {
+	ids, next, err := parsePlaylistPage([]byte(`{"nextPageToken":"page2","items":[
+		{"contentDetails":{"videoId":"aaaaaaaaaaa"}},
+		{"contentDetails":{"videoId":"bad"}},
+		{"contentDetails":{"videoId":"bbbbbbbbbbb"}}
+	]}`))
+	if err != nil {
+		t.Fatalf("playlist page: %v", err)
+	}
+	if next != "page2" || len(ids) != 2 || ids[0] != "aaaaaaaaaaa" || ids[1] != "bbbbbbbbbbb" {
+		t.Fatalf("ids %+v next %q", ids, next)
+	}
+	vdata := `{"items":[
+		{"id":"bbbbbbbbbbb","snippet":{"title":"Second","channelTitle":"HYBE","liveBroadcastContent":"none"},"contentDetails":{"duration":"PT3M"},"status":{"embeddable":true,"privacyStatus":"public"}},
+		{"id":"aaaaaaaaaaa","snippet":{"title":"First","channelTitle":"SMTOWN","liveBroadcastContent":"none"},"contentDetails":{"duration":"PT2M10S"},"status":{"embeddable":true,"privacyStatus":"public"}},
+		{"id":"ccccccccccc","snippet":{"title":"Blocked","liveBroadcastContent":"none"},"contentDetails":{"duration":"PT1M"},"status":{"embeddable":false,"privacyStatus":"public"}}
+	]}`
+	got, err := parseVideos([]byte(vdata), []string{"aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"})
+	if err != nil {
+		t.Fatalf("parse videos: %v", err)
+	}
+	if len(got) != 2 || got[0].Video != "aaaaaaaaaaa" || got[0].Seconds != 130 || got[0].Channel != "SMTOWN" ||
+		got[1].Video != "bbbbbbbbbbb" || got[1].Seconds != 180 || got[1].Channel != "HYBE" {
+		t.Fatalf("got %+v", got)
+	}
+	if r := youtubeErrorReason([]byte(`{"error":{"errors":[{"reason":"quotaExceeded"}]}}`)); r != "quotaExceeded" {
+		t.Errorf("quota reason: %q", r)
+	}
+	if r := youtubeErrorReason([]byte(`{"error":{"errors":[{"reason":"playlistItemsNotAccessible"}]}}`)); r != "playlistItemsNotAccessible" {
+		t.Errorf("private reason: %q", r)
 	}
 }
