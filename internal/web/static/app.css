@@ -308,6 +308,7 @@
     .thread .post:not(.op) { width: fit-content; min-width: min(100%, 28rem); max-width: 100%; }
     .thread > :is(h1, h2) { float: left; margin: 2px 0.5rem 0 0; }
     .thread > .post.op > .post-content { display: block; }
+    .thread > .post.op :is(.post-content > header + *, figure:only-child figcaption) { clear: left; }
     .thread > .post.op > .post-content::after { content: ""; display: block; clear: both; }
   }
   .thread .post:is(:target, .hl) .post-content { background: light-dark(#f6e0e5, #3a2429); border-color: light-dark(#cf8698, #b46f7f); }
