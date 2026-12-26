@@ -30,8 +30,8 @@ try {
     };
     const home = await measureJS(origin + '/');
     const thread = await measureJS(url);
-    assert.ok(home.bytes > 0 && home.bytes <= 29000, `Home JS budget exceeded: ${home.bytes} > 29000 (${JSON.stringify(home.files)})`);
-    assert.ok(thread.bytes > 0 && thread.bytes <= 33000, `Thread JS budget exceeded: ${thread.bytes} > 33000 (${JSON.stringify(thread.files)})`);
+    assert.ok(home.bytes > 0 && home.bytes <= 29500, `Home JS budget exceeded: ${home.bytes} > 29500 (${JSON.stringify(home.files)})`);
+    assert.ok(thread.bytes > 0 && thread.bytes <= 34000, `Thread JS budget exceeded: ${thread.bytes} > 34000 (${JSON.stringify(thread.files)})`);
     assert.ok(thread.preloaded.some(h => h.endsWith('/live.js')), `Thread missing modulepreload for live.js: ${JSON.stringify(thread.preloaded)}`);
   }
 
@@ -99,8 +99,8 @@ try {
 
     // React without JS.
     const replyPost = posts.nth(1);
-    await replyPost.locator('.reactions details summary').click();
-    await Promise.all([page.waitForNavigation(), replyPost.locator('.reactions .choices button').first().click()]);
+    await Promise.all([page.waitForNavigation(), replyPost.locator('.react').click()]);
+    await Promise.all([page.waitForNavigation(), page.locator('#react button').first().click()]);
     assert.equal(await page.locator('.thread .post').nth(1).locator('.reactions .totals button').count(), 1);
 
     // Report without JS.
@@ -354,6 +354,7 @@ try {
     // Test composer lazy-loads pickers with accessible markup buttons and handles captcha updates.
     await page.locator('.respond').click();
     await page.locator('dialog textarea').waitFor({ timeout: 3000 });
+    await page.locator('dialog .extras > summary >> nth=0').click();
     await page.locator('dialog .markup-tools button').first().waitFor({ timeout: 3000 });
     const markupLabeled = await page.evaluate(() =>
       [...document.querySelectorAll('dialog .markup-tools button')].every(b => Boolean(b.getAttribute('aria-label')))

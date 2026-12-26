@@ -33,6 +33,7 @@ type Page struct {
 	ChatFeed      bool
 	Releases      bool
 	Live          bool
+	Reactions     bool
 	Rooms         bool
 	Watched       []board.Room
 	ThreadID      int64

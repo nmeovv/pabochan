@@ -126,6 +126,7 @@ var enStrings = map[string]string{
 	"Общая":                   "Shared room",
 	"Сообщение":               "Message",
 	"Имя, файлы, оформление":  "Name, files, formatting",
+	"Имя, оформление":         "Name, formatting",
 	"Комнаты":                 "Rooms",
 	"Комнаты, сейчас смотрят": "Rooms, people are watching now",
 	"Сейчас смотрят":          "Watching now",

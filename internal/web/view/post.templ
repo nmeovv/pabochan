@@ -81,20 +81,32 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 							<button name="emoji" value={ c.Emoji } disabled?={ !board.CanReact(c.Emoji) } title={ fmt.Sprintf("%s %d · Telegram %d", tr(ctx, "Сайт"), c.Total-c.Telegram, c.Telegram) }>{ c.Emoji } { fmt.Sprint(c.Total) }</button>
 						}
 					</div>
-					<details>
-						<summary aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</summary>
-						<div class="choices">
-							for _,emoji:=range board.ReactionChoices {
-								<button name="emoji" value={ emoji }>{ emoji }</button>
-							}
-							<small>{ tr(ctx, "Нажми ещё раз, чтобы снять реакцию.") }</small>
-						</div>
-					</details>
+					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
 					<small role="alert" hidden></small>
 				</form>
 			}
 		</div>
 	</section>
+}
+
+// reactionPicker is shared by all posts of a page. Without JavaScript the post's own page shows it.
+templ reactionPicker(postID int64) {
+	<form
+		class="choices"
+		id="react"
+		method="post"
+		aria-label={ tr(ctx, "Выбрать реакцию") }
+		if postID != 0 {
+			action={ templ.SafeURL("/posts/" + num(postID) + "/react") }
+		} else {
+			popover
+		}
+	>
+		for _, emoji := range board.ReactionChoices {
+			<button name="emoji" value={ emoji }>{ emoji }</button>
+		}
+		<small>{ tr(ctx, "Нажми ещё раз, чтобы снять реакцию.") }</small>
+	</form>
 }
 
 templ pollBlock(postID int64, poll board.Poll) {
@@ -213,13 +225,13 @@ templ compactFields(f Form) {
 		<summary>{ tr(ctx, "Имя, файлы, оформление") }</summary>
 		@formMarkup(f)
 		@formIdentity(f)
-		@formFiles(f)
+		@formAttach(f)
+		@formFileOptions(f)
 		@formCapcode(f)
 	</details>
 }
 
 templ fullFields(f Form) {
-	@formIdentity(f)
 	if f.ThreadID == 0 {
 		<label>
 			{ tr(ctx, "Тема") }
@@ -230,12 +242,17 @@ templ fullFields(f Form) {
 		{ tr(ctx, "Текст") }
 		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) }>{ f.Body }</textarea>
 	</label>
-	@formMarkup(f)
-	@formFiles(f)
-	@formCapcode(f)
+	@formAttach(f)
 	if !f.IsStaff {
 		@captcha(f)
 	}
+	<details class="extras">
+		<summary>{ tr(ctx, "Имя, оформление") } <span data-identity></span></summary>
+		@formMarkup(f)
+		@formIdentity(f)
+		@formFileOptions(f)
+		@formCapcode(f)
+	</details>
 	<button>
 		if f.ThreadID == 0 {
 			{ tr(ctx, "Создать тред") }
@@ -288,7 +305,7 @@ templ formIdentity(f Form) {
 	}
 }
 
-templ formFiles(f Form) {
+templ formAttach(f Form) {
 	if f.Files {
 		<label>
 			if LangOf(ctx) == "en" {
@@ -298,6 +315,11 @@ templ formFiles(f Form) {
 			}
 			<input type="file" name="files" multiple accept={ f.accept() } data-max-files={ fmt.Sprint(f.Board.MaxFiles) } data-max-file-mb={ fmt.Sprint(f.MaxFileMB) }/>
 		</label>
+	}
+}
+
+templ formFileOptions(f Form) {
+	if f.Files {
 		<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Скрыть под спойлер") }</label>
 	}
 	if f.URLUploads {
@@ -366,6 +388,9 @@ templ PostActions(p Page, post board.Post, thread board.Thread, canDelete bool) 
 			<section class="narrow">
 				<nav class="links"><a href={ templ.SafeURL(postPath(post)) }>{ tr(ctx, "Вернуться в тред") }</a></nav>
 				@Post(post, p.Location)
+				if post.ReactionsEnabled {
+					@reactionPicker(post.ID)
+				}
 				@PostActionForms(p, post, thread, canDelete)
 			</section>
 		</main>

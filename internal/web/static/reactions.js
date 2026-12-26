@@ -33,7 +33,7 @@ export function showPoll(post, poll) {
 export function showReactions(post, counts) {
   const totals = post?.querySelector('.totals');
   if (!totals) return;
-  const choices = new Set([...totals.parentElement.querySelectorAll('.choices button')].map(b => b.value));
+  const choices = new Set([...document.querySelectorAll('#react button')].map(b => b.value));
   totals.replaceChildren(...(counts || []).map(({ Emoji, Total, Telegram }) => {
     const count = document.createElement('button');
     count.name = 'emoji';
@@ -46,9 +46,11 @@ export function showReactions(post, counts) {
 }
 
 document.addEventListener('submit', async (event) => {
-  const form = event.target;
-  if ((!form.matches('.reactions') && !form.matches('.poll')) || !event.submitter) return;
+  const picker = event.target.closest('#react');
+  const form = picker ? document.querySelector(`.reactions[action="${picker.getAttribute('action')}"]`) : event.target;
+  if (!form?.matches('.reactions, .poll') || !event.submitter) return;
   event.preventDefault();
+  if (picker?.popover) picker.hidePopover();
   if (form.hasAttribute('aria-busy')) return;
   form.setAttribute('aria-busy', 'true');
   const error = form.querySelector('[role=alert]');
@@ -66,7 +68,6 @@ document.addEventListener('submit', async (event) => {
         showPoll(form, data);
       } else {
         showReactions(form, data);
-        form.querySelector('details').open = false;
       }
     } else {
       error.textContent = data.error;
