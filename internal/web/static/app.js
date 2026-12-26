@@ -572,6 +572,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
         error.textContent = answer.error;
         error.hidden = false;
         if (answer.captcha !== undefined) showCaptcha(form, answer.captcha);
+        if (answer.form_ts) form.elements.form_ts.value = answer.form_ts;
         return;
       }
       rememberIdentity(form);

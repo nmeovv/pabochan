@@ -59,6 +59,7 @@ type Server struct {
 	logins      *limiter
 	lookups     *limiter
 	claims      *limiter
+	risk        *risk
 	cache       fragments
 	builds      *gate
 	players     previewCache
@@ -79,6 +80,7 @@ func New(d Deps) (http.Handler, error) {
 		logins:      newLimiter(30*time.Second, 5),
 		lookups:     newLimiter(10*time.Second, 10),
 		claims:      newLimiter(30*time.Second, 5),
+		risk:        newRisk(),
 		cache:       fragments{builds: builds},
 		builds:      builds,
 		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},

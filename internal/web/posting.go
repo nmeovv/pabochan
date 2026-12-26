@@ -67,11 +67,12 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 
-	if r.PostFormValue("website") != "" {
+	if r.PostFormValue("website") != "" && !s.Store.Settings().Adaptive() {
 		return s.reject(w, r, v, b, threadID, sent, board.Invalid("Не удалось отправить пост."))
 	}
 	post, err := sent.create()
 	if err != nil {
+		s.risk.forget(v.attempt)
 		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	path := sent.path(post)
@@ -131,7 +132,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 			return board.Post{}, err
 		}
 	}
-	if err := s.spendCaptcha(w, r, v, b, newThread); err != nil {
+	passOptional, err := s.spendCaptcha(w, r, v, b, newThread, r.PostFormValue("body"))
+	if err != nil {
 		return board.Post{}, err
 	}
 	uploads := make([]posting.Upload, len(files))
@@ -143,7 +145,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 		Subject: r.PostFormValue("subject"), Body: r.PostFormValue("body"),
 		Sage: checked(r.PostForm, "sage"), Capcode: checked(r.PostForm, "capcode"),
 		Author: author, Tripcode: tripcode, Icon: icon, StickerID: stickerID,
-		Actor: v.actor, Poster: v.poster, Staff: v.staff,
+		Actor: v.actor, Poster: v.poster, Staff: v.staff, PassOptional: passOptional,
 	}, uploads)
 }
 
@@ -198,26 +200,49 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request, v *visitor) error
 	return seeOther(w, r, board.Link{Board: p.Board, ThreadID: p.ThreadID, PostID: p.ID}.Path())
 }
 
-// spendCaptcha checks the answer before any file is processed.
-func (s *Server) spendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, newThread bool) error {
+// spendCaptcha checks the answer before any file is processed. A post with an optional pass costs credits only if there are any.
+func (s *Server) spendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, err error) {
 	if v.staff.RoleOn(b.Slug) >= board.Janitor {
-		return nil
+		return false, nil
 	}
+	newcomer := v.poster == nil
 	s.ensurePoster(w, v)
-	if !s.Store.Settings().Captcha {
-		return nil
+	settings := s.Store.Settings()
+	if !settings.Captcha {
+		return false, nil
+	}
+	a := &attempt{
+		actor: string(v.actor), subnet: string(v.subnet), poster: string(v.poster),
+		text: textKey(s.hasher, body), thread: newThread, newcomer: newcomer,
 	}
 	if answer := r.PostFormValue("captcha"); answer != "" {
 		if !s.Captcha.Verify(r.PostFormValue("captcha_id"), answer) {
-			return wrongCaptcha
+			return false, wrongCaptcha
 		}
-		return s.Store.GrantPass(r.Context(), v.poster)
+		if err := s.Store.GrantPass(r.Context(), v.poster); err != nil {
+			return false, err
+		}
+		if settings.Adaptive() {
+			a.pass, v.attempt = true, a
+			s.risk.solved(a)
+		}
+		return false, nil
 	}
-	has, err := s.Store.HasPass(r.Context(), v.poster, newThread)
-	if err == nil && !has {
-		return board.ErrCaptchaNeeded
+	if a.pass, err = s.Store.HasPass(r.Context(), v.poster, newThread); err != nil {
+		return false, err
 	}
-	return err
+	if !settings.Adaptive() {
+		if !a.pass {
+			return false, board.ErrCaptchaNeeded
+		}
+		return false, nil
+	}
+	reasons, score := formRisk(r, s.hasher, a)
+	if !s.risk.admit(a, reasons, score) {
+		return false, board.ErrCaptchaNeeded
+	}
+	v.attempt = a
+	return !a.pass, nil
 }
 
 // reject returns the form with the typed text and a fresh captcha when it is needed.
@@ -231,9 +256,13 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err != nil {
 		return err
 	}
+	// A second try right after an error is not a bot in a hurry.
+	if _, ok := freshStamp(s.hasher, r.PostFormValue("form_ts")); ok {
+		f.Stamp = r.PostFormValue("form_ts")
+	}
 	if wantsJSON(r) {
 		// An empty captcha tells the page to hide the solved one. Errors from other places leave it alone.
-		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID})
+		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID, "form_ts": f.Stamp})
 		return nil
 	}
 	f.Error, f.Name, f.Subject = text, r.PostFormValue("name"), r.PostFormValue("subject")

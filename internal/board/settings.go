@@ -31,6 +31,7 @@ type Settings struct {
 	Stickers          bool         `json:"stickers"`
 	StickerPack       string       `json:"sticker_pack"`
 	Captcha           bool         `json:"captcha"`
+	AdaptiveCaptcha   bool         `json:"adaptive_captcha"`
 	PassCredits       int          `json:"pass_credits"`
 	ThreadInterval    int          `json:"thread_interval"`
 	ReplyInterval     int          `json:"reply_interval"`
@@ -69,6 +70,9 @@ func DefaultSettings() Settings {
 		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
 	}
 }
+
+// Adaptive tells whether only suspicious visitors get the captcha.
+func (s Settings) Adaptive() bool { return s.Captcha && s.AdaptiveCaptcha }
 
 func (s Settings) Validate() error {
 	for _, rule := range []struct {
