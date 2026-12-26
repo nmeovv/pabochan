@@ -407,7 +407,7 @@ func TestStaffPanel(t *testing.T) {
 	if p := admin.form("/staff/login", "name", "root", "password", password); p.url != "/staff" {
 		t.Fatalf("login: %d %s", p.status, p.body)
 	}
-	p := admin.form("/staff/boards", "slug", "talk", "title", "Болталка", "category", "Общее", "accent", "sky",
+	p := admin.form("/staff/boards", "slug", "talk", "title", "Болталка", "accent", "sky",
 		"position", "1", "bump_limit", "500", "thread_limit", "100", "max_files", "3")
 	if p.url != "/staff/boards/talk" {
 		t.Fatalf("new board: %d %s", p.status, p.body)

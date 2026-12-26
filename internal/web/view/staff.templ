@@ -435,7 +435,6 @@ templ boardForm(b board.Board, create bool, message string) {
 		}
 		<label>Название <input name="title" required maxlength="100" value={ b.Title }/></label>
 		<label>Описание <input name="description" maxlength="300" value={ b.Description }/></label>
-		<label>Раздел <input name="category" required maxlength="50" value={ b.Category }/></label>
 		<label>Порядок <input type="number" name="position" value={ fmt.Sprint(b.Position) }/></label>
 		<label>
 			Цвет

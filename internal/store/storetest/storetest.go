@@ -79,7 +79,7 @@ func exec(tb testing.TB, dsn, sql string) {
 // Board creates a board with the usual settings.
 func Board(tb testing.TB, s *store.Store, slug string, change func(*board.Board)) board.Board {
 	tb.Helper()
-	b := board.Board{Slug: slug, Title: slug, Category: "Test", Accent: "rose", BumpLimit: 500, ThreadLimit: 100, MaxFiles: 5}
+	b := board.Board{Slug: slug, Title: slug, Accent: "rose", BumpLimit: 500, ThreadLimit: 100, MaxFiles: 5}
 	if change != nil {
 		change(&b)
 	}

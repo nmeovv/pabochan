@@ -9,14 +9,14 @@ import (
 	"github.com/rawizhere/pabochan/internal/board"
 )
 
-const boardColumns = `slug, title, description, category, position, accent, bump_limit, thread_limit, max_files,
+const boardColumns = `slug, title, description, position, accent, bump_limit, thread_limit, max_files,
 	nsfw, read_only, staff_only`
 
 func (s *Store) Boards() []board.Board { return *s.boards.Load() }
 
 func readBoards(ctx context.Context, q querier) ([]board.Board, error) {
 	return list[board.Board](ctx, q, `SELECT `+boardColumns+` FROM boards WHERE slug <> '`+board.RoomsSlug+`'
- ORDER BY min(position) OVER (PARTITION BY category), category, position, slug`)
+ ORDER BY position, slug`)
 }
 
 // Serialize changes so an older snapshot cannot replace a newer board list.
@@ -53,7 +53,7 @@ func (s *Store) CreateBoard(ctx context.Context, by *board.Staff, b board.Board)
 	}
 	return s.changeBoards(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO boards (`+boardColumns+`)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`, boardValues(b)...)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, boardValues(b)...)
 		if isUnique(err) {
 			return board.Invalid("Доска с таким адресом уже есть.")
 		}
@@ -69,8 +69,8 @@ func (s *Store) UpdateBoard(ctx context.Context, by *board.Staff, b board.Board)
 		return err
 	}
 	return s.changeBoards(ctx, func(tx pgx.Tx) error {
-		err := mustAffect(tx.Exec(ctx, `UPDATE boards SET title = $2, description = $3, category = $4, position = $5,
-			accent = $6, bump_limit = $7, thread_limit = $8, max_files = $9, nsfw = $10, read_only = $11, staff_only = $12
+		err := mustAffect(tx.Exec(ctx, `UPDATE boards SET title = $2, description = $3, position = $4,
+			accent = $5, bump_limit = $6, thread_limit = $7, max_files = $8, nsfw = $9, read_only = $10, staff_only = $11
 			WHERE slug = $1`, boardValues(b)...))
 		if err != nil {
 			return err
@@ -86,7 +86,7 @@ func (s *Store) UpdateBoard(ctx context.Context, by *board.Staff, b board.Board)
 
 func boardValues(b board.Board) []any {
 	return []any{
-		b.Slug, b.Title, b.Description, b.Category, b.Position, b.Accent,
+		b.Slug, b.Title, b.Description, b.Position, b.Accent,
 		b.BumpLimit, b.ThreadLimit, b.MaxFiles, b.NSFW, b.ReadOnly, b.StaffOnly,
 	}
 }

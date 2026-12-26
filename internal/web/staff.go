@@ -14,8 +14,6 @@ import (
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
-const defaultCategory = "Кейпоп"
-
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	return s.show(w, r, http.StatusOK, view.Login(s.page(v, "Вход"), "", ""))
 }
@@ -145,13 +143,13 @@ func (s *Server) modLog(w http.ResponseWriter, r *http.Request, v *visitor) erro
 }
 
 func (s *Server) staffBoards(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	blank := board.Board{Category: defaultCategory, Accent: board.Accents[0], BumpLimit: 500, ThreadLimit: 100, MaxFiles: board.MaxFiles}
+	blank := board.Board{Accent: board.Accents[0], BumpLimit: 500, ThreadLimit: 100, MaxFiles: board.MaxFiles}
 	return s.show(w, r, http.StatusOK, view.StaffBoards(s.page(v, "Доски"), blank))
 }
 
 func boardFromForm(slug string, f url.Values) board.Board {
 	return board.Board{
-		Slug: slug, Title: f.Get("title"), Description: f.Get("description"), Category: f.Get("category"),
+		Slug: slug, Title: f.Get("title"), Description: f.Get("description"),
 		Position: number(f, "position"), Accent: f.Get("accent"), BumpLimit: number(f, "bump_limit"),
 		ThreadLimit: number(f, "thread_limit"), MaxFiles: number(f, "max_files"),
 		NSFW: checked(f, "nsfw"), ReadOnly: checked(f, "read_only"), StaffOnly: checked(f, "staff_only"),

@@ -60,7 +60,7 @@ func TestEnglishMarkupHintAndBoardTitles(t *testing.T) {
 	var pageBuf strings.Builder
 	p := Page{
 		Site:   Site{Name: "pabochan"},
-		Boards: []board.Board{{Slug: "find", Title: "Поиск", Category: "General"}},
+		Boards: []board.Board{{Slug: "find", Title: "Поиск"}},
 	}
 	if err := Layout(p).Render(ctx, &pageBuf); err != nil {
 		t.Fatal(err)

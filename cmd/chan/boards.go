@@ -9,7 +9,7 @@ import (
 )
 
 var starterBoards = []board.Board{
-	{Slug: "mu", Title: "Music", Description: "Music discussion.", Category: "General", Accent: "violet"},
+	{Slug: "mu", Title: "Music", Description: "Music discussion.", Accent: "violet"},
 }
 
 // createStarterBoards refuses to touch a site that already has boards.
