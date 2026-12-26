@@ -46,7 +46,7 @@ func (s *Store) roomQuery() string {
 	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds,
 		r.paused_at IS NOT NULL AS paused, r.idle, r.active_at,
 		` + s.visibleText("op.author") + ` AS host, op.tripcode AS host_trip,
-		(SELECT count(*) FROM room_videos q WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)) AS queued,
+		queue.queued, queue.newest_queued,
 		coalesce(v.id, 0) AS playing_id, coalesce(v.video, '') AS video, coalesce(v.title, '') AS title, coalesce(v.seconds, 0) AS seconds,
 		coalesce(extract(epoch FROM coalesce(r.paused_at, now()) - v.plays_from), 0)::float8 AS elapsed,
 		coalesce(` + s.visibleText("v.author") + `, '') AS author, coalesce(v.tripcode, '') AS tripcode, coalesce(v.ups, 0) AS ups,
@@ -54,16 +54,23 @@ func (s *Store) roomQuery() string {
 		coalesce(extract(epoch FROM v.plays_from), 0)::float8 AS plays_from,
 		v.id IS NOT NULL AND v.requires_post AND v.post_id IS NULL AS gone
 		FROM rooms r JOIN threads t ON t.id = r.id JOIN posts op ON op.id = r.id
+		CROSS JOIN LATERAL (
+			SELECT count(*) AS queued, coalesce(max(q.id), 0) AS newest_queued FROM room_videos q
+			WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)
+		) queue
 		LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing'
 		WHERE t.archived_at IS NULL`
 }
 
-const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine FROM (
-		SELECT v.*, coalesce(v.poster = $2, false) AS mine, row_number() OVER (PARTITION BY v.actor ORDER BY v.id) AS turn,
+const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine, q.prev_id, q.next_id FROM (
+		SELECT v.*, coalesce(v.poster = $2, false) AS mine,
+			row_number() OVER (PARTITION BY v.actor ORDER BY v.position, v.id) AS turn,
+			lag(v.id, 1, 0) OVER owner AS prev_id, lead(v.id, 1, 0) OVER owner AS next_id,
 			(SELECT max(l.plays_from) FROM room_videos l
 				WHERE l.room_id = v.room_id AND l.actor = v.actor) AS last
-		FROM room_videos v WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)) q
-	ORDER BY q.turn, q.last NULLS FIRST, q.id`
+		FROM room_videos v WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
+		WINDOW owner AS (PARTITION BY v.actor, v.poster ORDER BY v.position, v.id)) q
+	ORDER BY q.turn, q.last NULLS FIRST, q.position, q.id`
 
 func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
 	return list[board.Room](ctx, s.pool, s.roomQuery()+` ORDER BY r.id DESC`)
@@ -180,8 +187,9 @@ func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n
 	case queue.Repeat:
 		return roomRepeat
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO room_videos (room_id, post_id, video, title, seconds, author, tripcode, actor, poster, requires_post)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $2::bigint IS NOT NULL)`,
+	_, err = tx.Exec(ctx, `WITH slot AS (SELECT nextval(pg_get_serial_sequence('room_videos', 'id')) AS id)
+		INSERT INTO room_videos (id, position, room_id, post_id, video, title, seconds, author, tripcode, actor, poster, requires_post)
+		OVERRIDING SYSTEM VALUE SELECT id, id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $2::bigint IS NOT NULL FROM slot`,
 		roomID, postID, n.Video.Video, n.Video.Title, n.Video.Seconds, n.Author, n.Tripcode, n.Actor, n.Poster)
 	if err != nil || r.PlayingID != 0 {
 		return err
@@ -224,6 +232,35 @@ func (s *Store) EndVideo(ctx context.Context, r board.Room) error {
 			return err
 		}
 		return finishVideo(ctx, tx, r.ID, r.PlayingID, state)
+	})
+}
+
+func (s *Store) MoveVideo(ctx context.Context, roomID, videoID int64, by RoomActor, dir string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		r, err := lockRoom(ctx, tx, roomID)
+		if err != nil {
+			return err
+		}
+		v, err := one[board.QueuedVideo](ctx, tx, `SELECT * FROM (`+roomQueue+`) queue WHERE id = $3`, roomID, by.Poster, videoID)
+		if err != nil {
+			return err
+		}
+		if !v.Mine && !by.hosts(r.HostPoster) && !by.moderates() {
+			return board.ErrForbidden
+		}
+		var other int64
+		switch dir {
+		case "up":
+			other = v.PrevID
+		case "down":
+			other = v.NextID
+		}
+		if other == 0 {
+			return board.Invalid("Видео нельзя переместить в эту сторону.")
+		}
+		_, err = tx.Exec(ctx, `UPDATE room_videos v SET position = other.position FROM room_videos other
+			WHERE v.id IN ($1, $2) AND other.id IN ($1, $2) AND v.id <> other.id`, videoID, other)
+		return err
 	})
 }
 

@@ -13,7 +13,7 @@ export function setupYouTubeSearch() {
     const err = form.querySelector('.error');
     if (!input || !searchBtn || !list) continue;
     const label = tr('Ссылка или поиск на YouTube', 'YouTube link or search');
-    input.placeholder = label;
+    input.placeholder = matchMedia('(width < 36rem)').matches ? tr('Ссылка / поиск', 'Link / search') : label;
     if (input.hasAttribute('aria-label')) input.setAttribute('aria-label', label);
     input.removeAttribute('inputmode');
     searchBtn.hidden = false;
@@ -142,7 +142,22 @@ export function setupRoom(el, fromServer) {
   const error = el.querySelector('[data-room-error]');
   const viewers = el.querySelector('[data-viewers]');
   let panel = el.querySelector('[data-room-panel]');
-  const count = el.querySelector('[data-queue-count]');
+  const count = el.querySelector('#queue-title [data-queue-count]');
+  const close = el.querySelector('[data-close-queue]');
+  const queuePanel = el.querySelector('.queue-panel');
+  const dialog = document.createElement('dialog');
+  if (dialog.showModal) {
+    dialog.className = 'queue-dialog';
+    dialog.setAttribute('aria-labelledby', 'queue-title');
+    queuePanel.before(dialog);
+    dialog.append(queuePanel);
+    close.hidden = false;
+    dialog.onclose = () => panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
+    close.onclick = () => dialog.close();
+    dialog.onclick = (event) => {
+      if (event.target === dialog) dialog.close();
+    };
+  }
   let queue = el.querySelector('[data-room-queue]');
   let readAt = performance.now();
   let frame;
@@ -157,9 +172,9 @@ export function setupRoom(el, fromServer) {
   const isHost = () => 'host' in panel.dataset;
   const position = () => Number(panel.dataset.elapsed) + (paused() ? 0 : (performance.now() - readAt) / 1000);
 
-  function say(text) {
-    error.textContent = text;
-    error.hidden = !text;
+  function say(text, target = error) {
+    target.textContent = text;
+    target.hidden = !text;
   }
 
   function tell(message) {
@@ -274,8 +289,12 @@ export function setupRoom(el, fromServer) {
       const { key } = document.activeElement.dataset;
       const prevPos = position();
       panel.replaceWith(nextPanel);
+      const scrollTop = queue.scrollTop;
       queue.replaceWith(nextQueue);
-      count.textContent = nextQueue.querySelectorAll('.queue > li').length;
+      nextQueue.scrollTop = scrollTop;
+      count.textContent = nextPanel.querySelector('[data-queue-count]').textContent;
+      queuePanel.querySelector('[data-queue-total]').textContent = count.textContent;
+      queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.querySelectorAll('li[data-mine]').length;
       [panel, queue] = [nextPanel, nextQueue];
       readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
@@ -291,6 +310,10 @@ export function setupRoom(el, fromServer) {
   }
 
   el.addEventListener('click', (event) => {
+    if (event.target.closest('[data-open-queue]')) {
+      dialog.showModal();
+      return;
+    }
     if (!event.target.closest('[data-watch]')) return;
     watching = true;
     follow();
@@ -305,17 +328,18 @@ export function setupRoom(el, fromServer) {
     if (button.getAttribute('aria-disabled')) return;
     // A disabled button would lose the focus.
     button.setAttribute('aria-disabled', 'true');
-    say('');
+    const target = queue.contains(form) ? el.querySelector('[data-queue-error]') : error;
+    say('', target);
     try {
       const response = await fetch(form.action, {
         method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'application/json' },
       });
       const answer = await response.json();
-      if (answer.error) say(answer.error);
+      if (answer.error) say(answer.error, target);
       else if (claim) location.reload();
       else await refresh();
     } catch {
-      say(tr('Не удалось получить ответ сервера.', 'No response from server.'));
+      say(tr('Не удалось получить ответ сервера.', 'No response from server.'), target);
     } finally {
       button.removeAttribute('aria-disabled');
     }
