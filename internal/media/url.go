@@ -56,12 +56,10 @@ var (
 	runYTDLP = execYTDLP
 )
 
-// ValidRotation reports whether deg is an allowed clockwise video rotation.
 func ValidRotation(deg int) bool {
 	return deg == 0 || deg == 90 || deg == 180 || deg == 270
 }
 
-// ParseVideoURL validates and canonicalizes a TikTok, YouTube Shorts, or X URL.
 func ParseVideoURL(raw string) (canonicalURL, host, name string, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || utf8.RuneCountInString(raw) > maxVideoURL {
@@ -138,7 +136,6 @@ func checkPublicHost(ctx context.Context, host string) error {
 	return nil
 }
 
-// Downloaded is a temporary video downloaded from a URL. Call Close to delete its temp directory.
 type Downloaded struct {
 	Name string
 	path string
@@ -154,7 +151,6 @@ func (d *Downloaded) Close() error {
 	return os.RemoveAll(d.dir)
 }
 
-// DownloadVideo fetches a video from an allowlisted URL via yt-dlp into a temporary directory.
 func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (*Downloaded, error) {
 	canonicalURL, host, name, err := ParseVideoURL(rawURL)
 	if err != nil {

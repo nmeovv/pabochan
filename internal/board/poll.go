@@ -33,7 +33,6 @@ type NewPoll struct {
 	Options  []string
 }
 
-// PollPercent returns the rounded percentage of votes for an option.
 func PollPercent(votes, total int) int {
 	if total <= 0 || votes <= 0 {
 		return 0
@@ -41,7 +40,6 @@ func PollPercent(votes, total int) int {
 	return (votes*100 + total/2) / total
 }
 
-// ParsePoll extracts a single "#poll Question | Option 1 | Option 2" line from body.
 func ParsePoll(body string) (string, *NewPoll, error) {
 	lines := strings.Split(body, "\n")
 	var kept []string

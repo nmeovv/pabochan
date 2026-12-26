@@ -59,7 +59,6 @@ func (s *Store) loadPolls(ctx context.Context, q querier, ids []int64) (map[int6
 	return byPost, nil
 }
 
-// VotePoll records or updates one visitor's vote on a post's poll.
 func (s *Store) VotePoll(ctx context.Context, postID, optionID int64, actor []byte) error {
 	if !s.Settings().Polls {
 		return board.ErrForbidden

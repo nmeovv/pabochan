@@ -148,7 +148,6 @@ func (s *Service) React(ctx context.Context, postID int64, poster []byte, emoji 
 	return post, nil
 }
 
-// VotePoll records a visitor's poll vote and broadcasts the updated poll.
 func (s *Service) VotePoll(ctx context.Context, postID, optionID int64, actor []byte) (board.Post, error) {
 	if err := s.store.VotePoll(ctx, postID, optionID, actor); err != nil {
 		return board.Post{}, err

@@ -73,7 +73,6 @@ type Staged struct {
 	dir  string
 }
 
-// StageOptions holds optional per-upload processing parameters.
 type StageOptions struct {
 	Rotate int
 }
@@ -83,7 +82,6 @@ func (l *Library) Stage(ctx context.Context, src io.Reader, name string, setting
 	return l.StageWithOptions(ctx, src, name, settings, StageOptions{})
 }
 
-// StageWithOptions processes one upload with extra options such as video rotation.
 func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) (*Staged, error) {
 	if !ValidRotation(opts.Rotate) {
 		return nil, errInvalidRotate
