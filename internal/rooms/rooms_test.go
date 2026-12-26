@@ -1,6 +1,7 @@
 package rooms
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -67,5 +68,64 @@ func TestTickMovesTheRoom(t *testing.T) {
 	defer stop()
 	if r := tick(time.Second); r.Paused || r.Idle {
 		t.Errorf("does not wake: %+v", r)
+	}
+}
+
+func TestCommandsTellTheViewers(t *testing.T) {
+	settings := storetest.Relaxed()
+	settings.Rooms = true
+	db := storetest.New(t, settings)
+	hub := live.NewHub(func(board.Post, string) string { return "" })
+	s := New(db, hub, nil)
+	host := store.RoomActor{Actor: []byte("host"), Poster: []byte("host")}
+	video := func(id string) *board.Video { return &board.Video{Video: id, Title: id, Seconds: 600} }
+	id, err := db.CreatePost(t.Context(), store.NewPost{
+		Board: board.RoomsSlug, Subject: "s", Body: "b", Actor: host.Actor, Poster: host.Poster,
+		Video: video("a1"), Room: &store.NewRoom{MaxSeconds: 600},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a2", "a3"} {
+		err := db.AddVideo(t.Context(), store.NewPost{
+			Board: board.RoomsSlug, ThreadID: id, Actor: host.Actor, Poster: host.Poster, Video: video(name),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, stop := hub.Subscribe(id, "host", "ru")
+	defer stop()
+	now := time.Now()
+	news := func() (names []string) {
+		t.Helper()
+		now = now.Add(time.Second)
+		if err := s.Tick(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		for len(events) > 0 {
+			names = append(names, (<-events).Name)
+		}
+		return names
+	}
+	news()
+	news()
+	if names := news(); len(names) != 0 {
+		t.Fatalf("news without a change: %v", names)
+	}
+	view, err := s.View(t.Context(), id, host, 0)
+	if err != nil || len(view.Queue) != 2 {
+		t.Fatalf("%+v %v", view, err)
+	}
+	for name, command := range map[string]func() error{
+		"move":   func() error { return s.Move(t.Context(), id, view.Queue[1].ID, host, "up", false) },
+		"update": func() error { return s.Update(t.Context(), id, host, "new", store.NewRoom{MaxSeconds: 3600}) },
+	} {
+		if err := command(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if names := news(); !slices.Equal(names, []string{"room"}) {
+			t.Errorf("%s: %v", name, names)
+		}
 	}
 }

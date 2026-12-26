@@ -16,7 +16,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/posting`: the one path that creates posts, for the site and for Telegram.
 - `internal/media`: file checks, metadata removal, thumbnails, compression.
 - `internal/telegram`: the bot. Reads `telegram_inbox`, writes from `telegram_outbox`.
-- `internal/rooms`: the clock of the video rooms and the YouTube Data API.
+- `internal/rooms`: the clock and commands of the video rooms, and the YouTube Data API.
 - `internal/releases`: copies the K-pop release calendar from its source on a schedule.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
@@ -25,7 +25,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 ## Rules
 
 - Writes that change what a page shows must go through `Store.tx` or raise `Store.changes`. The page cache in `internal/web/cache.go` depends on it.
-- Rules about a new post go into `posting.Check`, so the site and Telegram share them. Writes to an open room go through `rooms.Change`, which updates every viewer.
+- Rules about a new post go into `posting.Check`, so the site and Telegram share them. Writes to an open room go through the commands of `rooms.Service`, which update every viewer.
 - The app runs as one instance: the page cache, live updates, captchas and rate limiters are in memory.
 - Never edit a migration that has been deployed. Add a new one.
 - Every new feature that an admin may want to turn off gets a field in `board.Settings` or `store.BridgeOptions`, with a safe default. A `board.Settings` field needs an input named like its JSON key, and a number needs a line in `settingRanges`.

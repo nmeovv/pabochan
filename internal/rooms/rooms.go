@@ -49,13 +49,6 @@ func (s *Service) Video(ctx context.Context, id string) (board.Video, error) {
 	return s.lookup.Video(ctx, id)
 }
 
-func (s *Service) Playlist(ctx context.Context, id string) ([]board.Video, error) {
-	if s.lookup == nil {
-		return nil, ErrYouTubeDown
-	}
-	return s.lookup.Playlist(ctx, id)
-}
-
 func (s *Service) Search(ctx context.Context, query string) ([]board.Video, error) {
 	query = board.CutQuery(query)
 	if len([]rune(query)) < 2 {
@@ -85,17 +78,6 @@ func (s *Service) List(ctx context.Context) (open, archived []board.Room, err er
 	return open, archived, nil
 }
 
-// Change runs a write to a room. The next tick tells its viewers, once for all writes, because every reload counts against their request limit.
-func (s *Service) Change(id int64, write func() error) error {
-	if err := write(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.changed[id] = true
-	return nil
-}
-
 func (s *Service) takeChanged() map[int64]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -109,10 +91,6 @@ func (s *Service) View(ctx context.Context, id int64, by store.RoomActor, rows i
 	audience := s.audience(id, by)
 	room.Viewers, room.NeedSkip = audience.Viewers, audience.SkipsNeeded()
 	return room, err
-}
-
-func (s *Service) Skip(ctx context.Context, id, video int64, by store.RoomActor) error {
-	return s.store.SkipVideo(ctx, id, video, by, s.audience(id, by))
 }
 
 func (s *Service) audience(id int64, by store.RoomActor) board.Audience {
