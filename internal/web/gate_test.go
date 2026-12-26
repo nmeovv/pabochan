@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,4 +39,28 @@ func TestBusyServerRefusesNewPages(t *testing.T) {
 			t.Errorf("a free server: %v", err)
 		}
 	})
+}
+
+type uploadResponse struct{ *httptest.ResponseRecorder }
+
+func (uploadResponse) SetReadDeadline(time.Time) error  { return nil }
+func (uploadResponse) SetWriteDeadline(time.Time) error { return nil }
+
+func TestUploadSlots(t *testing.T) {
+	s := Server{uploads: make(chan struct{}, 1)}
+	s.uploads <- struct{}{}
+	if err := s.readUpload(nil, nil); !errors.Is(err, errBusy) {
+		t.Fatal(err)
+	}
+	<-s.uploads
+	for range 2 {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("--form--\r\n"))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=form")
+		if err := s.readUpload(uploadResponse{httptest.NewRecorder()}, req); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.uploads) != 0 {
+			t.Fatal("processing holds the upload slot")
+		}
+	}
 }

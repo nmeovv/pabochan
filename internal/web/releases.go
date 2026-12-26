@@ -92,9 +92,16 @@ func (s *Server) upcomingReleases(ctx context.Context) (templ.Component, error) 
 	return f.html, nil
 }
 
-func (s *Server) releaseCover(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	path, err := s.Library.Cover(r.PathValue("name"))
-	return serveFile(w, r, path, err)
+func (s *Server) releaseCoverFile(r *http.Request) (mediaFile, error) {
+	if !s.Store.Settings().Releases {
+		return mediaFile{}, board.ErrNotFound
+	}
+	name := r.PathValue("name")
+	path, err := s.Library.Cover(name)
+	if err != nil {
+		return mediaFile{}, err
+	}
+	return openMediaFile(path, name, true)
 }
 
 func (s *Server) staffReleases(w http.ResponseWriter, r *http.Request, v *visitor) error {

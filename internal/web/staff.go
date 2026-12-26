@@ -290,7 +290,7 @@ func (s *Server) updateChatThread(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil || bridge.ThreadID == nil {
 		return board.ErrNotFound
 	}
-	if err := readUpload(w, r); err != nil {
+	if err := s.readUpload(w, r); err != nil {
 		return err
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()

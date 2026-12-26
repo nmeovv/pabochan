@@ -95,3 +95,21 @@ func TestBurst(t *testing.T) {
 		}
 	})
 }
+
+func TestLimiterCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLimiter(time.Second, 2)
+		for i := range maxBuckets {
+			if !l.allow([]byte(fmt.Sprint(i))) {
+				t.Fatal(i)
+			}
+		}
+		if l.allow([]byte("next")) || !l.allow([]byte("0")) || l.allow([]byte("0")) {
+			t.Fatal("capacity changed an existing limit")
+		}
+		time.Sleep(2 * time.Second)
+		if !l.allow([]byte("next")) || len(l.buckets) != 1 {
+			t.Fatal("full buckets were not released")
+		}
+	})
+}

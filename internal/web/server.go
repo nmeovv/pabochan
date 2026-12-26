@@ -48,6 +48,7 @@ type Deps struct {
 
 type Server struct {
 	Deps
+	uploads     chan struct{}
 	site        view.Site
 	hasher      identity.Hasher
 	resolver    identity.Resolver
@@ -72,6 +73,7 @@ func New(d Deps) (http.Handler, error) {
 	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
 		Deps:        d,
+		uploads:     make(chan struct{}, 8),
 		hasher:      hasher,
 		resolver:    identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
 		previews:    newLimiter(500*time.Millisecond, 40),
@@ -104,7 +106,13 @@ func New(d Deps) (http.Handler, error) {
 	if err := csrf.AddTrustedOrigin(s.site.BaseURL); err != nil {
 		return nil, err
 	}
-	return s.observe(secure(csrf.Handler(compress(s.routes())))), nil
+	mux := http.NewServeMux()
+	mux.Handle("GET /media/{name}", s.publicFile(s.mediaFile))
+	mux.Handle("GET /thumb/{name}", s.publicFile(s.thumbFile))
+	mux.Handle("GET /sticker/{name}", s.publicFile(s.stickerFile))
+	mux.Handle("GET /releases/cover/{name}", s.publicFile(s.releaseCoverFile))
+	mux.Handle("/", compress(s.routes()))
+	return s.observe(secure(csrf.Handler(mux))), nil
 }
 
 func (s *Server) routes() http.Handler {
@@ -152,12 +160,8 @@ func (s *Server) routes() http.Handler {
 
 	handle("GET /releases", s.releasesOnly(s.releasesSlash))
 	handle("GET /releases/{$}", s.releasesOnly(s.releases))
-	handle("GET /releases/cover/{name}", s.releasesOnly(s.releaseCover))
 
 	handle("GET /events/{thread}", s.events)
-	handle("GET /media/{name}", s.media)
-	handle("GET /thumb/{name}", s.thumb)
-	handle("GET /sticker/{name}", s.sticker)
 	handle("GET /stickers.json", s.stickersJSON)
 	handle("GET /captcha/{file}", s.captchaFile)
 	mux.HandleFunc("GET /static/{name}", static)

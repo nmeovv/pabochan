@@ -7,7 +7,10 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const limiterSweep = 10 * time.Minute
+const (
+	limiterSweep = 10 * time.Minute
+	maxBuckets   = 32_768
+)
 
 // shortcut: global mutex with 10-min sweep on request path; shard if contention appears.
 type limiter struct {
@@ -25,7 +28,7 @@ func newLimiter(every time.Duration, burst int) *limiter {
 func (l *limiter) allow(actor []byte) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if time.Since(l.swept) > limiterSweep {
+	if since := time.Since(l.swept); since > limiterSweep || len(l.buckets) >= maxBuckets && since >= time.Second {
 		l.swept = time.Now()
 		for key, b := range l.buckets {
 			if b.Tokens() >= float64(l.burst) {
@@ -35,6 +38,9 @@ func (l *limiter) allow(actor []byte) bool {
 	}
 	b := l.buckets[string(actor)]
 	if b == nil {
+		if len(l.buckets) >= maxBuckets {
+			return false
+		}
 		b = rate.NewLimiter(rate.Every(l.every), l.burst)
 		l.buckets[string(actor)] = b
 	}

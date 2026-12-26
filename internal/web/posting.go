@@ -40,6 +40,12 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return err
 		}
 	}
+	if !v.staff.CanPost(b) {
+		return board.Invalid("На этой доске пишут только модераторы.")
+	}
+	if !s.Store.Settings().Posting && v.staff.RoleOn(b.Slug) < board.Janitor {
+		return board.Invalid("Постинг временно закрыт.")
+	}
 	return s.receive(w, r, v, b, threadID, sentForm{
 		create: func() (board.Post, error) { return s.create(w, r, v, b, threadID) },
 		path:   func(p board.Post) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.ID) },
@@ -66,7 +72,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
-	if err := readUpload(w, r); err != nil {
+	if err := s.readUpload(w, r); err != nil {
 		return err
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
@@ -104,7 +110,13 @@ func keepOpen(w http.ResponseWriter, d time.Duration) error {
 }
 
 // readUpload gives slow connections and media processing more time than ordinary requests get.
-func readUpload(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) error {
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	default:
+		return errBusy
+	}
 	if err := keepOpen(w, uploadTimeout); err != nil {
 		return err
 	}
