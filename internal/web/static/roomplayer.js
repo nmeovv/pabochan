@@ -14,6 +14,7 @@ export function roomPlayer(screen, { problem, seek }) {
   let resting = false;
   let stoppedHere = false;
   let movedAt = -Infinity;
+  let angle = 0;
 
   const paused = () => 'paused' in room;
   const position = () => Number(room.elapsed) + (paused() ? 0 : (performance.now() - readAt) / 1000);
@@ -27,6 +28,11 @@ export function roomPlayer(screen, { problem, seek }) {
     clearInterval(greeting);
     frame?.remove();
     frame = null;
+  }
+
+  function turn() {
+    screen.classList.toggle('turned', angle % 180 !== 0);
+    if (frame) frame.style.rotate = `${angle}deg`;
   }
 
   function open() {
@@ -44,6 +50,7 @@ export function roomPlayer(screen, { problem, seek }) {
       command('addEventListener', 'onError');
     }, 500);
     screen.append(frame);
+    turn();
   }
 
   function moveTo() {
@@ -108,6 +115,10 @@ export function roomPlayer(screen, { problem, seek }) {
     watch() {
       watching = true;
       follow();
+    },
+    rotate() {
+      angle = (angle + 90) % 360;
+      turn();
     },
     // update takes a state fresh from the server, because it restarts the clock.
     update(next) {

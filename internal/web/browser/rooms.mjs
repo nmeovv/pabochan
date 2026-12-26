@@ -92,6 +92,12 @@ try {
   assert.equal(src.pathname, '/embed/aaaaaaaaaaa');
   assert.equal(await host.locator('.poster').isVisible(), false);
 
+  await host.locator('[data-rotate]').click();
+  const turned = await host.locator('[data-screen]').evaluate((el) => [el.firstChild.style.rotate, el.firstChild.offsetWidth - el.clientHeight, el.firstChild.offsetHeight - el.clientWidth]);
+  assert.deepEqual(turned, ['90deg', 0, 0]);
+  await shot(host, 'turned');
+  for (let i = 0; i < 3; i++) await host.locator('[data-rotate]').click();
+
   await commands(host);
   await host.waitForTimeout(200);
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
@@ -290,6 +296,9 @@ try {
   await overlay.locator('#reply .post-form > button').click();
   await host.locator('.feed .body', { hasText: 'привет из окна' }).waitFor();
   await shot(reader, 'window');
+  await overlay.locator('[data-rotate]').click();
+  await shot(reader, 'window-chat-turned');
+  for (let i = 0; i < 3; i++) await overlay.locator('[data-rotate]').click();
   await reader.locator('.room-window button', { hasText: 'Скрыть чат' }).click();
   assert.ok(await overlay.locator('.feed').isHidden());
   assert.ok(await overlay.locator('.screen iframe').isVisible());

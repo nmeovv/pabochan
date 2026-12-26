@@ -95,10 +95,9 @@ function openRoom(url) {
   frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
   frame.src = url;
   let compact = readStorage('room-compact') === '1';
-  let angle = 0;
   const rotate = control('button', 'M20 4v6h-6M20 10a8 8 0 1 0 0 5', tr('Повернуть', 'Rotate'), () => {
-    angle = (angle + 90) % 360;
-    turn();
+    frame.contentDocument.querySelector('[data-rotate]')?.click();
+    fit();
   });
   rotate.className = 'rotate';
   const toggle = control('button', 'M4 5h16v11H10l-6 4z', '', () => {
@@ -106,9 +105,9 @@ function openRoom(url) {
     writeStorage('room-compact', compact ? '1' : '');
     apply();
   });
-  function turn() {
-    frame.style.rotate = `${angle}deg`;
-    dialog.classList.toggle('turned', angle % 180 !== 0);
+  // The room turns its own video, and the window without the chat takes the shape of the video.
+  function fit() {
+    dialog.classList.toggle('turned', Boolean(frame.contentDocument?.querySelector('.screen.turned')));
   }
   function apply() {
     toggle.title = toggle.lastChild.textContent = compact ? tr('Показать чат', 'Show chat') : tr('Скрыть чат', 'Hide chat');
@@ -117,8 +116,7 @@ function openRoom(url) {
     // A size set by hand belongs to one of the two views.
     dialog.style.height = '';
     dialog.style.width = compact ? readStorage('room-width') ?? '' : '';
-    angle = 0;
-    turn();
+    fit();
   }
   frame.onload = apply;
   visit.after(toggle, rotate);
@@ -133,9 +131,9 @@ function openRoom(url) {
   movable(dialog);
   // On iOS the keyboard covers the page, and the frame cannot see it.
   const view = window.visualViewport;
-  const fit = () => {
+  const seen = () => {
     if (view.scale === 1) dialog.style.setProperty('--seen', `${view.height}px`);
   };
-  view?.addEventListener('resize', fit);
-  dialog.addEventListener('close', () => view?.removeEventListener('resize', fit));
+  view?.addEventListener('resize', seen);
+  dialog.addEventListener('close', () => view?.removeEventListener('resize', seen));
 }

@@ -270,6 +270,7 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					<span class="viewers">
 						@viewerCount(r.Viewers)
 					</span>
+					<button type="button" class="link" data-rotate hidden>{ tr(ctx, "Повернуть") }</button>
 					if r.IsHost {
 						@roomSettings(r)
 					}

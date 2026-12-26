@@ -172,6 +172,7 @@ export function setupRoom(el, fromServer) {
   const screen = el.querySelector('[data-screen]');
   const error = el.querySelector('[data-room-error]');
   const viewers = el.querySelector('[data-viewers]');
+  const rotate = el.querySelector('[data-rotate]');
   let panel = el.querySelector('[data-room-panel]');
   const count = el.querySelector('#queue-title [data-queue-count]');
   const close = el.querySelector('[data-close-queue]');
@@ -217,7 +218,9 @@ export function setupRoom(el, fromServer) {
   function watch() {
     player.watch();
     showWatchButton();
+    rotate.hidden = false;
   }
+  rotate.onclick = () => player.rotate();
 
   let loading = false;
   let stale = false;

@@ -100,6 +100,7 @@ var enPlurals = map[string][2]string{
 }
 
 var enStrings = map[string]string{
+	"Повернуть": "Rotate",
 	"YouTube сейчас не отвечает. Попробуйте позже.":             "YouTube is not responding. Try again later.",
 	"Автор запретил показ этого видео на других сайтах.":        "The author does not allow this video on other sites.",
 	"Видео не найдено или закрыто автором.":                     "This video was not found or is private.",
