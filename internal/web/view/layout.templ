@@ -200,8 +200,8 @@ templ Message(p Page, heading, text string) {
 	@Layout(p) {
 		<main id="content">
 			<section class="narrow">
-				<h1>{ heading }</h1>
-				<p>{ text }</p>
+				<h1>{ tr(ctx, heading) }</h1>
+				<p>{ tr(ctx, text) }</p>
 				<p class="links"><a href="/">{ tr(ctx, "На главную") }</a></p>
 			</section>
 		</main>

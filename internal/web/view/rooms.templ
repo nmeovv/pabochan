@@ -73,7 +73,7 @@ templ ActiveRooms(rooms []board.Room) {
 			<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
 			@roomCards(rooms)
 		} else {
-			<p class="hint">{ tr(ctx, "Сейчас нигде не идёт видео.") }</p>
+			<p class="hint">{ tr(ctx, "Сейчас ни в одной комнате не идёт видео.") }</p>
 		}
 		<p class="links"><a href="/rooms/">{ tr(ctx, "Все комнаты") }</a></p>
 	</div>
@@ -165,7 +165,7 @@ templ roomSettings(r board.RoomView) {
 		<details>
 			<summary>{ tr(ctx, "Архивировать комнату") }</summary>
 			<form method="post" action={ roomPath(r.ID, "/archive") }>
-				<p>{ tr(ctx, "Комната останется в списке, и её можно будет читать. Писать и добавлять видео будет нельзя, вернуть её из архива тоже.") }</p>
+				<p>{ tr(ctx, "Комната останется в списке, и её можно будет читать. Писать и добавлять видео будет нельзя. Вернуть комнату из архива нельзя.") }</p>
 				<button class="danger">{ tr(ctx, "В архив") }</button>
 			</form>
 		</details>
@@ -304,7 +304,7 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					@roomQueue(r)
 				</section>
 			</section>
-			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.") } tabindex="0" hidden></div>
+			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Потяните, чтобы изменить ширину чата. Двойной щелчок вернёт обычную.") } tabindex="0" hidden></div>
 			<div id="room-chat" class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
 				@threadPages(t, pager)
 				<article
@@ -382,7 +382,7 @@ templ roomPlayer(r board.RoomView) {
 				</div>
 			</div>
 		} else {
-			<div class="screen poster"><p>{ tr(ctx, "Очередь пуста. Добавьте видео, и оно сразу заиграет.") }</p></div>
+			<div class="screen poster"><p>{ tr(ctx, "Очередь пуста. Добавьте видео, и оно сразу начнётся.") }</p></div>
 			<div class="bar">@queueButton(r)</div>
 		}
 		if len(r.Queue) > 0 {

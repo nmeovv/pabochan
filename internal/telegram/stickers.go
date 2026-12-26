@@ -10,7 +10,7 @@ import (
 // SyncStickers fetches a static WebP sticker set from Telegram, downloads missing files and saves metadata.
 func (b *Bot) SyncStickers(ctx context.Context, pack string) (int, error) {
 	if !board.ValidStickerPack(pack) {
-		return 0, board.Invalid("Некорректное имя стикерпака.")
+		return 0, board.Invalid("Неверное имя стикерпака.")
 	}
 	var set struct {
 		Stickers []attachment `json:"stickers"`

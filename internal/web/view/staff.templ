@@ -295,7 +295,7 @@ templ bridgeForm(slug string, o store.BridgeOptions, pinned []board.Thread) {
 				@option(string(store.ScopeNone), "Не отправлять", string(o.ToChat))
 			</select>
 		</label>
-		<p class="hint">Один пост на доске даёт одно сообщение: ответ первому адресату и цитаты остальных.</p>
+		<p class="hint">Каждый пост приходит в чат одним сообщением. Оно отвечает первому адресату и цитирует остальных.</p>
 		@check("to_board", "Сообщения из чата публиковать на доске", o.ToBoard)
 		@check("new_threads", "Разрешить создавать треды командой /thread", o.NewThreads)
 		@check("show_names", "Показывать имена из чата тем, кто не поставил ник", o.ShowNames)
@@ -350,14 +350,14 @@ templ Settings(p Page, s board.Settings, message string) {
 	@staffPage(p, "Настройки сайта") {
 		<form class="narrow" method="post" action="/staff/settings">
 			<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
-			<p>Изменения действуют сразу. Модераторов ограничения для посетителей не касаются.</p>
+			<p>Изменения действуют сразу. Ограничения для посетителей не действуют на модераторов.</p>
 			<h2>Постинг</h2>
 			@check("posting", "Посетители могут писать на сайте", s.Posting)
 			@check("names", "Имена и трипкоды, ники из Telegram командой /nick", s.Names)
 			@check("mask_mentions", "Скрывать середину @имён в постах и темах (@us*****e)", s.MaskMentions)
 			@check("icons", "Иконки групп в постах", s.Icons)
 			@check("captcha", "Капча", s.Captcha)
-			@check("adaptive_captcha", "Умная капча: только для подозрительных посетителей, а при массовой атаке для всех. Работает, когда капча включена", s.AdaptiveCaptcha)
+			@check("adaptive_captcha", "Показывать капчу только подозрительным посетителям, а при массовой атаке всем. Нужна включённая капча", s.AdaptiveCaptcha)
 			@amount("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits, 10, 1000)
 			@amount("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval, 0, 3600)
 			@check("reply_limit", "Не больше трёх ответов в секунду от одного человека", s.ReplyLimit)
@@ -368,9 +368,9 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("reactions", "Реакции на посты с сайта и из Telegram", s.Reactions)
 			@check("chat_reactions", "Ставить в Telegram самую популярную реакцию с доски", s.ChatReactions)
 			@check("polls", "Опросы в постах (#poll Вопрос | Вариант 1 | Вариант 2)", s.Polls)
-			@check("live", "Новые посты появляются в треде сами", s.Live)
-			@check("rooms", "Комнаты: совместный просмотр YouTube, нужен YOUTUBE_API_KEY", s.Rooms)
-			@check("room_playlists", "Плейлисты в комнатах: ведущий может загружать плейлисты YouTube", s.RoomPlaylists)
+			@check("live", "Показывать новые посты в треде без обновления страницы", s.Live)
+			@check("rooms", "Комнаты для общего просмотра YouTube. Нужен YOUTUBE_API_KEY", s.Rooms)
+			@check("room_playlists", "Ведущий комнаты может загружать плейлисты YouTube", s.RoomPlaylists)
 			@amount("room_hours", "Через сколько часов удалять комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours, 1, 720)
 			@amount("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail, 10, 1000)
 			<h2>Файлы</h2>
@@ -395,11 +395,11 @@ templ Settings(p Page, s board.Settings, message string) {
 				Интеграция
 				<select name="telegram">
 					@option(string(board.TelegramOn), "Включена", string(s.Telegram))
-					@option(string(board.TelegramPause), "Пауза: копить и отправить потом", string(s.Telegram))
+					@option(string(board.TelegramPause), "На паузе, отправить после включения", string(s.Telegram))
 					@option(string(board.TelegramOff), "Выключена", string(s.Telegram))
 				</select>
 			</label>
-			<p class="hint">В выключенном режиме посты с доски в чат не ставятся в очередь. Сообщения чата за последние сутки придут после включения: столько их хранит Telegram.</p>
+			<p class="hint">Пока интеграция выключена, посты с доски не попадают в чат и не отправляются позже. Сообщения из чата придут после включения, но только за последние сутки. Дольше Telegram их не хранит.</p>
 			<button>Сохранить</button>
 		</form>
 		if s.StickerPack != "" {

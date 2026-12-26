@@ -9,7 +9,7 @@ try {
   // R8: JS size budget for Home and plain Thread pages (fails CI if exceeded).
   {
     const measureJS = async (target) => {
-      const ctx = await browser.newContext();
+      const ctx = await browser.newContext({ locale: 'ru-RU' });
       const page = await ctx.newPage();
       let bytes = 0;
       const files = [];
@@ -37,7 +37,7 @@ try {
 
   // R6: light theme cookie renders light on first paint (no flash) and migrates localStorage.
   {
-    const migrateCtx = await browser.newContext();
+    const migrateCtx = await browser.newContext({ locale: 'ru-RU' });
     const migratePage = await migrateCtx.newPage();
     await migratePage.addInitScript(() => localStorage.setItem('theme', 'light'));
     await migratePage.goto(url, { waitUntil: 'networkidle' });
@@ -52,7 +52,7 @@ try {
     await migrateCtx.close();
 
     // Verify first paint is light before any JS executes.
-    const noJsLight = await browser.newContext({ javaScriptEnabled: false });
+    const noJsLight = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     await noJsLight.addCookies([{ url: origin, name: 'theme', value: 'light' }]);
     const lightPage = await noJsLight.newPage();
     await lightPage.goto(url);
@@ -66,7 +66,7 @@ try {
     await noJsLight.close();
 
     // Invalid cookie value must be ignored (defaults to dark).
-    const badTheme = await browser.newContext({ javaScriptEnabled: false });
+    const badTheme = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     await badTheme.addCookies([{ url: origin, name: 'theme', value: 'evil' }]);
     const badPage = await badTheme.newPage();
     await badPage.goto(url);
@@ -80,7 +80,7 @@ try {
 
   // R9: full scenario with JavaScript disabled.
   {
-    const noJs = await browser.newContext({ javaScriptEnabled: false });
+    const noJs = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     const page = await noJs.newPage();
     await page.goto(origin + '/kpop/');
     await page.locator('.new-thread > summary').click();
@@ -139,7 +139,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     await page.goto(longThreadUrl);
     const image = page.locator('.op [data-expand] img');
     await image.hover();
@@ -166,7 +166,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     // Two seconds of silent 8-bit PCM at 8 kHz.
     const wav = Buffer.alloc(16044, 128);
     wav.write('RIFF');
@@ -200,7 +200,7 @@ try {
   }
 
   {
-    const page = await browser.newPage({ viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
+    const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
     await page.goto(longThreadUrl);
     assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 40));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -212,7 +212,7 @@ try {
   }
 
   for (const lang of ['ru', 'en']) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.context().addCookies([{ url, name: 'lang', value: lang }]);

@@ -32,7 +32,7 @@ function addEmojiPicker(form) {
   }
   const picker = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = tr('🙂 Эмодзи', '🙂 Emoji');
+  summary.textContent = tr('Эмодзи', 'Emoji');
   const choices = document.createElement('div');
   choices.className = 'emoji';
   picker.append(summary, choices);
@@ -78,7 +78,7 @@ function addStickerPicker(form) {
   if (!input || !tools) return;
   const picker = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = tr('🏷️ Стикеры', '🏷️ Stickers');
+  summary.textContent = tr('Стикеры', 'Stickers');
   const grid = document.createElement('div');
   grid.className = 'sticker-grid';
   picker.append(summary, grid);
@@ -205,7 +205,7 @@ function attachments(form) {
     let message = '';
     for (const file of incoming) {
       if (maxBytes && file.size > maxBytes) {
-        message = tr(`Файл «${file.name}» больше ${maxFileMB} МБ.`, `${file.name} exceeds ${maxFileMB} MB.`);
+        message = tr(`Файл «${file.name}» больше ${maxFileMB} МБ.`, `${file.name} is larger than ${maxFileMB} MB.`);
         continue;
       }
       if (maxFiles && next.length >= maxFiles) {

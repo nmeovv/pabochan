@@ -19,7 +19,7 @@ const player = `<!doctype html><style>
 let visitors = 0;
 async function visitor(options = {}) {
   const extraHTTPHeaders = { 'X-Address': `10.0.0.${++visitors}` };
-  const context = await browser.newContext({ extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
+  const context = await browser.newContext({ locale: 'ru-RU', extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
   await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: player }));
   await context.route('**/posts/player/youtube/*/cover', (route) => route.fulfill({
     contentType: 'image/svg+xml',

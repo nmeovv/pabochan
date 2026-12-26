@@ -387,7 +387,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		writeJSON(w, r, http.StatusOK, map[string]string{"message": view.TranslateError(v.lang, "Жалоба отправлена")})
 		return nil
 	}
-	return s.show(w, r, http.StatusOK, view.Message(s.page(v, "Жалоба"), "Жалоба отправлена", "Модераторы её посмотрят."))
+	return s.show(w, r, http.StatusOK, view.Message(s.page(v, view.TranslateError(v.lang, "Жалоба")), "Жалоба отправлена", "Модераторы её посмотрят."))
 }
 
 func (s *Server) deleteOwn(w http.ResponseWriter, r *http.Request, v *visitor) error {

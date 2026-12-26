@@ -126,7 +126,7 @@ function openRoom(url) {
   stage.className = 'stage';
   stage.append(frame);
   const grip = document.createElement('i');
-  grip.title = tr('Потяните, чтобы изменить размер. Двойной клик вернёт обычный.', 'Drag to resize. Double-click to reset.');
+  grip.title = tr('Потяните, чтобы изменить размер. Двойной щелчок вернёт обычный.', 'Drag to resize. Double-click to reset.');
   resizable(grip);
   dialog.append(stage, grip);
   apply();

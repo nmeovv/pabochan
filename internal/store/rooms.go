@@ -12,7 +12,7 @@ import (
 const (
 	roomsPerPerson = 1
 
-	roomFull         = board.Invalid("В очереди уже три ваших видео. Дождитесь, пока одно сыграет.")
+	roomFull         = board.Invalid("В очереди уже три ваших видео. Подождите, пока одно из них начнётся.")
 	roomRepeat       = board.Invalid("Это видео уже в очереди или играло меньше часа назад.")
 	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
 	roomHostOnly     = board.Invalid("В этой комнате видео ставит только ведущий.")

@@ -100,7 +100,7 @@ export function setupYouTubeSearch() {
         }
         list.hidden = false;
       } catch {
-        showError(tr('Не удалось получить ответ сервера.', 'No response from server.'));
+        showError(tr('Сервер не ответил.', 'The server did not respond.'));
       } finally {
         searchBtn.disabled = false;
       }
@@ -373,7 +373,7 @@ export function setupRoom(el, fromServer) {
       if (answer.error) say(answer.error, target);
       else await refresh();
     } catch {
-      say(tr('Не удалось получить ответ сервера.', 'No response from server.'), target);
+      say(tr('Сервер не ответил.', 'The server did not respond.'), target);
     } finally {
       button.removeAttribute('aria-disabled');
     }

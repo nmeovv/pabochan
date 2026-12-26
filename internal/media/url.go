@@ -31,10 +31,10 @@ const (
 
 const (
 	errBadVideoURL   = board.Invalid("Поддерживаются только ссылки на TikTok, YouTube Shorts и X.")
-	errBlockedHost   = board.Invalid("Недопустимый адрес ссылки.")
-	errNoYTDLP       = board.Invalid("Загрузка по ссылке недоступна на сервере.")
+	errBlockedHost   = board.Invalid("Сервер не скачивает файлы с этого адреса.")
+	errNoYTDLP       = board.Invalid("На сервере не настроено скачивание по ссылке.")
 	errDownloadFail  = board.Invalid("Не удалось скачать видео по ссылке.")
-	errDownloadSlow  = board.Invalid("Превышено время загрузки видео по ссылке.")
+	errDownloadSlow  = board.Invalid("Видео по ссылке скачивалось слишком долго.")
 	errInvalidRotate = board.Invalid("Поворот видео: 0, 90, 180 или 270 градусов.")
 )
 

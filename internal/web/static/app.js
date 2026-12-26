@@ -583,7 +583,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       if (chatFeed) latest();
       else document.getElementById(`p${answer.id}`)?.scrollIntoView({ block: 'nearest' });
     } catch {
-      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'No response. Check whether your post appeared in the thread.');
+      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'The server did not respond. Check whether your post appeared in the thread.');
       error.hidden = false;
     } finally {
       button.disabled = false;

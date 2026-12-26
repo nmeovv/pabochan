@@ -107,7 +107,7 @@ templ reactionPicker(postID int64) {
 		for _, emoji := range board.ReactionChoices {
 			<button name="emoji" value={ emoji }>{ emoji }</button>
 		}
-		<small>{ tr(ctx, "Нажми ещё раз, чтобы снять реакцию.") }</small>
+		<small>{ tr(ctx, "Нажмите ещё раз, чтобы снять реакцию.") }</small>
 	</form>
 }
 
@@ -422,7 +422,7 @@ templ PostActionForms(p Page, post board.Post, thread board.Thread, canDelete bo
 	if canDelete {
 		<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/delete") }>
 			<h2>{ tr(ctx, "Удалить свой пост") }</h2>
-			<p>{ tr(ctx, "Работает в течение часа, из того же браузера.") }</p>
+			<p>{ tr(ctx, "Можно в течение часа из того же браузера.") }</p>
 			<button class="danger">{ tr(ctx, "Удалить") }</button>
 		</form>
 	}

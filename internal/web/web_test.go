@@ -105,6 +105,9 @@ type page struct {
 
 func (b browser) do(req *http.Request) page {
 	b.t.Helper()
+	if req.Header.Get("Accept-Language") == "" {
+		req.Header.Set("Accept-Language", "ru")
+	}
 	resp, err := b.http.Do(req)
 	if err != nil {
 		b.t.Fatal(err)

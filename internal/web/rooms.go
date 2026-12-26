@@ -127,7 +127,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	}
 	videoID := youtubeID(link)
 	if videoID == "" {
-		return board.Post{}, board.Invalid("Нужна ссылка на видео YouTube.")
+		return board.Post{}, board.Invalid("Вставьте ссылку на видео YouTube.")
 	}
 	n := store.NewPost{
 		Board: b.Slug, ThreadID: id, Actor: v.actor, Staff: v.staff,
@@ -174,7 +174,7 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 		return board.Post{}, board.Invalid("Загрузка плейлистов выключена.")
 	}
 	if playlistID == "" {
-		return board.Post{}, board.Invalid("Нужна ссылка на плейлист YouTube.")
+		return board.Post{}, board.Invalid("Вставьте ссылку на плейлист YouTube.")
 	}
 	room, err := s.Rooms.View(r.Context(), id, v.inRoom())
 	if err != nil {

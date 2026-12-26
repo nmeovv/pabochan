@@ -284,7 +284,7 @@ func (s *Server) postActions(w http.ResponseWriter, r *http.Request, v *visitor)
 		return err
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	page := s.page(v, fmt.Sprintf("Пост №%d", p.ID))
+	page := s.page(v, view.TranslateError(v.lang, fmt.Sprintf("Пост №%d", p.ID)))
 	if r.URL.Query().Has("menu") {
 		return s.show(w, r, http.StatusOK, view.PostActionForms(page, p, t, canDelete))
 	}

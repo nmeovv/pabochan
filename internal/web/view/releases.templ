@@ -102,7 +102,7 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 		</details>
 	}
 	if len(found) == board.ReleaseLimit {
-		<p class="note">{ tr(ctx, "Показаны не все: уточните фильтр.") }</p>
+		<p class="note">{ tr(ctx, "Показаны не все релизы. Уточните фильтр.") }</p>
 	}
 }
 
@@ -181,7 +181,7 @@ templ StaffReleases(p Page, s board.ReleaseSettings, artists []board.ReleaseArti
 					{ "Последняя удачная проверка: " }
 					@stamp(*status.FinishedAt, p.Location)
 				} else if !s.Releases {
-					Раздел выключен, источник не запрашивается.
+					Раздел выключен, сайт не обращается к источнику.
 				} else {
 					Удачных проверок ещё не было.
 				}

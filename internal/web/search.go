@@ -20,9 +20,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	values := r.URL.Query()
 	q := strings.TrimSpace(values.Get("q"))
 	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) || utf8.RuneCountInString(q) > 120 {
-		return board.Invalid("Запрос должен содержать не больше 120 символов.")
+		return board.Invalid("Запрос длиннее 120 символов.")
 	}
-	p := s.page(v, "Поиск")
+	p := s.page(v, view.TranslateError(v.lang, "Поиск"))
 	scope := values.Get("scope")
 	if scope == "" {
 		scope = board.All

@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -11,18 +12,18 @@ type langKey struct{}
 
 // WithLang attaches the visitor language ("ru" or "en") to ctx.
 func WithLang(ctx context.Context, lang string) context.Context {
-	if lang != "en" {
-		lang = "ru"
+	if lang != "ru" {
+		lang = "en"
 	}
 	return context.WithValue(ctx, langKey{}, lang)
 }
 
-// LangOf returns "en" or "ru" (default).
+// LangOf returns "ru" or "en" (default).
 func LangOf(ctx context.Context) string {
-	if lang, ok := ctx.Value(langKey{}).(string); ok && lang == "en" {
-		return "en"
+	if lang, ok := ctx.Value(langKey{}).(string); ok && lang == "ru" {
+		return "ru"
 	}
-	return "ru"
+	return "en"
 }
 
 // tr returns the English translation when ctx language is "en", otherwise ru.
@@ -36,13 +37,24 @@ func tr(ctx context.Context, ru string) string {
 	return ru
 }
 
-// TranslateError maps known Russian board.Invalid messages to English when lang is "en".
+var digits = regexp.MustCompile(`\d+`)
+
+// TranslateError turns the Russian text of an error into English when lang is "en".
 func TranslateError(lang, msg string) string {
 	if lang != "en" {
 		return msg
 	}
 	if en, ok := enStrings[msg]; ok {
 		return en
+	}
+	if until, reason, ok := strings.Cut(msg, " UTC. Причина: "); ok {
+		return strings.Replace(until, "Вы забанены до ", "You are banned until ", 1) + " UTC. Reason: " + reason
+	}
+	// Limits come from the settings, so the table keeps %d in place of a number.
+	if en, ok := enStrings[digits.ReplaceAllString(msg, "%d")]; ok {
+		if numbers := digits.FindAllString(msg, -1); len(numbers) == 1 {
+			return strings.Replace(en, "%d", numbers[0], 1)
+		}
 	}
 	return msg
 }
@@ -93,21 +105,21 @@ var enStrings = map[string]string{
 	"Видео не найдено или закрыто автором.":                     "This video was not found or is private.",
 	"Видео с ограничением по возрасту не открывается в плеере.": "Age-restricted videos do not open in the player.",
 	"Прямые эфиры и премьеры пока не поддерживаются.":           "Live streams and premieres are not supported yet.",
-	"Плейлист не найден или закрыт автором.":                    "Playlist was not found or is private.",
-	"В плейлисте нет видео, которые можно показать в плеере.":   "No videos in this playlist can be played in the player.",
+	"Плейлист не найден или закрыт автором.":                    "This playlist was not found or is private.",
+	"В плейлисте нет видео, которые можно показать в плеере.":   "None of the videos in this playlist can play here.",
 	"Загружать плейлисты может только ведущий комнаты.":         "Only the room host can load playlists.",
 	"Загрузка плейлистов выключена.":                            "Playlist import is disabled.",
 	"В очереди уже максимум видео из плейлиста.":                "The queue already has the maximum number of playlist videos.",
 	"Ни одно видео из плейлиста не подошло для очереди.":        "No videos from the playlist could be added to the queue.",
-	"Нужна ссылка на плейлист YouTube.":                         "A link to a YouTube playlist is needed.",
-	"Загрузить весь плейлист YouTube":                           "Load entire YouTube playlist",
+	"Вставьте ссылку на плейлист YouTube.":                      "Paste a link to a YouTube playlist.",
+	"Загрузить весь плейлист YouTube":                           "Load a whole YouTube playlist",
 	"Дальше":       "Up next",
 	"Очистить мои": "Clear mine",
 	"Очистить мои видео из очереди":         "Clear my queued videos",
 	"Ещё в очереди:":                        "More in queue:",
 	"Загрузить":                             "Load",
 	"Введите хотя бы 2 символа для поиска.": "Enter at least 2 characters to search.",
-	"В очереди уже три ваших видео. Дождитесь, пока одно сыграет.":                              "You already have three videos in the queue. Wait until one of them plays.",
+	"В очереди уже три ваших видео. Подождите, пока одно из них начнётся.":                      "You already have three videos in the queue. Wait until one of them starts.",
 	"В этой комнате видео ставит только ведущий.":                                               "Only the host adds videos in this room.",
 	"Видео длиннее, чем разрешено в этой комнате.":                                              "This video is longer than the room allows.",
 	"Голосовать могут только те, у кого открыта комната.":                                       "Only people who have the room open can vote.",
@@ -117,12 +129,12 @@ var enStrings = map[string]string{
 	"Это видео уже не играет.":                                                                  "This video is no longer playing.",
 	"Не удалось отправить пост.":                                                                "Could not send the post.",
 	"Выберите длину видео из списка.":                                                           "Pick a video length from the list.",
-	"Нужна ссылка на видео YouTube.":                                                            "A link to a YouTube video is needed.",
+	"Вставьте ссылку на видео YouTube.":                                                         "Paste a link to a YouTube video.",
 	"Комнатам нужен ключ YouTube Data API. Укажите его в YOUTUBE_API_KEY и перезапустите сайт.": "Rooms need a YouTube Data API key. Set YOUTUBE_API_KEY and restart the site.",
-	"Смотрим и слушаем YouTube вместе, без регистрации":                                         "Watch and listen to YouTube together, no sign-up",
-	"Общая комната: видео добавляют все по очереди, каждое до 15 минут.":                        "Shared room: everybody adds videos in turn, up to 15 minutes each.",
-	"Все комнаты":                 "All rooms",
-	"Сейчас нигде не идёт видео.": "No room is playing a video now.",
+	"Общий просмотр YouTube с чатом":                                                            "Watch YouTube together and chat",
+	"Общая комната: видео добавляют все по очереди, каждое до 15 минут.":                        "In the shared room everyone takes turns adding videos, up to 15 minutes each.",
+	"Все комнаты": "All rooms",
+	"Сейчас ни в одной комнате не идёт видео.": "No room is playing a video now.",
 	"Общая":                   "Shared room",
 	"Сообщение":               "Message",
 	"Имя, оформление":         "Name, formatting",
@@ -134,7 +146,7 @@ var enStrings = map[string]string{
 	"Видео не добавлено":                      "Video not added",
 	"Вперёд на 15 секунд":                     "Forward 15 seconds",
 	"Назад на 15 секунд":                      "Back 15 seconds",
-	"Все по очереди":                          "Everybody in turn",
+	"Все по очереди":                          "Everyone takes turns",
 	"Закрыть":                                 "Close",
 	"Переместить выше":                        "Move up",
 	"Переместить ниже":                        "Move down",
@@ -152,12 +164,12 @@ var enStrings = map[string]string{
 	"Комнат пока нет.":       "No rooms yet.",
 	"Комната не создана":     "Room not created",
 	"Кто ставит видео":       "Who adds videos",
-	"Название":               "Name of the room",
+	"Название":               "Room name",
 	"Найти комнату":          "Find a room",
 	"Найти комнату…":         "Find a room…",
 	"Нравится":               "Like",
 	"Ничего не играет":       "Nothing is playing",
-	"Очередь пуста. Добавьте видео, и оно сразу заиграет.": "The queue is empty. Add a video and it starts right away.",
+	"Очередь пуста. Добавьте видео, и оно сразу начнётся.": "The queue is empty. Add a video and it starts right away.",
 	"Пауза":        "Pause",
 	"пауза":        "paused",
 	"Первое видео": "First video",
@@ -174,7 +186,7 @@ var enStrings = map[string]string{
 	"Только ведущий":    "Only the host",
 	"Убрать из очереди": "Remove from the queue",
 	"Ширина чата":       "Chat width",
-	"Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.": "Drag to resize chat. Double-click to reset.",
+	"Потяните, чтобы изменить ширину чата. Двойной щелчок вернёт обычную.": "Drag to resize the chat. Double-click to reset.",
 	"Чат комнаты": "Room chat",
 
 	// Navigation & layout
@@ -221,8 +233,8 @@ var enStrings = map[string]string{
 	"Последние":        "Latest",
 	"По треду":         "Thread controls",
 	"Ответить":         "Reply",
-	"Тред в архиве. Он удалится через неделю после закрытия.": "Thread is archived and will be removed a week after closing.",
-	"Ответить в этот тред нельзя.":                            "Replies are closed in this thread.",
+	"Тред в архиве. Он удалится через неделю после закрытия.": "This thread is archived. It will be deleted a week after it was closed.",
+	"Ответить в этот тред нельзя.":                            "You cannot reply in this thread.",
 
 	// Post & form
 	"Аноним":          "Anonymous",
@@ -232,8 +244,8 @@ var enStrings = map[string]string{
 	"Сайт":            "Web",
 	"Реакции":         "Reactions",
 	"Выбрать реакцию": "Add reaction",
-	"Повторный выбор снимает реакцию":     "Click again to remove",
-	"Нажми ещё раз, чтобы снять реакцию.": "Click again to remove.",
+	"Повторный выбор снимает реакцию":       "Click again to remove",
+	"Нажмите ещё раз, чтобы снять реакцию.": "Click again to remove.",
 	"Аудио":                "Audio",
 	"Спойлер":              "Spoiler",
 	"Архив":                "Archive",
@@ -243,8 +255,8 @@ var enStrings = map[string]string{
 	"Настройки комнаты":    "Room settings",
 	"Архивировать комнату": "Archive room",
 	"В архив":              "Archive",
-	"Комната останется в списке, и её можно будет читать. Писать и добавлять видео будет нельзя, вернуть её из архива тоже.": "The room stays in the list and can be read. Nobody can write or add videos, and it cannot be reopened.",
-	"Комната в архиве. Её можно читать, но нельзя писать и добавлять видео.":                                                 "This room is archived. You can read it, but not write or add videos.",
+	"Комната останется в списке, и её можно будет читать. Писать и добавлять видео будет нельзя. Вернуть комнату из архива нельзя.": "The room stays in the list, and people can read it. Nobody can write or add videos. You cannot reopen it.",
+	"Комната в архиве. Её можно читать, но нельзя писать и добавлять видео.":                                                        "This room is archived. You can read it, but not write or add videos.",
 	"Видео комнаты":                  "Room videos",
 	"Напишите название комнаты.":     "Enter a room name.",
 	"Название длиннее 100 символов.": "The name is longer than 100 characters.",
@@ -266,7 +278,7 @@ var enStrings = map[string]string{
 	"||спойлер||":              "||spoiler||",
 	"`код`":                    "`code`",
 	"Скрыть под спойлер":       "Hide under spoiler",
-	"Не поднимать тред (sage)": "Don't bump thread (sage)",
+	"Не поднимать тред (sage)": "Don't bump the thread (sage)",
 	"Показать должность":       "Show capcode",
 	"Капча":                    "Captcha",
 	"Цифры с картинки":         "Digits from image",
@@ -274,13 +286,13 @@ var enStrings = map[string]string{
 	"Другая картинка":          "New picture",
 	"Цифры":                    "Digits",
 	"Пост не отправлен":        "Post not sent",
-	"Файлы нужно выбрать заново.": "Please choose your files again.",
+	"Файлы нужно выбрать заново.": "Choose your files again.",
 	"Вернуться в тред":            "Back to thread",
 	"Пожаловаться":                "Report",
 	"Причина":                     "Reason",
 	"Отправить жалобу":            "Send report",
-	"Удалить свой пост":           "Delete own post",
-	"Работает в течение часа, из того же браузера.": "Works for 1 hour from the same browser.",
+	"Удалить свой пост":           "Delete my post",
+	"Можно в течение часа из того же браузера.": "Works for 1 hour from the same browser.",
 	"Удалить": "Delete",
 
 	// Search
@@ -315,14 +327,14 @@ var enStrings = map[string]string{
 	"Релизов не нашлось.":     "No releases found.",
 	"Релизы ещё загружаются.": "Releases are still loading.",
 	"За всё время":            "All time",
-	"Показаны не все: уточните фильтр.": "The list is cut short. Narrow the filter.",
-	"Данные и обложки:":                 "Data and covers:",
-	"обновлено":                         "updated",
+	"Показаны не все релизы. Уточните фильтр.":             "Not all releases are shown. Narrow the filter.",
+	"Данные и обложки:":                                    "Data and covers:",
+	"обновлено":                                            "updated",
 	"Релизы k-pop по датам: альбомы, синглы и пре-релизы.": "K-pop releases by date: albums, singles and pre-releases.",
 
 	// Errors
 	"Капча введена неверно.":                      "Incorrect captcha.",
-	"Напишите тему треда.":                        "Please enter a subject.",
+	"Напишите тему треда.":                        "Enter a subject.",
 	"Тема длиннее 100 символов.":                  "Subject is longer than 100 characters.",
 	"Напишите текст или приложите файл.":          "Write a comment or attach a file.",
 	"Текст длиннее 5000 символов.":                "Comment is longer than 5000 characters.",
@@ -331,10 +343,10 @@ var enStrings = map[string]string{
 	"Постинг временно закрыт.":                    "Posting is temporarily closed.",
 	"Загрузка файлов выключена.":                  "File uploads are disabled.",
 	"Слишком много файлов.":                       "Too many files.",
-	"Тред в архиве, ответить нельзя.":             "Thread is archived.",
-	"Тред закрыт.":                                "Thread is locked.",
-	"Слишком много запросов. Подождите минуту.":   "Too many requests. Please wait a minute.",
-	"Форма не читается. Обновите страницу.":       "Could not read form. Reload the page.",
+	"Тред в архиве, ответить нельзя.":             "This thread is archived. You cannot reply.",
+	"Тред закрыт.":                                "This thread is locked.",
+	"Слишком много запросов. Подождите минуту.":   "Too many requests. Wait a minute.",
+	"Форма не читается. Обновите страницу.":       "Could not read the form. Reload the page.",
 	"На этой доске пишут только модераторы.":      "Only moderators can post on this board.",
 	"Сервер перегружен. Попробуйте через минуту.": "The server is busy. Try again in a minute.",
 	"Обработка файлов занята. Попробуйте позже.":  "File processing is busy. Try again later.",
@@ -342,24 +354,56 @@ var enStrings = map[string]string{
 	"Жалобы отклонены":                            "Reports dismissed",
 	"Модераторы её посмотрят.":                    "Moderators will review it.",
 
+	"Имя длиннее %d символов.":                                                        "The name is longer than %d characters.",
+	"Файл больше %d МБ.":                                                              "The file is larger than %d MB.",
+	"Стикер больше 2 МБ.":                                                             "The sticker is larger than 2 MB.",
+	"Файлов в посте может быть не больше %d.":                                         "You can attach up to %d files per post.",
+	"Слишком часто. Подождите %d с.":                                                  "Too fast. Wait %d s.",
+	"Анимированный WebP не поддерживается, загрузите GIF или WebM.":                   "Animated WebP is not supported. Upload a GIF or WebM.",
+	"Файл повреждён или не читается.":                                                 "The file is damaged or cannot be read.",
+	"Видео и аудио выключены, можно приложить только картинки.":                       "Video and audio are disabled. You can attach only pictures.",
+	"Слишком большое разрешение.":                                                     "The resolution is too high.",
+	"Можно приложить JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 и OGG.": "You can attach JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 and OGG.",
+	"Стикеры выключены.":                                                              "Stickers are disabled.",
+	"Такого стикера нет.":                                                             "This sticker does not exist.",
+	"Этот файл запрещён.":                                                             "This file is banned.",
+	"Удалить свой пост можно в течение часа.":                                         "You can delete your post only within an hour.",
+	"Это не ваш пост или cookie уже другой.":                                          "This is not your post, or your cookie has changed.",
+	"В треде уже есть ответы, удалить его может только модератор.":                    "The thread already has replies. Only a moderator can delete it.",
+	"Слишком много жалоб. Попробуйте через час.":                                      "Too many reports. Try again in an hour.",
+	"Причина: от 1 до 200 символов.":                                                  "The reason must have 1 to 200 characters.",
+	"Нет такой реакции.":                                                              "This reaction does not exist.",
+	"Запрос длиннее 120 символов.":                                                    "The search text is longer than 120 characters.",
+	"Поиск занял слишком много времени. Уточните запрос.":                             "The search took too long. Use a more specific text.",
+	"Файлы слишком большие.":                                                          "The files are too large.",
+	"Такой страницы нет. Возможно, тред удалён.":                                      "This page does not exist. The thread may have been deleted.",
+	"Недостаточно прав.":                                                              "You do not have access.",
+	"Введите капчу.":                                                                  "Solve the captcha.",
+	"Запрос прерван.":                                                                 "The request was cancelled.",
+	"Ошибка сервера. Попробуйте ещё раз.":                                             "Server error. Try again.",
+	"Не получилось":                                                                   "Something went wrong",
+	"Не найдено":                                                                      "Not found",
+	"Пост №%d":                                                                        "Post #%d",
+	"Жалоба":                                                                          "Report",
+
 	// Polls & URL video uploads
 	"Опрос": "Poll",
 	"#poll Вопрос | Вариант 1 | Вариант 2": "#poll Question | Option 1 | Option 2",
-	"Видео по ссылке (TikTok, Shorts, X)":  "Video from URL (TikTok, Shorts, X)",
+	"Видео по ссылке (TikTok, Shorts, X)":  "Video from a link (TikTok, Shorts, X)",
 	"Поворот": "Rotation",
 	"В посте может быть только один опрос.":                       "A post can have only one poll.",
 	"Укажите вопрос опроса.":                                      "Enter a poll question.",
-	"Вопрос опроса длиннее 200 символов.":                         "Poll question is longer than 200 characters.",
+	"Вопрос опроса длиннее 200 символов.":                         "The poll question is longer than 200 characters.",
 	"В опросе должно быть от 2 до 10 вариантов.":                  "A poll must have between 2 and 10 options.",
-	"Вариант опроса не может быть пустым.":                        "Poll option cannot be empty.",
-	"Вариант опроса длиннее 100 символов.":                        "Poll option is longer than 100 characters.",
+	"Вариант опроса не может быть пустым.":                        "A poll option cannot be empty.",
+	"Вариант опроса длиннее 100 символов.":                        "A poll option is longer than 100 characters.",
 	"Выберите вариант ответа.":                                    "Choose a poll option.",
-	"Вариант опроса не найден.":                                   "Poll option not found.",
-	"Загрузка видео по ссылке выключена.":                         "Video URL uploads are disabled.",
+	"Вариант опроса не найден.":                                   "This poll option does not exist.",
+	"Загрузка видео по ссылке выключена.":                         "Video uploads by link are disabled.",
 	"Поддерживаются только ссылки на TikTok, YouTube Shorts и X.": "Only TikTok, YouTube Shorts and X links are supported.",
-	"Недопустимый адрес ссылки.":                                  "Link address is not allowed.",
-	"Загрузка по ссылке недоступна на сервере.":                   "URL downloads are unavailable on the server.",
-	"Не удалось скачать видео по ссылке.":                         "Could not download video from the link.",
-	"Превышено время загрузки видео по ссылке.":                   "Video download timed out.",
+	"Сервер не скачивает файлы с этого адреса.":                   "The server does not download files from this address.",
+	"На сервере не настроено скачивание по ссылке.":               "The server is not set up to download from links.",
+	"Не удалось скачать видео по ссылке.":                         "Could not download the video from the link.",
+	"Видео по ссылке скачивалось слишком долго.":                  "The video took too long to download.",
 	"Поворот видео: 0, 90, 180 или 270 градусов.":                 "Video rotation must be 0, 90, 180 or 270 degrees.",
 }

@@ -123,7 +123,7 @@ async function submitAction(event, thread, removePost) {
       location.reload();
     }
   } catch {
-    status.textContent = tr('Не удалось получить ответ сервера.', 'No response from server.');
+    status.textContent = tr('Сервер не ответил.', 'The server did not respond.');
   } finally {
     button.disabled = false;
   }

@@ -11,7 +11,7 @@ import (
 func render(t testing.TB, p board.Post) string {
 	t.Helper()
 	var b strings.Builder
-	if err := body(p).Render(t.Context(), &b); err != nil {
+	if err := body(p).Render(WithLang(t.Context(), "ru"), &b); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()

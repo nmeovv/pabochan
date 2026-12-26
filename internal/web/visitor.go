@@ -53,10 +53,10 @@ func detectLang(r *http.Request) string {
 	}
 	accept := strings.ToLower(r.Header.Get("Accept-Language"))
 	enIdx, ruIdx := strings.Index(accept, "en"), strings.Index(accept, "ru")
-	if enIdx >= 0 && (ruIdx < 0 || enIdx < ruIdx) {
-		return "en"
+	if ruIdx >= 0 && (enIdx < 0 || ruIdx < enIdx) {
+		return "ru"
 	}
-	return "ru"
+	return "en"
 }
 
 func detectTheme(r *http.Request) string {
@@ -109,8 +109,8 @@ func (s *Server) setLang(w http.ResponseWriter, r *http.Request, _ *visitor) err
 		return err
 	}
 	lang := r.PostForm.Get("lang")
-	if lang != "en" {
-		lang = "ru"
+	if lang != "ru" {
+		lang = "en"
 	}
 	s.setCookie(w, langCookie, lang, 365*24*time.Hour)
 	back := r.PostForm.Get("back")
@@ -208,7 +208,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 	if status == http.StatusNotFound {
 		heading = "Не найдено"
 	}
-	_ = s.show(w, r, status, view.Message(s.page(v, heading), heading, text))
+	_ = s.show(w, r, status, view.Message(s.page(v, view.TranslateError(v.lang, heading)), heading, text))
 }
 
 func (s *Server) page(v *visitor, title string) view.Page {
