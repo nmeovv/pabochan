@@ -17,9 +17,8 @@ export function roomPlayer(screen, { problem, seek }) {
   let resting = false;
   let stoppedHere = false;
   let movedAt = -Infinity;
-  // Where our last command sent the player, until it gets there.
-  let target;
-  let last;
+  let awaited;
+  let lastReport;
   let sought = false;
   let settling = false;
   let retries = 0;
@@ -49,7 +48,7 @@ export function roomPlayer(screen, { problem, seek }) {
 
   function open() {
     ready = startWhenReady = false;
-    expect(position());
+    awaitPosition(position());
     const query = new URLSearchParams({
       autoplay: watching && !paused() ? 1 : 0, enablejsapi: 1, playsinline: 1, rel: 0, origin: location.origin, start: Math.floor(position()),
     });
@@ -67,17 +66,17 @@ export function roomPlayer(screen, { problem, seek }) {
     turn();
   }
 
-  function expect(time) {
+  function awaitPosition(time) {
     movedAt = performance.now();
-    target = time;
-    last = undefined;
+    awaited = time;
+    lastReport = undefined;
     sought = false;
     settling = true;
   }
 
   function moveTo() {
-    expect(position() + (paused() ? 0 : lead));
-    command('seekTo', target, true);
+    awaitPosition(position() + (paused() ? 0 : lead));
+    command('seekTo', awaited, true);
   }
 
   function catchUp(lag) {
@@ -89,13 +88,13 @@ export function roomPlayer(screen, { problem, seek }) {
     moveTo();
   }
 
-  function jumped(time) {
+  function trackTime(time) {
     const now = performance.now();
-    const step = last && time - last.time;
-    const jump = last && (step < -drift || step > (now - last.at) / 1000 + drift);
-    last = { time, at: now };
-    if (target === undefined) return jump;
-    if (Math.abs(time - target) <= drift) target = undefined;
+    const step = lastReport && time - lastReport.time;
+    const jump = lastReport && (step < -drift || step > (now - lastReport.at) / 1000 + drift);
+    lastReport = { time, at: now };
+    if (awaited === undefined) return jump;
+    if (Math.abs(time - awaited) <= drift) awaited = undefined;
     return false;
   }
 
@@ -111,7 +110,7 @@ export function roomPlayer(screen, { problem, seek }) {
       close();
       open();
     } else if (next !== item) {
-      expect(position());
+      awaitPosition(position());
       command(!watching || stoppedHere || paused() ? 'cueVideoById' : 'loadVideoById', room.video, position());
     } else if (paused() !== resting) {
       if (paused()) command('pauseVideo');
@@ -163,10 +162,11 @@ export function roomPlayer(screen, { problem, seek }) {
     }
     if (state !== undefined) frame.dataset.state = state;
     if (time === undefined) return;
-    if (jumped(time)) sought = true;
+    if (trackTime(time)) sought = true;
     if (frame.dataset.state !== '1' || paused() || left < drift) return;
     const lag = position() - time;
     if (Math.abs(lag) <= drift) {
+      awaited = undefined;
       sought = settling = false;
       retries = 0;
       return;

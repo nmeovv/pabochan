@@ -299,8 +299,9 @@ document.addEventListener('click', (event) => {
     event.preventDefault();
     openViewer(link);
   } else if (link.matches('.image-search a[href^="https://lens.google.com/"]')) {
-    event.preventDefault();
     const tab = open('', `lens-${Date.now()}`);
+    if (!tab) return;
+    event.preventDefault();
     import('./lens.js').then(({ upload }) => upload(link, tab)).catch(() => { tab.location = link.href; });
   } else if (link.dataset.quote && thread && quote(link.dataset.quote, link)) {
     event.preventDefault();

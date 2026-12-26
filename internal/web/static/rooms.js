@@ -186,17 +186,14 @@ export function setupRoom(el, fromServer) {
     dialog.append(queuePanel);
     close.hidden = false;
     if (quickAdd) quickAdd.hidden = false;
-    dialog.onclose = () => {
-      queueRows = 0;
-      panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
-    };
+    dialog.onclose = () => panel.querySelector('[data-open-queue]').focus({ preventScroll: true });
     close.onclick = () => dialog.close();
     dialog.onclick = (event) => {
       if (event.target === dialog) dialog.close();
     };
   }
   let queue = el.querySelector('[data-room-queue]');
-  let queueRows = 0;
+  let queueRows = queue.querySelectorAll('.queue li').length;
 
   function say(text, target = error) {
     target.textContent = text;

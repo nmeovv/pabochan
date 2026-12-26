@@ -190,6 +190,7 @@
   .queue-filter label:has(:checked) { color: var(--accent); }
   .queue-filter label:has(:focus-visible) { outline: 2px solid var(--accent); }
   .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] li:not([data-mine]),
+  .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] [data-own-shown],
   .queue-filter:has([value="all"]:checked) ~ [data-room-queue] .queue-mine-empty { display: none; }
   .in-room .queue-panel > [data-room-queue] { margin-top: 0; }
   .queue { padding: 0; list-style: none; }

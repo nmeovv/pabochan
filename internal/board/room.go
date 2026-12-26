@@ -86,6 +86,16 @@ type RoomView struct {
 	NeedSkip  int
 }
 
+func (v RoomView) OwnShown() int {
+	own := 0
+	for _, q := range v.Queue {
+		if q.Mine {
+			own++
+		}
+	}
+	return own
+}
+
 // Audience is who has the room open, seen by one visitor.
 type Audience struct {
 	Viewers  int
