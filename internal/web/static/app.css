@@ -586,6 +586,8 @@
   .captcha legend { color: var(--muted); font-size: 0.9rem; }
   .captcha label { grid-area: 1 / 2; }
   .captcha img { background: white; }
+  .captcha :is(a, button) { display: inline-flex; align-items: center; min-height: var(--control); }
+  .captcha audio { grid-column: 1 / -1; width: 100%; height: 40px; }
   .error { padding: 0.5rem 0.7rem; border: 1px solid; color: var(--danger); }
   input[type="file"] { width: 100%; padding: 0.5rem; border: 1px solid var(--field); }
   .uploads { width: 100%; display: grid; gap: 0.35rem; }

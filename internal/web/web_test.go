@@ -41,7 +41,10 @@ type solved struct{}
 func (solved) Issue() string                      { return "id" }
 func (solved) Verify(_, answer string) bool       { return answer == "ok" }
 func (solved) WriteImage(io.Writer, string) error { return nil }
-func (solved) WriteAudio(io.Writer, string) error { return nil }
+func (solved) WriteAudio(w io.Writer, _ string) error {
+	_, err := io.WriteString(w, "RIFF audio")
+	return err
+}
 
 type site struct {
 	t     *testing.T

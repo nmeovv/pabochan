@@ -365,6 +365,10 @@ try {
     );
     assert.equal(markupLabeled, true);
 
+    await page.route('**/captcha/*.png', route => route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
+    }));
     // Test captcha show/hide from JSON rejection responses (empty id hides, non-empty id populates src/href).
     const captchaState = await page.evaluate(async () => {
       const form = document.querySelector('dialog form[data-form]');
@@ -403,6 +407,33 @@ try {
       shown: { hidden: false, disabled: false, img: '/captcha/cap123.png', wav: '/captcha/cap123.wav', id: 'cap123' },
       cleared: { hidden: true, disabled: true },
     }, JSON.stringify(captchaState));
+
+    // A new picture keeps the text, and the captcha goes away when the server no longer asks for it.
+    const renewed = await page.evaluate(async () => {
+      const form = document.querySelector('dialog form[data-form]');
+      const box = form.querySelector('[data-captcha]');
+      const ids = ['cap456', ''];
+      const origFetch = window.fetch;
+      window.fetch = async (url, options) => new Response(options?.body
+        ? JSON.stringify({ error: 'Captcha required', captcha: 'cap123' })
+        : `<fieldset data-captcha><input name="captcha_id" value="${ids.shift()}"></fieldset>`);
+      try {
+        form.elements.body.value = 'kept';
+        form.elements.captcha.value = '123456';
+        form.requestSubmit();
+        await new Promise(r => setTimeout(r, 30));
+        const button = box.querySelector('button');
+        button.click();
+        await new Promise(r => setTimeout(r, 30));
+        const fresh = { id: form.elements.captcha_id.value, text: form.elements.body.value, hidden: box.hidden };
+        button.click();
+        await new Promise(r => setTimeout(r, 30));
+        return { fresh, gone: box.hidden };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    assert.deepEqual(renewed, { fresh: { id: 'cap456', text: 'kept', hidden: false }, gone: true }, JSON.stringify(renewed));
 
     // Test content-visibility: auto on 45 posts preserves find-in-page, #pN anchor, and jump-to-unread.
     await page.keyboard.press('Escape');

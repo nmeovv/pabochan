@@ -465,26 +465,24 @@ function markRead() {
 document.addEventListener('visibilitychange', markRead);
 document.addEventListener('scroll', markRead, { capture: true, passive: true });
 
+let captchaMod;
+function loadCaptcha() {
+  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, showCaptcha));
+}
+if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
+
 function showCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
   box.hidden = box.disabled = !id;
+  box.querySelector('audio')?.remove();
   if (!id) return;
+  loadCaptcha();
   box.querySelector('img').src = `/captcha/${id}.png`;
   box.querySelector('a').href = `/captcha/${id}.wav`;
   form.elements.captcha_id.value = id;
   form.elements.captcha.value = '';
 }
-
-// A captcha expires before a slow reader starts to write.
-document.addEventListener('error', async (event) => {
-  const box = event.target.closest?.('[data-captcha]');
-  if (!box || box.dataset.renewed) return;
-  box.dataset.renewed = '1';
-  const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
-  const id = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]')?.value;
-  if (id && !box.hidden) showCaptcha(box.closest('form'), id);
-}, true);
 
 // Keep name and icon across form.reset() and page reloads.
 function rememberIdentity(form) {

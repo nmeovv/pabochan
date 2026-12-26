@@ -373,6 +373,7 @@ templ captcha(f Form) {
 				href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
 			}
 		>{ tr(ctx, "Прослушать") }</a>
+		<button type="button" class="link" hidden>{ tr(ctx, "Другая картинка") }</button>
 		<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
 		<label>
 			{ tr(ctx, "Цифры") }

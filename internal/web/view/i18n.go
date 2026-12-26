@@ -271,6 +271,7 @@ var enStrings = map[string]string{
 	"Капча":                    "Captcha",
 	"Цифры с картинки":         "Digits from image",
 	"Прослушать":               "Listen",
+	"Другая картинка":          "New picture",
 	"Цифры":                    "Digits",
 	"Пост не отправлен":        "Post not sent",
 	"Файлы нужно выбрать заново.": "Please choose your files again.",
