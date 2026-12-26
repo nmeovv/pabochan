@@ -11,7 +11,10 @@ import (
 	"image"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -49,6 +52,11 @@ type Library struct {
 	downloads chan struct{}
 	jobs      *semaphore.Weighted
 	encodes   *semaphore.Weighted
+
+	// Tests replace DNS and yt-dlp.
+	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	lookPath    func(file string) (string, error)
+	runYTDLP    func(ctx context.Context, bin, dir string, args []string) (stderr string, err error)
 }
 
 func Open(root string) (*Library, error) {
@@ -58,6 +66,10 @@ func Open(root string) (*Library, error) {
 		pending:   make(chan struct{}, maxPending),
 		jobs:      semaphore.NewWeighted(parallelJobs),
 		encodes:   semaphore.NewWeighted(parallelEncodes),
+
+		lookupNetIP: net.DefaultResolver.LookupNetIP,
+		lookPath:    exec.LookPath,
+		runYTDLP:    execYTDLP,
 	}
 	if err := os.RemoveAll(l.TempDir()); err != nil {
 		return nil, err
@@ -80,17 +92,13 @@ type Staged struct {
 	dir  string
 }
 
-type StageOptions struct {
-	Rotate int
-}
-
 // Stage processes one upload by the current settings. The caller must Discard the result.
 func (l *Library) Stage(ctx context.Context, src io.Reader, name string, settings board.Settings) (*Staged, error) {
-	return l.StageWithOptions(ctx, src, name, settings, StageOptions{})
+	return l.stage(ctx, src, name, settings, 0)
 }
 
-func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) (*Staged, error) {
-	if !validRotation(opts.Rotate) {
+func (l *Library) stage(ctx context.Context, src io.Reader, name string, settings board.Settings, rotate int) (*Staged, error) {
+	if !validRotation(rotate) {
 		return nil, errInvalidRotate
 	}
 	select {
@@ -104,14 +112,14 @@ func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name stri
 		return nil, err
 	}
 	s := &Staged{lib: l, dir: dir}
-	if err := s.process(ctx, src, name, settings, opts); err != nil {
+	if err := s.process(ctx, src, name, settings, rotate); err != nil {
 		s.Discard()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) error {
+func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings, rotate int) error {
 	reader := bufio.NewReader(uploadReader{ctx, src})
 	head, err := reader.Peek(64)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -138,7 +146,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		return board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
 	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
-	converted, err := s.convert(ctx, spec, settings, size, opts.Rotate)
+	converted, err := s.convert(ctx, spec, settings, size, rotate)
 	if err != nil {
 		return err
 	}

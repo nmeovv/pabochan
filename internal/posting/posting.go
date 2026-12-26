@@ -33,9 +33,10 @@ func New(db *store.Store, library *media.Library, hub *live.Hub) *Service {
 type Upload struct {
 	Name    string
 	Spoiler bool
-	Rotate  int
 	URL     string
-	Open    func() (io.ReadCloser, error)
+	// Rotate turns only a video from URL.
+	Rotate int
+	Open   func() (io.ReadCloser, error)
 }
 
 // Check applies the rules that need no file work, so a visitor hears about them before a captcha is spent. Create runs it too.
@@ -271,26 +272,25 @@ func (s *Service) stageFile(ctx context.Context, u Upload, fromTelegram bool) (i
 	if fromTelegram && settings.TelegramMaxFileMB > 0 {
 		settings.MaxFileMB = settings.TelegramMaxFileMB
 	}
-	if u.URL != "" {
-		video, err := s.library.DownloadVideo(ctx, u.URL, settings.MaxFileMB)
-		if err != nil {
-			return 0, "", err
-		}
-		defer func() { _ = video.Close() }()
-		u.Name, u.Open = video.Name, video.Open
-	}
-	src, err := u.Open()
-	if err != nil {
-		return 0, "", err
-	}
-	defer func() { _ = src.Close() }()
-	staged, err := s.library.StageWithOptions(ctx, src, u.Name, settings, media.StageOptions{Rotate: u.Rotate})
+	staged, err := s.stageUpload(ctx, u, settings)
 	if err != nil {
 		return 0, "", err
 	}
 	defer staged.Discard()
 	id, err := s.store.SaveFile(ctx, staged.File, staged.Keep)
 	return id, staged.File.Name, err
+}
+
+func (s *Service) stageUpload(ctx context.Context, u Upload, settings board.Settings) (*media.Staged, error) {
+	if u.URL != "" {
+		return s.library.StageURL(ctx, u.URL, u.Rotate, settings)
+	}
+	src, err := u.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = src.Close() }()
+	return s.library.Stage(ctx, src, u.Name, settings)
 }
 
 func (s *Service) announce(ctx context.Context, removed []store.Removed) {

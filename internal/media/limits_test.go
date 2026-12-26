@@ -80,7 +80,7 @@ func TestDownloadCapacity(t *testing.T) {
 	for range cap(l.downloads) {
 		l.downloads <- struct{}{}
 	}
-	if _, err := l.DownloadVideo(t.Context(), "https://x.com/a/status/12345", 40); !errors.Is(err, ErrBusy) {
+	if _, err := l.downloadVideo(t.Context(), "https://x.com/a/status/12345", 40); !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
 }
