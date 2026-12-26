@@ -21,6 +21,10 @@ export function resume(media) {
 
 export function preview(link) {
   if (!link.matches(':hover') || document.querySelector('dialog.viewer')) return;
+  document.querySelectorAll('.media-preview').forEach((el) => {
+    el.pause?.();
+    el.remove();
+  });
   const media = mediaFor(link, true);
   media.className = 'media-preview';
   media.classList.toggle('left', link.getBoundingClientRect().left > innerWidth / 2);

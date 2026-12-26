@@ -273,7 +273,7 @@ function collapsePost(post) {
     writeStorage('hidden:' + post.id, '');
     post.querySelector('.post-content').hidden = false;
     show.remove();
-    post.querySelector('.actions').focus({ preventScroll: true });
+    post.querySelector('.actions')?.focus({ preventScroll: true });
   };
   return show;
 }
