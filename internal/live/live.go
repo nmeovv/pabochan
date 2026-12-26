@@ -86,19 +86,21 @@ func (h *Hub) drop(threadID int64, sub *subscriber) {
 // Posted shares one render among readers of each language.
 func (h *Hub) Posted(p board.Post) {
 	h.mu.Lock()
-	languages := map[string]string{}
+	languages := map[string]Event{}
 	for sub := range h.threads[p.ThreadID] {
-		languages[sub.lang] = ""
+		languages[sub.lang] = Event{}
 	}
 	h.mu.Unlock()
 	for lang := range languages {
-		languages[lang] = h.render(p, lang)
+		if html := h.render(p, lang); html != "" {
+			languages[lang] = Posted(p.ID, html)
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.threads[p.ThreadID] {
-		if html := languages[sub.lang]; html != "" {
-			h.offer(p.ThreadID, sub, Posted(p.ID, html))
+		if event := languages[sub.lang]; event.Name != "" {
+			h.offer(p.ThreadID, sub, event)
 		}
 	}
 }

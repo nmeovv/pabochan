@@ -40,6 +40,7 @@ export function preview(target) {
   const listeners = new AbortController();
   const { signal } = listeners;
   const close = closePreview = () => {
+    if (closePreview === close) closePreview = undefined;
     listeners.abort();
     media.pause?.();
     media.remove();
@@ -111,14 +112,16 @@ export function expand(link) {
   pos.className = 'viewer-count';
   pos.hidden = links.length < 2;
   source.after(pos);
+  const observer = new ResizeObserver(fit);
   function show(next) {
     if (!links[next]) return;
     index = next;
+    observer.disconnect();
     media?.pause?.();
     media?.remove();
     media = mediaFor(links[index]);
     angle = 0;
-    new ResizeObserver(fit).observe(media);
+    observer.observe(media);
     source.href = links[index].href;
     pos.textContent = `${index + 1} / ${links.length}`;
     viewer.append(media);
@@ -155,7 +158,10 @@ export function expand(link) {
   viewer.addEventListener('click', (event) => {
     if (!event.target.closest('button, a, video, audio')) viewer.close();
   });
-  viewer.addEventListener('close', () => media.pause?.());
+  viewer.addEventListener('close', () => {
+    observer.disconnect();
+    media.pause?.();
+  });
   let touchX = 0;
   viewer.addEventListener('touchstart', (e) => { touchX = e.touches[0]?.clientX ?? 0; }, { passive: true });
   viewer.addEventListener('touchend', (e) => {

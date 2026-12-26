@@ -69,7 +69,7 @@ function resizable(grip) {
     const width = Math.max(200, start.right - Math.max(0, event.clientX + start.x));
     dialog.style.width = `${width}px`;
     dialog.style.right = 'auto';
-    dialog.style.left = `${start.right - dialog.offsetWidth}px`;
+    dialog.style.left = `${start.right - width}px`;
   };
   grip.onlostpointercapture = () => writeStorage('room-width', dialog.style.width);
   grip.ondblclick = () => {
