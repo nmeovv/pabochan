@@ -1,5 +1,5 @@
 import { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog } from './ui.js';
-import { showReactions } from './reactions.js';
+import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
 let pickersMod;
@@ -537,7 +537,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       error.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value) {
+    if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value && !form.elements.video_url?.value.trim()) {
       error.textContent = tr('Напишите текст, выберите стикер или приложите файл.', 'Write a message, pick a sticker or attach a file.');
       error.hidden = false;
       form.elements.body.focus();
@@ -613,6 +613,7 @@ if (thread && 'live' in thread.dataset) {
       ...rooms?.setupRoom(room, fromServer),
       onPost: insertPost,
       onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
+      onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
       onRemoved: removePost,
     });
   });

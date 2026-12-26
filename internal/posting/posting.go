@@ -32,6 +32,7 @@ func New(db *store.Store, library *media.Library, hub *live.Hub) *Service {
 type Upload struct {
 	Name    string
 	Spoiler bool
+	Rotate  int
 	Open    func() (io.ReadCloser, error)
 }
 
@@ -53,6 +54,13 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 	}
 	if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, mediaCount); err != nil {
 		return board.Post{}, err
+	}
+	if s.store.Settings().Polls {
+		cleanBody, poll, err := board.ParsePoll(n.Body)
+		if err != nil {
+			return board.Post{}, err
+		}
+		n.Body, n.Poll = cleanBody, poll
 	}
 	if err := board.CheckIcon(n.Icon); err != nil {
 		return board.Post{}, err
@@ -106,7 +114,11 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 		n.Files = append(n.Files, store.Attachment{FileID: id, Name: name, Spoiler: u.Spoiler})
 	}
 	if note != nil {
-		if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, mediaCount); err != nil {
+		contentCount := mediaCount
+		if n.Poll != nil {
+			contentCount++
+		}
+		if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, contentCount); err != nil {
 			return board.Post{}, err
 		}
 	}
@@ -133,6 +145,18 @@ func (s *Service) React(ctx context.Context, postID int64, poster []byte, emoji 
 		return board.Post{}, err
 	}
 	s.hub.Reacted(post)
+	return post, nil
+}
+
+func (s *Service) VotePoll(ctx context.Context, postID, optionID int64, actor []byte) (board.Post, error) {
+	if err := s.store.VotePoll(ctx, postID, optionID, actor); err != nil {
+		return board.Post{}, err
+	}
+	post, err := s.store.Post(ctx, postID)
+	if err != nil {
+		return board.Post{}, err
+	}
+	s.hub.PollVoted(post)
 	return post, nil
 }
 
@@ -217,7 +241,7 @@ func (s *Service) stageFile(ctx context.Context, u Upload, fromTelegram bool) (i
 		return 0, "", err
 	}
 	defer func() { _ = src.Close() }()
-	staged, err := s.library.Stage(ctx, src, u.Name, settings)
+	staged, err := s.library.StageWithOptions(ctx, src, u.Name, settings, media.StageOptions{Rotate: u.Rotate})
 	if err != nil {
 		return 0, "", err
 	}

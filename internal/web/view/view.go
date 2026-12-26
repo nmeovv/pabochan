@@ -92,6 +92,10 @@ type Form struct {
 	IsStaff     bool
 	Files       bool
 	AudioVideo  bool
+	URLUploads  bool
+	Polls       bool
+	VideoURL    string
+	VideoRotate int
 	MaxFileMB   int
 	Compact     bool
 	Error       string

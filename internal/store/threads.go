@@ -197,6 +197,15 @@ func (s *Store) fillPosts(ctx context.Context, posts []board.Post) error {
 			p.Reactions = append(p.Reactions, c)
 		}
 	}
+	if s.Settings().Polls {
+		polls, err := s.loadPolls(ctx, s.pool, ids)
+		if err != nil {
+			return err
+		}
+		for postID, poll := range polls {
+			index[postID].Poll = poll
+		}
+	}
 	files, err := list[struct {
 		PostID int64
 		board.File

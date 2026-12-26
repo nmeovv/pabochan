@@ -112,6 +112,14 @@ func (h *Hub) Reacted(p board.Post) {
 	h.send(p.ThreadID, Event{Name: "reactions", Data: string(data)})
 }
 
+func (h *Hub) PollVoted(p board.Post) {
+	if p.Poll == nil {
+		return
+	}
+	data, _ := json.Marshal(map[string]any{"id": p.ID, "poll": p.Poll})
+	h.send(p.ThreadID, Event{Name: "poll", Data: string(data)})
+}
+
 func (h *Hub) Removed(threadID, postID int64) {
 	h.send(threadID, Event{Name: "removed", Data: strconv.FormatInt(postID, 10)})
 }
