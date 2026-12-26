@@ -97,7 +97,8 @@ try {
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
   await host.waitForTimeout(300);
   assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'host seek snapped back');
-  assert.ok(Number(await host.locator('[data-room-panel]').getAttribute('data-elapsed')) >= 89, 'host seek did not update server time');
+  await host.waitForFunction(() => Number(document.querySelector('[data-room-panel]').dataset.elapsed) >= 89);
+  assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'the answer of the server moved the host');
 
   const guest = await visitor({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await guest.goto(room);

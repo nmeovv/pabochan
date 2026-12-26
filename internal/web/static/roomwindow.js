@@ -1,5 +1,5 @@
+import { movable } from './movable.js';
 import { tr, openDialog, readStorage, writeStorage } from './ui.js';
-import { movable } from './composer.js';
 
 let menu;
 let opener;

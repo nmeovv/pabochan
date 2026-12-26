@@ -346,6 +346,10 @@ templ amount(name, text string, value, low, high int) {
 	<label>{ text } <input type="number" name={ name } required min={ fmt.Sprint(low) } max={ fmt.Sprint(high) } value={ fmt.Sprint(value) }/></label>
 }
 
+templ setting(key, text string, value int) {
+	@amount(key, text, value, board.SettingRange(key).Low, board.SettingRange(key).High)
+}
+
 templ Settings(p Page, s board.Settings, message string) {
 	@staffPage(p, "Настройки сайта") {
 		<form class="narrow" method="post" action="/staff/settings">
@@ -358,8 +362,8 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("icons", "Иконки групп в постах", s.Icons)
 			@check("captcha", "Капча", s.Captcha)
 			@check("adaptive_captcha", "Показывать капчу только подозрительным посетителям, а при массовой атаке всем. Нужна включённая капча", s.AdaptiveCaptcha)
-			@amount("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits, 10, 1000)
-			@amount("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval, 0, 3600)
+			@setting("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits)
+			@setting("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval)
 			@check("reply_limit", "Не больше трёх ответов в секунду от одного человека", s.ReplyLimit)
 			@check("telegram_previews", "Превью ссылок при отправке в Telegram", s.TelegramPreviews)
 			@check("players", "Превью X, Imgur, YouTube и Spotify в постах", s.Players)
@@ -371,20 +375,20 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("live", "Показывать новые посты в треде без обновления страницы", s.Live)
 			@check("rooms", "Комнаты для общего просмотра YouTube. Нужен YOUTUBE_API_KEY", s.Rooms)
 			@check("room_playlists", "Ведущий комнаты может загружать плейлисты YouTube", s.RoomPlaylists)
-			@amount("room_hours", "Через сколько часов удалять комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours, 1, 720)
-			@amount("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail, 10, 1000)
+			@setting("room_hours", "Через сколько часов удалять комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours)
+			@setting("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail)
 			<h2>Файлы</h2>
 			@check("uploads", "Принимать файлы", s.Uploads)
 			@check("url_uploads", "Загрузка видео по ссылке (TikTok, YouTube Shorts, X)", s.URLUploads)
 			@check("audio_video", "Принимать видео и аудио", s.AudioVideo)
-			@amount("max_file_mb", "Размер одного файла, МБ", s.MaxFileMB, 1, 90)
-			@amount("telegram_max_file_mb", "Размер файла из Telegram, МБ", s.TelegramMaxFileMB, 1, 2000)
+			@setting("max_file_mb", "Размер одного файла, МБ", s.MaxFileMB)
+			@setting("telegram_max_file_mb", "Размер файла из Telegram, МБ", s.TelegramMaxFileMB)
 			@check("similar_bans", "Запрещать похожие копии заблокированных картинок", s.SimilarBans)
 			@check("compress_images", "Сжимать картинки. GIF не меняются, прозрачные только уменьшаются", s.CompressImages)
-			@amount("max_image_side", "Длинная сторона сжатой картинки, пикселей", s.MaxImageSide, 640, 8000)
-			@amount("image_quality", "Качество JPEG", s.ImageQuality, 50, 95)
+			@setting("max_image_side", "Длинная сторона сжатой картинки, пикселей", s.MaxImageSide)
+			@setting("image_quality", "Качество JPEG", s.ImageQuality)
 			@check("compress_video", "Сжимать видео в MP4 (H.264). Заметно нагружает процессор", s.CompressVideo)
-			@amount("max_video_side", "Длинная сторона сжатого видео, пикселей", s.MaxVideoSide, 480, 3840)
+			@setting("max_video_side", "Длинная сторона сжатого видео, пикселей", s.MaxVideoSide)
 			<h2>Telegram</h2>
 			@check("stickers", "Стикеры из Telegram", s.Stickers)
 			<label>

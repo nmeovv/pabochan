@@ -210,25 +210,11 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 		MaxFileMB:  settings.MaxFileMB,
 		Stamp:      s.hasher.Stamp(time.Now()),
 	}
-	if f.IsStaff {
-		return f, nil
+	var err error
+	if f.CaptchaID, err = s.admission.challenge(ctx, v, b, threadID == 0); err != nil {
+		return nil, err
 	}
-	f.NeedCaptcha = settings.Captcha
-	challenged := false
-	if settings.Adaptive() {
-		challenged, f.NeedCaptcha = s.risk.state(v)
-	}
-	if f.NeedCaptcha && v.poster != nil {
-		has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
-		if err != nil {
-			return nil, err
-		}
-		f.NeedCaptcha = !has
-	}
-	f.NeedCaptcha = f.NeedCaptcha || challenged
-	if f.NeedCaptcha {
-		f.CaptchaID = s.Captcha.Issue()
-	}
+	f.NeedCaptcha = f.CaptchaID != ""
 	return f, nil
 }
 
@@ -284,7 +270,7 @@ func (s *Server) postActions(w http.ResponseWriter, r *http.Request, v *visitor)
 		return err
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	page := s.page(v, view.TranslateError(v.lang, fmt.Sprintf("Пост №%d", p.ID)))
+	page := s.page(v, view.Translate(v.lang, fmt.Sprintf("Пост №%d", p.ID)))
 	if r.URL.Query().Has("menu") {
 		return s.show(w, r, http.StatusOK, view.PostActionForms(page, p, t, canDelete))
 	}

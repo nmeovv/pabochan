@@ -39,6 +39,8 @@ type visitor struct {
 	theme  string
 	// framed is set inside the room window, where the site header would repeat.
 	framed bool
+	// newcomer came without a poster cookie and got one with this request.
+	newcomer bool
 	// attempt is set once the captcha rules let a post through.
 	attempt *attempt
 }
@@ -188,7 +190,7 @@ func explain(ctx context.Context, err error) (int, string) {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err error) {
 	status, text := explain(r.Context(), err)
 	if v != nil {
-		text = view.TranslateError(v.lang, text)
+		text = view.Translate(v.lang, text)
 	}
 	if status == http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
@@ -208,7 +210,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 	if status == http.StatusNotFound {
 		heading = "Не найдено"
 	}
-	_ = s.show(w, r, status, view.Message(s.page(v, view.TranslateError(v.lang, heading)), heading, text))
+	_ = s.show(w, r, status, view.Message(s.page(v, view.Translate(v.lang, heading)), heading, text))
 }
 
 func (s *Server) page(v *visitor, title string) view.Page {

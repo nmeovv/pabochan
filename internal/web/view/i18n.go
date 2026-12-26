@@ -39,8 +39,8 @@ func tr(ctx context.Context, ru string) string {
 
 var digits = regexp.MustCompile(`\d+`)
 
-// TranslateError turns the Russian text of an error into English when lang is "en".
-func TranslateError(lang, msg string) string {
+// Translate turns a Russian text made in Go code into English when lang is "en".
+func Translate(lang, msg string) string {
 	if lang != "en" {
 		return msg
 	}

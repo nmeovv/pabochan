@@ -44,7 +44,11 @@ func (a RoomActor) hosts(host []byte) bool { return host != nil && bytes.Equal(a
 
 func (a RoomActor) moderates() bool { return a.Staff.RoleOn(board.RoomsSlug) >= board.Moderator }
 
-func (s *Store) roomQuery(archived string) string {
+func (s *Store) roomQuery(archived bool) string {
+	state := "IS NULL"
+	if archived {
+		state = "IS NOT NULL"
+	}
 	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds,
 		r.paused_at IS NOT NULL AS paused, r.idle, r.active_at,
 		` + s.visibleText("op.author") + ` AS host, op.tripcode AS host_trip,
@@ -61,7 +65,7 @@ func (s *Store) roomQuery(archived string) string {
 			WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)
 		) queue
 		LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing'
-		WHERE t.archived_at ` + archived
+		WHERE t.archived_at ` + state
 }
 
 const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine, q.prev_id, q.next_id FROM (
@@ -79,13 +83,13 @@ const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcod
 	ORDER BY q.turn, q.last NULLS FIRST, q.position, q.id`
 
 func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
-	return list[board.Room](ctx, s.pool, s.roomQuery("IS NULL")+` ORDER BY r.id DESC`)
+	return list[board.Room](ctx, s.pool, s.roomQuery(false)+` ORDER BY r.id DESC`)
 }
 
 func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor) (board.RoomView, error) {
 	var v board.RoomView
 	var err error
-	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery("IS NULL")+` AND r.id = $1`, id); err != nil {
+	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery(false)+` AND r.id = $1`, id); err != nil {
 		return v, err
 	}
 	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue+` LIMIT $3`, id, by.Poster, board.RoomQueueRenderLimit); err != nil {
@@ -539,7 +543,7 @@ func (s *Store) hostTx(ctx context.Context, id int64, by RoomActor, act func(pgx
 }
 
 func (s *Store) ArchivedRooms(ctx context.Context) ([]board.Room, error) {
-	return list[board.Room](ctx, s.pool, s.roomQuery("IS NOT NULL")+` ORDER BY t.archived_at DESC LIMIT $1`, board.CatalogSize)
+	return list[board.Room](ctx, s.pool, s.roomQuery(true)+` ORDER BY t.archived_at DESC LIMIT $1`, board.CatalogSize)
 }
 
 // RoomVideos lists what an archived room has played and what was still waiting.

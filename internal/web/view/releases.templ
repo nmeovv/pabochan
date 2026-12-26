@@ -200,7 +200,7 @@ templ StaffReleases(p Page, s board.ReleaseSettings, artists []board.ReleaseArti
 			@check("releases_home", "Ближайшие релизы на главной", s.ReleasesHome)
 			@check("release_covers", "Скачивать обложки и хранить у себя", s.ReleaseCovers)
 			@check("release_new_artists", "Сразу включать артистов, которые впервые появились в источнике", s.ReleaseNewArtists)
-			@amount("release_hours", "Часов между проверками", s.ReleaseHours, 1, 168)
+			@setting("release_hours", "Часов между проверками", s.ReleaseHours)
 			<p class="hint">После первой загрузки проверка скачивает только новые и изменённые записи.</p>
 			<button>Сохранить</button>
 		</form>

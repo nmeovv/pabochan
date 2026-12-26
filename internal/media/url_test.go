@@ -28,13 +28,13 @@ func TestParseVideoURL(t *testing.T) {
 		{"https://mobile.twitter.com/user/statuses/1800000000000000002", "https://x.com/i/status/1800000000000000002", "x.com"},
 	}
 	for _, tc := range valid {
-		canonical, host, name, err := ParseVideoURL(tc.raw)
+		canonical, host, name, err := parseVideoURL(tc.raw)
 		if err != nil {
-			t.Errorf("ParseVideoURL(%q): unexpected error: %v", tc.raw, err)
+			t.Errorf("parseVideoURL(%q): unexpected error: %v", tc.raw, err)
 			continue
 		}
 		if canonical != tc.canonical || host != tc.host || name == "" {
-			t.Errorf("ParseVideoURL(%q) = (%q, %q, %q), want (%q, %q, non-empty)", tc.raw, canonical, host, name, tc.canonical, tc.host)
+			t.Errorf("parseVideoURL(%q) = (%q, %q, %q), want (%q, %q, non-empty)", tc.raw, canonical, host, name, tc.canonical, tc.host)
 		}
 	}
 
@@ -53,10 +53,10 @@ func TestParseVideoURL(t *testing.T) {
 		"--exec=whoami https://x.com/a/status/1",
 	}
 	for _, raw := range invalid {
-		if _, _, _, err := ParseVideoURL(raw); err == nil {
-			t.Errorf("ParseVideoURL(%q): expected error", raw)
+		if _, _, _, err := parseVideoURL(raw); err == nil {
+			t.Errorf("parseVideoURL(%q): expected error", raw)
 		} else if _, ok := errors.AsType[board.Invalid](err); !ok {
-			t.Errorf("ParseVideoURL(%q): err=%v, want board.Invalid", raw, err)
+			t.Errorf("parseVideoURL(%q): err=%v, want board.Invalid", raw, err)
 		}
 	}
 }

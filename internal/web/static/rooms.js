@@ -1,8 +1,7 @@
+import { roomPlayer } from './roomplayer.js';
 import { formatDuration, readStorage, tr, writeStorage } from './ui.js';
 
-const origin = 'https://www.youtube-nocookie.com';
 const refreshSpread = 400;
-const drift = 3;
 
 export function setupYouTubeSearch() {
   const looksLikeLink = (text) => /^(?:https?:\/\/|www\.|youtube(?:-nocookie)?\.com\/|youtu\.be\/)/i.test(text);
@@ -193,117 +192,32 @@ export function setupRoom(el, fromServer) {
     };
   }
   let queue = el.querySelector('[data-room-queue]');
-  let readAt = performance.now();
-  let frame;
-  let item;
-  let greeting;
-  let watching = false;
-  let resting = false;
-  let stoppedHere = false;
-  let movedAt = -Infinity;
-
-  const paused = () => 'paused' in panel.dataset;
-  const isHost = () => 'host' in panel.dataset;
-  const position = () => Number(panel.dataset.elapsed) + (paused() ? 0 : (performance.now() - readAt) / 1000);
 
   function say(text, target = error) {
     target.textContent = text;
     target.hidden = !text;
   }
 
-  function tell(message) {
-    frame?.contentWindow?.postMessage(JSON.stringify({ id: 'room', channel: 'widget', ...message }), origin);
-  }
-  const command = (func, ...args) => tell({ event: 'command', func, args });
-
-  function closePlayer() {
-    clearInterval(greeting);
-    frame?.remove();
-    frame = null;
-  }
-
-  function openPlayer() {
-    const query = new URLSearchParams({
-      autoplay: paused() ? 0 : 1, enablejsapi: 1, playsinline: 1, rel: 0, origin: location.origin, start: Math.floor(position()),
-    });
-    frame = document.createElement('iframe');
-    frame.src = `${origin}/embed/${panel.dataset.video}?${query}`;
-    frame.title = tr('Плеер YouTube', 'YouTube player');
-    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    // The player answers only after its own script is ready.
-    greeting = setInterval(() => {
-      tell({ event: 'listening' });
-      command('addEventListener', 'onError');
-    }, 500);
-    screen.append(frame);
-  }
-
-  function moveTo() {
-    movedAt = performance.now();
-    command('seekTo', position(), true);
-  }
-
-  function follow(jumped = false) {
-    const button = panel.querySelector('[data-watch]');
-    if (button) button.hidden = watching;
-    if (!watching) return;
-    const next = panel.dataset.item;
-    if (!panel.dataset.video) {
-      closePlayer();
-    } else if (!frame) {
-      openPlayer();
-    } else if (next !== item) {
-      movedAt = performance.now();
-      command(stoppedHere || paused() ? 'cueVideoById' : 'loadVideoById', panel.dataset.video, position());
-    } else if (paused() !== resting) {
-      if (paused()) command('pauseVideo');
-      else if (!stoppedHere) command('playVideo');
-      moveTo();
-    } else if (jumped) {
-      moveTo();
-    }
-    if (next !== item) say('');
-    item = next;
-    resting = paused();
-  }
-
-  addEventListener('message', (event) => {
-    if (!frame || event.origin !== origin || event.source !== frame.contentWindow) return;
-    let data;
-    try {
-      data = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-    clearInterval(greeting);
-    if (data.event === 'onError') {
-      say(tr('YouTube не показывает это видео здесь. Откройте его по ссылке «YouTube» под плеером.', 'YouTube does not play this video here. Use the YouTube link under the player.'));
-      return;
-    }
-    const { playerState: state, currentTime: time } = data.info ?? {};
-    const left = Number(panel.dataset.seconds) - position();
-    if (state === 1) stoppedHere = false;
-    // The player also reports a pause right before the end.
-    else if (state === 2 && !paused() && left > 2) stoppedHere = true;
-    if (state !== undefined) frame.dataset.state = state;
-    if (time === undefined || frame.dataset.state !== '1' || paused() || left < drift) return;
-    if (Math.abs(time - position()) > drift && performance.now() - movedAt > 5000) {
-      if (isHost()) {
-        const target = Math.max(0, Math.min(Math.floor(time), Number(panel.dataset.seconds)));
-        panel.dataset.elapsed = target;
-        readAt = performance.now();
-        movedAt = performance.now();
-        fetch(`/rooms/${el.dataset.room}/control`, {
-          method: 'POST',
-          body: new URLSearchParams({ control: 'seek', seconds: target }),
-          headers: { Accept: 'application/json' },
-        }).catch(() => {});
-      } else {
-        moveTo();
-      }
-    }
+  const player = roomPlayer(screen, {
+    problem: say,
+    seek: (seconds) => {
+      fetch(`/rooms/${el.dataset.room}/control`, {
+        method: 'POST',
+        body: new URLSearchParams({ control: 'seek', seconds }),
+        headers: { Accept: 'application/json' },
+      }).catch(() => {});
+    },
   });
+
+  function showWatchButton() {
+    const button = panel.querySelector('[data-watch]');
+    if (button) button.hidden = player.watching;
+  }
+
+  function watch() {
+    player.watch();
+    showWatchButton();
+  }
 
   let loading = false;
   let stale = false;
@@ -323,7 +237,6 @@ export function setupRoom(el, fromServer) {
       if (!response.ok) return;
       const [nextPanel, nextQueue] = fromServer(await response.text()).children;
       const { key } = document.activeElement.dataset;
-      const prevPos = position();
       panel.replaceWith(nextPanel);
       const scrollTop = queue.scrollTop;
       queue.replaceWith(nextQueue);
@@ -332,9 +245,9 @@ export function setupRoom(el, fromServer) {
       queuePanel.querySelector('[data-queue-total]').textContent = count.textContent;
       queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.dataset.own ?? nextQueue.querySelectorAll('li[data-mine]').length;
       [panel, queue] = [nextPanel, nextQueue];
-      readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-      follow(Math.abs(position() - prevPos) > drift);
+      player.update(panel.dataset);
+      showWatchButton();
     } catch {
     } finally {
       loading = false;
@@ -350,9 +263,7 @@ export function setupRoom(el, fromServer) {
       if (dialog.showModal && !dialog.open) dialog.showModal();
       return;
     }
-    if (!event.target.closest('[data-watch]')) return;
-    watching = true;
-    follow();
+    if (event.target.closest('[data-watch]')) watch();
   });
 
   el.addEventListener('submit', async (event) => {
@@ -393,14 +304,14 @@ export function setupRoom(el, fromServer) {
   });
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  player.update(panel.dataset);
   if ('framed' in document.body.dataset) {
-    watching = true;
+    watch();
     document.addEventListener('click', (event) => {
       const link = event.target.closest('a[href]');
       if (link && !link.target && link.pathname !== location.pathname) link.target = '_top';
     }, true);
   }
-  follow();
 
   return {
     onRoom: () => { timer ??= setTimeout(refresh, Math.random() * refreshSpread); },

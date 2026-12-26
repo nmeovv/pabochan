@@ -477,6 +477,18 @@ func TestSettingsPage(t *testing.T) {
 	if p := visitor.form("/staff/settings", "live", "1"); p.status != http.StatusForbidden {
 		t.Errorf("a visitor changed settings: %d", p.status)
 	}
+	forms := admin.get("/staff/settings").body + admin.get("/staff/releases").body
+	raw, _ := json.Marshal(board.DefaultSettings())
+	var keys map[string]any
+	_ = json.Unmarshal(raw, &keys)
+	for key := range keys {
+		if !strings.Contains(forms, `name="`+key+`"`) {
+			t.Errorf("no input for %s, so saving the form resets it", key)
+		}
+	}
+	if strings.Contains(forms, `max="0"`) {
+		t.Error("a number has no range")
+	}
 	fields := []string{
 		"pass_credits", "20", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
 		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "48", "telegram", "off",

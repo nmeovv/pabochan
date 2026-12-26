@@ -56,11 +56,20 @@ var (
 	runYTDLP = execYTDLP
 )
 
-func ValidRotation(deg int) bool {
+func validRotation(deg int) bool {
 	return deg == 0 || deg == 90 || deg == 180 || deg == 270
 }
 
-func ParseVideoURL(raw string) (canonicalURL, host, name string, err error) {
+// CheckVideoURL applies the rules that need no download.
+func CheckVideoURL(raw string, rotate int) error {
+	if !validRotation(rotate) {
+		return errInvalidRotate
+	}
+	_, _, _, err := parseVideoURL(raw)
+	return err
+}
+
+func parseVideoURL(raw string) (canonicalURL, host, name string, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || utf8.RuneCountInString(raw) > maxVideoURL {
 		return "", "", "", errBadVideoURL
@@ -152,7 +161,7 @@ func (d *Downloaded) Close() error {
 }
 
 func (l *Library) DownloadVideo(ctx context.Context, rawURL string, maxMB int) (*Downloaded, error) {
-	canonicalURL, host, name, err := ParseVideoURL(rawURL)
+	canonicalURL, host, name, err := parseVideoURL(rawURL)
 	if err != nil {
 		return nil, err
 	}

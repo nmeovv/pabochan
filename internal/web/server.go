@@ -60,7 +60,7 @@ type Server struct {
 	searches    *limiter
 	logins      *limiter
 	lookups     *limiter
-	risk        *risk
+	admission   *admission
 	cache       fragments
 	builds      *gate
 	players     previewCache
@@ -69,9 +69,10 @@ type Server struct {
 // New builds the HTTP handler.
 func New(d Deps) (http.Handler, error) {
 	builds := newGate(parallelBuilds, buildQueue)
+	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
 		Deps:        d,
-		hasher:      identity.NewHasher(d.Config.Secret),
+		hasher:      hasher,
 		resolver:    identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
 		previews:    newLimiter(500*time.Millisecond, 40),
 		covers:      newLimiter(100*time.Millisecond, 80),
@@ -82,7 +83,7 @@ func New(d Deps) (http.Handler, error) {
 		captchas:    newLimiter(500*time.Millisecond, 30),
 		logins:      newLimiter(30*time.Second, 5),
 		lookups:     newLimiter(10*time.Second, 10),
-		risk:        newRisk(),
+		admission:   &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
 		cache:       fragments{builds: builds},
 		builds:      builds,
 		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},

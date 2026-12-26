@@ -22,7 +22,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) || utf8.RuneCountInString(q) > 120 {
 		return board.Invalid("Запрос длиннее 120 символов.")
 	}
-	p := s.page(v, view.TranslateError(v.lang, "Поиск"))
+	p := s.page(v, view.Translate(v.lang, "Поиск"))
 	scope := values.Get("scope")
 	if scope == "" {
 		scope = board.All

@@ -3,7 +3,10 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -76,24 +79,58 @@ func DefaultSettings() Settings {
 
 func (s Settings) Adaptive() bool { return s.Captcha && s.AdaptiveCaptcha }
 
+// Range is the allowed span of a number. The admin form and Validate share it.
+type Range struct {
+	name      string
+	Low, High int
+}
+
+var settingRanges = map[string]Range{
+	"pass_credits":         {"Ответов на одну капчу", 10, 1000},
+	"thread_interval":      {"Пауза между тредами", 0, 3600},
+	"thread_tail":          {"Ответов на странице треда", 10, 1000},
+	"room_hours":           {"Часов до удаления пустой комнаты", 1, 720},
+	"max_file_mb":          {"Размер файла", 1, 90},
+	"telegram_max_file_mb": {"Размер файла из Telegram", 1, 2000},
+	"max_image_side":       {"Сторона картинки", 640, 8000},
+	"image_quality":        {"Качество JPEG", 50, 95},
+	"max_video_side":       {"Сторона видео", 480, 3840},
+	"release_hours":        {"Часов между проверками релизов", 1, 168},
+}
+
+// SettingRange looks a number up by its JSON name.
+func SettingRange(key string) Range { return settingRanges[key] }
+
+// ReadForm fills the fields of a settings struct from inputs named like their JSON keys. Embedded groups have forms of their own.
+func ReadForm(get func(string) string, into any) {
+	v := reflect.ValueOf(into).Elem()
+	for i := range v.NumField() {
+		key, field := v.Type().Field(i).Tag.Get("json"), v.Field(i)
+		if key == "" {
+			continue
+		}
+		text := NormalizeLine(get(key))
+		switch field.Kind() {
+		case reflect.Bool:
+			field.SetBool(text == "1")
+		case reflect.Int:
+			n, err := strconv.Atoi(text)
+			if err != nil {
+				n = -1
+			}
+			field.SetInt(int64(n))
+		case reflect.String:
+			field.SetString(text)
+		}
+	}
+}
+
 func (s Settings) Validate() error {
-	for _, rule := range []struct {
-		name             string
-		value, low, high int
-	}{
-		{"Ответов на одну капчу", s.PassCredits, 10, 1000},
-		{"Пауза между тредами", s.ThreadInterval, 0, 3600},
-		{"Ответов на странице треда", s.ThreadTail, 10, 1000},
-		{"Часов до удаления пустой комнаты", s.RoomHours, 1, 720},
-		{"Размер файла", s.MaxFileMB, 1, 90},
-		{"Размер файла из Telegram", s.TelegramMaxFileMB, 1, 2000},
-		{"Сторона картинки", s.MaxImageSide, 640, 8000},
-		{"Качество JPEG", s.ImageQuality, 50, 95},
-		{"Сторона видео", s.MaxVideoSide, 480, 3840},
-		{"Часов между проверками релизов", s.ReleaseHours, 1, 168},
-	} {
-		if rule.value < rule.low || rule.value > rule.high {
-			return Invalid(fmt.Sprintf("%s: от %d до %d.", rule.name, rule.low, rule.high))
+	fields := s.fields()
+	for _, key := range slices.Sorted(maps.Keys(settingRanges)) {
+		rule := settingRanges[key]
+		if n, _ := fields[key].(float64); int(n) < rule.Low || int(n) > rule.High {
+			return Invalid(fmt.Sprintf("%s: от %d до %d.", rule.name, rule.Low, rule.High))
 		}
 	}
 	if !slices.Contains([]TelegramMode{TelegramOn, TelegramPause, TelegramOff}, s.Telegram) {
