@@ -509,8 +509,8 @@ func (s *Store) TouchRooms(ctx context.Context, ids []int64) error {
 // UpdateRoom changes what the host chose when the room was opened.
 func (s *Store) UpdateRoom(ctx context.Context, id int64, by RoomActor, name string, n NewRoom) error {
 	return s.hostTx(ctx, id, by, func(tx pgx.Tx) error {
-		// The form shows a masked name, which must not replace the real one.
-		if _, err := tx.Exec(ctx, `UPDATE threads SET subject = $2 WHERE id = $1 AND `+s.visibleText("subject")+` <> $2`, id, name); err != nil {
+		maskedName := s.visibleText("subject")
+		if _, err := tx.Exec(ctx, `UPDATE threads SET subject = $2 WHERE id = $1 AND `+maskedName+` <> $2`, id, name); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE rooms SET host_only = $2, max_seconds = $3 WHERE id = $1`, id, n.HostOnly, n.MaxSeconds)

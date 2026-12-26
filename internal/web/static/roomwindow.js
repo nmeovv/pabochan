@@ -20,7 +20,6 @@ function createMenu() {
   menu.addEventListener('click', (event) => {
     const link = event.target.closest('.cards a');
     if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    // Two rooms on one page would play over each other.
     if (document.querySelector('[data-room]')) return;
     event.preventDefault();
     menu.hidePopover();
@@ -105,7 +104,6 @@ function openRoom(url) {
     writeStorage('room-compact', compact ? '1' : '');
     apply();
   });
-  // The room turns its own video, and the window without the chat takes the shape of the video.
   function fit() {
     dialog.classList.toggle('turned', Boolean(frame.contentDocument?.querySelector('.screen.turned')));
   }
@@ -113,7 +111,6 @@ function openRoom(url) {
     toggle.title = toggle.lastChild.textContent = compact ? tr('Показать чат', 'Show chat') : tr('Скрыть чат', 'Hide chat');
     dialog.classList.toggle('compact', compact);
     frame.contentDocument?.body?.toggleAttribute('data-compact', compact);
-    // A size set by hand belongs to one of the two views.
     dialog.style.height = '';
     dialog.style.width = compact ? readStorage('room-width') ?? '' : '';
     fit();

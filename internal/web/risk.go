@@ -22,8 +22,7 @@ const (
 	minDwell    = 1500 * time.Millisecond
 	maxStampAge = 24 * time.Hour
 
-	// People repeat short chat answers.
-	minRepeat = 10
+	minRepeatLength = 10
 
 	burstWindow  = 3 * time.Minute
 	replyWeight  = 1
@@ -232,7 +231,7 @@ func headerRisk(h http.Header) int {
 // textKey ignores case and spacing, the cheapest ways to vary a repeated post.
 func textKey(hasher identity.Hasher, body string) string {
 	text := strings.Join(strings.Fields(strings.ToLower(body)), " ")
-	if utf8.RuneCountInString(text) < minRepeat {
+	if utf8.RuneCountInString(text) < minRepeatLength {
 		return ""
 	}
 	return string(hasher.Text(text))

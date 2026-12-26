@@ -235,7 +235,6 @@ export function setupRoom(el, fromServer) {
     loading = true;
     try {
       const response = await fetch(`/rooms/${el.dataset.room}/panel`);
-      // The room went to the archive, which is another page.
       if (response.status === 404) location.reload();
       if (!response.ok) return;
       const [nextPanel, nextQueue] = fromServer(await response.text()).children;
@@ -249,7 +248,7 @@ export function setupRoom(el, fromServer) {
       queuePanel.querySelector('[data-queue-mine]').textContent = nextQueue.dataset.own ?? nextQueue.querySelectorAll('li[data-mine]').length;
       [panel, queue] = [nextPanel, nextQueue];
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-      player.update(panel.dataset);
+      player.restartClock(panel.dataset);
       showWatchButton();
     } catch {
     } finally {
@@ -307,7 +306,7 @@ export function setupRoom(el, fromServer) {
   });
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  player.update(panel.dataset);
+  player.restartClock(panel.dataset);
   if ('framed' in document.body.dataset) {
     watch();
     document.addEventListener('click', (event) => {

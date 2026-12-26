@@ -187,7 +187,6 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// announce sends the viewer count and reports whether the clock or a vote changed the room.
 func (s *Service) announce(r board.Room) bool {
 	old, ok := s.seen[r.ID]
 	if !ok || old.Viewers != r.Viewers {

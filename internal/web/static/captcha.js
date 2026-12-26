@@ -1,6 +1,6 @@
 import { tr } from './ui.js';
 
-export function setupCaptcha(fromServer, showCaptcha) {
+export function setupCaptcha(fromServer, setCaptcha) {
   const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
   const boxOf = (event) => event.target.closest?.('[data-captcha]');
 
@@ -18,9 +18,8 @@ export function setupCaptcha(fromServer, showCaptcha) {
     const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
     box.ariaBusy = null;
     if (box.hidden) return;
-    const id = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]');
-    // An empty id means the server no longer asks this visitor for a captcha.
-    if (id) showCaptcha(box.closest('form'), id.value);
+    const field = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]');
+    if (field) setCaptcha(box.closest('form'), field.value);
     else giveUp(box);
   }
 

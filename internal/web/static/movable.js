@@ -12,7 +12,6 @@ export function movable(dialog) {
     grip.onpointermove = (move) => place(move.clientX - dx, move.clientY - dy);
     grip.onlostpointercapture = () => { grip.onpointermove = null; };
   };
-  // The window grows when its options open, and the button must stay on screen.
   new ResizeObserver(() => place(dialog.offsetLeft, dialog.offsetTop)).observe(dialog);
   const reset = () => { dialog.style.left = dialog.style.top = dialog.style.right = ''; };
   addEventListener('resize', reset);

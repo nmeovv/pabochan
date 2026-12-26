@@ -150,9 +150,8 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	return board.Post{ThreadID: id}, s.Rooms.Change(id, func() error { return s.Store.AddVideo(r.Context(), n) })
 }
 
-// signVideo also limits how often one visitor spends the YouTube quota.
 func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
-	if err := s.sign(w, r, v, b, n); err != nil {
+	if err := s.signAndSpendCaptcha(w, r, v, b, n); err != nil {
 		return err
 	}
 	if !s.lookups.allow(v.actor) {

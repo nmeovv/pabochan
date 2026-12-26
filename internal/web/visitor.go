@@ -31,15 +31,13 @@ const tooManyRequests = board.Invalid("Слишком много запросо�
 
 // visitor is who sent the request. staff is nil for ordinary visitors.
 type visitor struct {
-	actor  []byte
-	subnet []byte
-	poster []byte
-	staff  *board.Staff
-	lang   string
-	theme  string
-	// framed is set inside the room window, where the site header would repeat.
-	framed bool
-	// newcomer came without a poster cookie and got one with this request.
+	actor    []byte
+	subnet   []byte
+	poster   []byte
+	staff    *board.Staff
+	lang     string
+	theme    string
+	framed   bool
 	newcomer bool
 	// attempt is set once the captcha rules let a post through.
 	attempt *attempt

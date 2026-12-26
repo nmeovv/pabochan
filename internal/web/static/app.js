@@ -194,7 +194,6 @@ function compose(anchor) {
   loadComposer().then(({ openComposer }) => openComposer(form, reply, anchor));
 }
 
-// Rooms always keep the reply form under the chat, threads only on a narrow screen.
 function placeReply(form) {
   const dock = () => loadComposer().then(({ setupDock }) => setupDock(form, reply));
   const place = () => {
@@ -467,11 +466,11 @@ document.addEventListener('scroll', markRead, { capture: true, passive: true });
 
 let captchaMod;
 function loadCaptcha() {
-  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, showCaptcha));
+  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, setCaptcha));
 }
 if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
 
-function showCaptcha(form, id) {
+function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
   box.hidden = box.disabled = !id;
@@ -559,7 +558,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       if (answer.error) {
         error.textContent = answer.error;
         error.hidden = false;
-        if (answer.captcha !== undefined) showCaptcha(form, answer.captcha);
+        if (answer.captcha !== undefined) setCaptcha(form, answer.captcha);
         if (answer.form_ts && form.elements.form_ts) {
           form.elements.form_ts.value = answer.form_ts;
           form.elements.form_ts.defaultValue = answer.form_ts;
@@ -572,7 +571,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
         return;
       }
       form.reset();
-      for (const other of document.querySelectorAll('[data-form]')) showCaptcha(other, null);
+      for (const other of document.querySelectorAll('[data-form]')) setCaptcha(other, null);
       if (notice && answer.notice) { notice.textContent = answer.notice; notice.hidden = false; }
       if (!answer.id) return;
       form.closest('dialog')?.close();

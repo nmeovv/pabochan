@@ -37,7 +37,6 @@ export function preview(link) {
   const scale = Math.min(1, free / width, (innerHeight - 16) / height);
   media.style.width = `${width * scale}px`;
   media.style.height = `${height * scale}px`;
-  // The thumbnail stands in until the original arrives.
   if (media.matches('video')) media.poster = thumb.src;
   else media.style.backgroundImage = `url("${thumb.src}")`;
   document.body.append(media);

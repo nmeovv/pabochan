@@ -11,7 +11,6 @@ import (
 
 const wrongCaptcha = board.Invalid("Капча введена неверно.")
 
-// admission decides who has to solve a captcha: the form asks it first, and the sent post asks it again.
 type admission struct {
 	store   *store.Store
 	captcha Captcha
@@ -19,7 +18,6 @@ type admission struct {
 	risk    *risk
 }
 
-// challenge returns a new captcha for the form, or "" when the visitor needs none.
 func (d *admission) challenge(ctx context.Context, v *visitor, b board.Board, newThread bool) (string, error) {
 	settings := d.store.Settings()
 	if v.staff.RoleOn(b.Slug) >= board.Janitor {
@@ -42,7 +40,6 @@ func (d *admission) challenge(ctx context.Context, v *visitor, b board.Board, ne
 	return d.captcha.Issue(), nil
 }
 
-// admit lets a sent post through or asks for a captcha. A post with an optional pass costs credits only if there are any.
 func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread bool, body string) (passOptional bool, err error) {
 	settings := d.store.Settings()
 	if v.staff.RoleOn(b.Slug) >= board.Janitor || !settings.Captcha {
@@ -82,5 +79,4 @@ func (d *admission) admit(r *http.Request, v *visitor, b board.Board, newThread 
 	return !a.pass, nil
 }
 
-// release forgets an admitted post that was not created.
 func (d *admission) release(v *visitor) { d.risk.forget(v.attempt) }

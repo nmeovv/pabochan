@@ -7,7 +7,6 @@ function placeNear(dialog, anchor) {
   const w = dialog.offsetWidth, h = dialog.offsetHeight;
   const gap = 8;
   const bottomLimit = innerHeight - 64;
-  // Open to the bottom-right of the trigger; flip above or clamp when near viewport edges.
   let top = r.bottom + gap;
   if (top + h > bottomLimit) top = r.top - h - gap;
   dialog.style.right = 'auto';

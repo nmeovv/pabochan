@@ -3,7 +3,6 @@ import { tr } from './ui.js';
 const origin = 'https://www.youtube-nocookie.com';
 const drift = 3;
 
-// The room says what plays and where it is, and the YouTube frame follows it.
 export function roomPlayer(screen, { problem, seek }) {
   let room = {};
   let readAt = 0;
@@ -120,10 +119,9 @@ export function roomPlayer(screen, { problem, seek }) {
       angle = (angle + 90) % 360;
       turn();
     },
-    // update takes a state fresh from the server, because it restarts the clock.
-    update(next) {
+    restartClock(serverState) {
       const before = position();
-      room = { ...next };
+      room = { ...serverState };
       readAt = performance.now();
       follow(Math.abs(position() - before) > drift);
     },

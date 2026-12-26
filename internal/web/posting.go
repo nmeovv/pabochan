@@ -138,7 +138,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err := s.Posting.Check(r.Context(), n, uploads); err != nil {
 		return board.Post{}, err
 	}
-	if err := s.sign(w, r, v, b, &n); err != nil {
+	if err := s.signAndSpendCaptcha(w, r, v, b, &n); err != nil {
 		return board.Post{}, err
 	}
 	return s.Posting.Create(r.Context(), n, uploads)
@@ -160,8 +160,7 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-// sign fills in who posts and spends the captcha, so it runs after every check that can refuse the post for free.
-func (s *Server) sign(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
+func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
 		return err
@@ -197,7 +196,6 @@ func (s *Server) ensurePoster(w http.ResponseWriter, v *visitor) {
 	}
 }
 
-// writablePost loads a post that the visitor may react to or vote in.
 func (s *Server) writablePost(r *http.Request, v *visitor) (board.Post, error) {
 	p, err := s.visiblePost(r, v)
 	if err != nil {

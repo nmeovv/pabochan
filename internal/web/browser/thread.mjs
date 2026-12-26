@@ -408,7 +408,6 @@ try {
       cleared: { hidden: true, disabled: true },
     }, JSON.stringify(captchaState));
 
-    // A new picture keeps the text, and the captcha goes away when the server no longer asks for it.
     const renewed = await page.evaluate(async () => {
       const form = document.querySelector('dialog form[data-form]');
       const box = form.querySelector('[data-captcha]');

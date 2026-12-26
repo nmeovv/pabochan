@@ -50,7 +50,6 @@ func Translate(lang, msg string) string {
 	if until, reason, ok := strings.Cut(msg, " UTC. Причина: "); ok {
 		return strings.Replace(until, "Вы забанены до ", "You are banned until ", 1) + " UTC. Reason: " + reason
 	}
-	// Limits come from the settings, so the table keeps %d in place of a number.
 	if en, ok := enStrings[digits.ReplaceAllString(msg, "%d")]; ok {
 		if numbers := digits.FindAllString(msg, -1); len(numbers) == 1 {
 			return strings.Replace(en, "%d", numbers[0], 1)

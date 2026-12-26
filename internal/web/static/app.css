@@ -123,7 +123,6 @@
 
   .links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.45rem; color: var(--muted); }
   .links a { padding-block: 0.2rem; }
-  /* The brackets of an imageboard mark what can be pressed. */
   .bar form { color: var(--link); }
   :is(.links a, .new-thread summary, .gallery-toggle, .live-toggle, .bar button, .queue-filter label, .gear, [data-rotate], .queue-actions button)::before { content: "["; }
   :is(.links a, .new-thread summary, .gallery-toggle, .live-toggle, .bar button, .queue-filter label, .gear, [data-rotate], .queue-actions button)::after { content: "]"; }
@@ -306,7 +305,6 @@
   .thread .post:not(.op) .post-content { padding: 0.15rem 0.6rem 0.3rem; background-color: var(--post); border: solid var(--line); border-width: 0 1px 1px 0; }
   @media (width >= 46rem) {
     .thread .post:not(.op) { width: fit-content; min-width: min(100%, 28rem); max-width: 100%; }
-    /* The subject shares the line with the author, as on other imageboards. */
     .thread > :is(h1, h2) { float: left; margin: 2px 0.5rem 0 0; }
     .thread > .post.op > .post-content { display: block; }
     .thread > .post.op > .post-content::after { content: ""; display: block; clear: both; }
