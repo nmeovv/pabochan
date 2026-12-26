@@ -72,7 +72,7 @@ func inspect(ctx context.Context, f *board.File, spec format, in string) (hasVid
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return false, false, fmt.Errorf("ffprobe output: %w", err)
 	}
-	hasAudio := false
+	f.Codec, f.HasAudio = "", false
 	needsConvert = spec.convert
 	for _, s := range info.Streams {
 		isVideo := s.Type == "video" && s.Disposition.Cover == 0
@@ -83,13 +83,18 @@ func inspect(ctx context.Context, f *board.File, spec format, in string) (hasVid
 			needsConvert = true
 		}
 		if isVideo && !hasVideo {
-			f.Width, f.Height = s.Width, s.Height
+			f.Width, f.Height, f.Codec = s.Width, s.Height, s.Codec
 		}
 		hasVideo = hasVideo || isVideo
-		hasAudio = hasAudio || s.Type == "audio"
+		if s.Type == "audio" {
+			f.HasAudio = true
+			if !hasVideo && f.Codec == "" {
+				f.Codec = s.Codec
+			}
+		}
 	}
 	switch {
-	case !hasVideo && !hasAudio:
+	case !hasVideo && !f.HasAudio:
 		return false, false, errCorrupt
 	case f.Width > maxSide || f.Height > maxSide || f.Width*f.Height > maxPixels:
 		return false, false, errDimensions

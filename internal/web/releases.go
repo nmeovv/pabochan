@@ -70,8 +70,8 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
-	p := s.page(v, view.TranslateError(v.lang, "Релизы"))
-	p.Description = view.TranslateError(v.lang, "Релизы k-pop по датам: альбомы, синглы и пре-релизы.")
+	p := s.page(v, view.Translate(v.lang, "Релизы"))
+	p.Description = view.Translate(v.lang, "Релизы k-pop по датам: альбомы, синглы и пре-релизы.")
 	p.Current = "releases"
 	return s.show(w, r, http.StatusOK, view.Releases(p, status, html))
 }
@@ -121,11 +121,8 @@ func (s *Server) saveReleaseSettings(w http.ResponseWriter, r *http.Request, v *
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
-	f, next := r.PostForm, s.Store.Settings()
-	next.ReleaseSettings = board.ReleaseSettings{
-		Releases: checked(f, "releases"), ReleasesHome: checked(f, "releases_home"), ReleaseCovers: checked(f, "release_covers"),
-		ReleaseNewArtists: checked(f, "release_new_artists"), ReleaseHours: number(f, "release_hours"),
-	}
+	next := s.Store.Settings()
+	board.ReadForm(r.PostForm.Get, &next.ReleaseSettings)
 	started := next.Releases && !s.Store.Settings().Releases
 	err := s.Store.SaveSettings(r.Context(), v.staff, next)
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {

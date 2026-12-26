@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,13 +28,16 @@ type Service struct {
 
 	rooms atomic.Pointer[[]board.Room]
 
+	mu      sync.Mutex
+	changed map[int64]bool
+
 	seen    map[int64]board.Room
 	empty   map[int64]time.Time
 	touched time.Time
 }
 
 func New(db *store.Store, hub *live.Hub, lookup Lookup) *Service {
-	return &Service{store: db, hub: hub, lookup: lookup, seen: map[int64]board.Room{}, empty: map[int64]time.Time{}}
+	return &Service{store: db, hub: hub, lookup: lookup, changed: map[int64]bool{}, seen: map[int64]board.Room{}, empty: map[int64]time.Time{}}
 }
 
 func (s *Service) Ready() bool { return s.lookup != nil }
@@ -68,6 +72,36 @@ func (s *Service) All() []board.Room {
 		return *rooms
 	}
 	return nil
+}
+
+// List returns the open and the archived rooms. The memory can still hold a room that was archived a moment ago.
+func (s *Service) List(ctx context.Context) (open, archived []board.Room, err error) {
+	if archived, err = s.store.ArchivedRooms(ctx); err != nil {
+		return nil, nil, err
+	}
+	open = slices.DeleteFunc(slices.Clone(s.All()), func(room board.Room) bool {
+		return slices.ContainsFunc(archived, func(a board.Room) bool { return a.ID == room.ID })
+	})
+	return open, archived, nil
+}
+
+// Change runs a write to a room. The next tick tells its viewers, once for all writes, because every reload counts against their request limit.
+func (s *Service) Change(id int64, write func() error) error {
+	if err := write(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changed[id] = true
+	return nil
+}
+
+func (s *Service) takeChanged() map[int64]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := s.changed
+	s.changed = map[int64]bool{}
+	return changed
 }
 
 func (s *Service) View(ctx context.Context, id int64, by store.RoomActor) (board.RoomView, error) {
@@ -108,6 +142,12 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
+	changed := s.takeChanged()
+	defer func() {
+		for id := range changed {
+			s.hub.RoomChanged(id)
+		}
+	}()
 	seen := make(map[int64]board.Room, len(rooms))
 	var playing []int64
 	for i := range rooms {
@@ -117,7 +157,9 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 		if r.Viewers > 0 && r.PlayingID != 0 && !r.Paused {
 			playing = append(playing, r.ID)
 		}
-		s.announce(*r)
+		if s.announce(*r) {
+			changed[r.ID] = true
+		}
 		if err := s.move(ctx, *r, now); err != nil {
 			return err
 		}
@@ -145,15 +187,13 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (s *Service) announce(r board.Room) {
+func (s *Service) announce(r board.Room) bool {
 	old, ok := s.seen[r.ID]
 	if !ok || old.Viewers != r.Viewers {
 		s.hub.RoomViewers(r.ID, r.Viewers)
 	}
-	if ok && (old.PlayingID != r.PlayingID || old.PlaysFrom != r.PlaysFrom || old.Paused != r.Paused ||
-		old.Queued != r.Queued || old.NewestQueued != r.NewestQueued || old.Ups != r.Ups || old.Skips != r.Skips) {
-		s.hub.RoomChanged(r.ID)
-	}
+	return ok && (old.PlayingID != r.PlayingID || old.PlaysFrom != r.PlaysFrom || old.Paused != r.Paused ||
+		old.Queued != r.Queued || old.NewestQueued != r.NewestQueued || old.Ups != r.Ups || old.Skips != r.Skips)
 }
 
 func (s *Service) move(ctx context.Context, r board.Room, now time.Time) error {

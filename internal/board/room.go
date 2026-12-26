@@ -16,7 +16,7 @@ const (
 var RoomLengths = []int{10 * 60, 60 * 60, 4 * 60 * 60}
 
 var RoomsBoard = Board{
-	Slug: RoomsSlug, Title: "Комнаты", Description: "Смотрим и слушаем YouTube вместе, без регистрации",
+	Slug: RoomsSlug, Title: "Комнаты", Description: "Общий просмотр YouTube с чатом",
 	Category: "Комнаты", Accent: "violet", BumpLimit: 5000, ThreadLimit: CatalogSize, MaxFiles: 5,
 }
 

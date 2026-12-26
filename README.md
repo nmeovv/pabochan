@@ -1,4 +1,4 @@
-# kpmchan
+# pabochan
 
 An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 
@@ -77,9 +77,11 @@ Visitors open rooms at `/rooms/`, add YouTube links and watch them at the same t
 1. Create a YouTube Data API v3 key in the Google Cloud console and put it into `YOUTUBE_API_KEY`. The site uses it to check the title, the length and whether the video may play on other sites.
 2. Restart the site and turn rooms on in the admin panel, in the site settings.
 
-The visitor who opened a room can pause, rewind and skip. A name with a password, `Name#password`, lets them do it from another browser too. Others vote to skip.
+The visitor who opened a room can pause, rewind and skip. They can also change the room settings or archive the room. This works only from the browser that opened it. Others vote to skip.
 
-A room where nothing plays and nobody writes is deleted with its chat after 24 hours. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
+An archived room stays in the list with its chat and videos until a moderator deletes it. Nobody can write there or add videos.
+
+An open room where nothing plays and nobody writes is deleted with its chat after 24 hours. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
 
 ## Telegram
 
@@ -124,7 +126,7 @@ make browser
 
 `make run` needs `DATABASE_URL` in `.env`. The code layout and rules are in [AGENTS.md](AGENTS.md).
 
-The heading font is a subset of [Handjet](https://github.com/rosettatype/Handjet) under the [SIL Open Font License](internal/web/static/handjet-license.txt).
+The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](internal/web/static/google-sans-license.txt).
 
 ## License
 

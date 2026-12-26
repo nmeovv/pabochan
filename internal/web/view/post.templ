@@ -34,7 +34,7 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 					<span class="tag capcode">{ p.Capcode }</span>
 				}
 				if p.Source == board.SourceTelegram {
-					<span class="tag chat">Telegram</span>
+					<span class="chat" role="img" aria-label="Telegram" title="Telegram">@glyph("M21 4 3 11l6 2 2 6 3-4 5 4zM9 13l7-5")</span>
 				}
 				if p.Sage {
 					<span class="tag">sage</span>
@@ -42,7 +42,10 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 				@stamp(p.CreatedAt, zone)
 				<a class="number" href={ templ.SafeURL(postPath(p)) }>№{ num(p.ID) }</a>
 				<a class="answer" href={ answerPath(p) } rel="nofollow" data-quote={ num(p.ID) } aria-label={ tr(ctx, "Ответить") + " " + num(p.ID) }>@glyph("M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")<span>{ tr(ctx, "Ответить") }</span></a>
-				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M5 12h1m5 0h1m5 0h1")</a>
+				if p.ReactionsEnabled {
+					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
+				}
+				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M7 5l12 7-12 7z")</a>
 			</header>
 			if len(p.Files) > 0 {
 				<div class="files">
@@ -81,7 +84,6 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 							<button name="emoji" value={ c.Emoji } disabled?={ !board.CanReact(c.Emoji) } title={ fmt.Sprintf("%s %d · Telegram %d", tr(ctx, "Сайт"), c.Total-c.Telegram, c.Telegram) }>{ c.Emoji } { fmt.Sprint(c.Total) }</button>
 						}
 					</div>
-					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
 					<small role="alert" hidden></small>
 				</form>
 			}
@@ -105,7 +107,7 @@ templ reactionPicker(postID int64) {
 		for _, emoji := range board.ReactionChoices {
 			<button name="emoji" value={ emoji }>{ emoji }</button>
 		}
-		<small>{ tr(ctx, "Нажми ещё раз, чтобы снять реакцию.") }</small>
+		<small>{ tr(ctx, "Нажмите ещё раз, чтобы снять реакцию.") }</small>
 	</form>
 }
 
@@ -132,7 +134,6 @@ templ file(f board.File, priority bool) {
 	<figure>
 		<figcaption>
 			<a href={ templ.SafeURL("/media/" + f.SourceName()) } download={ f.Name } title={ f.Name }>{ f.Name }</a>
-			<span>{ fileInfo(ctx, f) }</span>
 			if origin, ok := ctx.Value(originKey{}).(string); ok && f.Kind == board.KindImage {
 				{{ src := url.QueryEscape(origin + "/media/" + f.SourceName()) }}
 				<span class="image-search">
@@ -141,11 +142,38 @@ templ file(f board.File, priority bool) {
 					<a href={ "https://saucenao.com/search.php?url=" + src } target="_blank" rel="noopener noreferrer">SauceNAO</a>
 				</span>
 			}
+			<span class="facts">
+				if f.HasAudio || f.Kind == board.KindAudio {
+					<span role="img" aria-label={ tr(ctx, "Есть звук") } title={ tr(ctx, "Есть звук") }>@glyph("M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0")</span>
+				}
+				if f.DurationMS > 0 {
+					<span>
+						if f.Kind == board.KindVideo {
+							@glyph("M3 5h18v14H3zM8 5v14M16 5v14M3 12h18")
+						}
+						{ fileLength(f) }
+					</span>
+				}
+				<span>
+					@glyph("M6 2h8l5 5v15H6zM14 2v5h5")
+					{ fileSizeLang(ctx, f.Size) }
+				</span>
+				if f.Width > 0 {
+					<span>
+						@glyph("M4 10V4h6M20 14v6h-6M4 4l16 16")
+						{ fmt.Sprintf("%d×%d", f.Width, f.Height) }
+					</span>
+				}
+				<span title={ tr(ctx, "Формат") }>
+					@glyph("M12 2l9 5v10l-9 5-9-5V7zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7")
+					{ fileFormat(f) }
+				</span>
+			</span>
 		</figcaption>
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>
 		} else {
-			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ tr(ctx, "Открыть") + " " + f.Name } target="_blank" data-expand={ string(f.Kind) }>
+			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ tr(ctx, "Открыть") + " " + f.Name } target="_blank" data-expand={ string(f.Kind) } data-width={ fmt.Sprint(f.Width) } data-height={ fmt.Sprint(f.Height) }>
 				@thumb(f, priority, priority)
 			</a>
 		}
@@ -202,11 +230,7 @@ templ PostForm(f Form) {
 	<form class="post-form" method="post" action={ f.action() } enctype="multipart/form-data" data-form>
 		<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
 		@botChecks(f)
-		if f.Compact {
-			@compactFields(f)
-		} else {
-			@fullFields(f)
-		}
+		@formFields(f)
 	</form>
 }
 
@@ -215,32 +239,16 @@ templ botChecks(f Form) {
 	<input type="hidden" name="form_ts" value={ f.Stamp }/>
 }
 
-templ compactFields(f Form) {
-	if !f.IsStaff {
-		@captcha(f)
-	}
-	<textarea name="body" rows="1" maxlength={ fmt.Sprint(board.MaxBody) } placeholder={ tr(ctx, "Сообщение") } aria-label={ tr(ctx, "Сообщение") }>{ f.Body }</textarea>
-	<button>{ tr(ctx, "Ответить") }</button>
-	<details class="extras">
-		<summary>{ tr(ctx, "Имя, файлы, оформление") }</summary>
-		@formMarkup(f)
-		@formIdentity(f)
-		@formAttach(f)
-		@formFileOptions(f)
-		@formCapcode(f)
-	</details>
-}
-
-templ fullFields(f Form) {
+templ formFields(f Form) {
 	if f.ThreadID == 0 {
 		<label>
 			{ tr(ctx, "Тема") }
 			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
 		</label>
 	}
-	<label>
-		{ tr(ctx, "Текст") }
-		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) }>{ f.Body }</textarea>
+	<label class="message">
+		<span>{ tr(ctx, "Текст") }</span>
+		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) } placeholder={ tr(ctx, "Сообщение") }>{ f.Body }</textarea>
 	</label>
 	@formAttach(f)
 	if !f.IsStaff {
@@ -257,7 +265,8 @@ templ fullFields(f Form) {
 		if f.ThreadID == 0 {
 			{ tr(ctx, "Создать тред") }
 		} else {
-			{ tr(ctx, "Ответить") }
+			<span>{ tr(ctx, "Ответить") }</span>
+			@glyph("M12 20V4m-7 7 7-7 7 7")
 		}
 	</button>
 }
@@ -307,12 +316,15 @@ templ formIdentity(f Form) {
 
 templ formAttach(f Form) {
 	if f.Files {
-		<label>
-			if LangOf(ctx) == "en" {
-				Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
-			} else {
-				Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
-			}
+		<label class="attach">
+			<span>
+				if LangOf(ctx) == "en" {
+					Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
+				} else {
+					Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
+				}
+			</span>
+			@glyph("M12 5v14M5 12h14")
 			<input type="file" name="files" multiple accept={ f.accept() } data-max-files={ fmt.Sprint(f.Board.MaxFiles) } data-max-file-mb={ fmt.Sprint(f.MaxFileMB) }/>
 		</label>
 	}
@@ -339,7 +351,7 @@ templ formFileOptions(f Form) {
 			</label>
 		</div>
 	}
-	if f.ThreadID != 0 && !f.Compact {
+	if f.ThreadID != 0 && f.Board.Slug != board.RoomsSlug {
 		<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Не поднимать тред (sage)") }</label>
 	}
 }
@@ -361,6 +373,7 @@ templ captcha(f Form) {
 				href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
 			}
 		>{ tr(ctx, "Прослушать") }</a>
+		<button type="button" class="link" hidden>{ tr(ctx, "Другая картинка") }</button>
 		<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
 		<label>
 			{ tr(ctx, "Цифры") }
@@ -409,7 +422,7 @@ templ PostActionForms(p Page, post board.Post, thread board.Thread, canDelete bo
 	if canDelete {
 		<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/delete") }>
 			<h2>{ tr(ctx, "Удалить свой пост") }</h2>
-			<p>{ tr(ctx, "Работает в течение часа, из того же браузера.") }</p>
+			<p>{ tr(ctx, "Можно в течение часа из того же браузера.") }</p>
 			<button class="danger">{ tr(ctx, "Удалить") }</button>
 		</form>
 	}

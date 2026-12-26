@@ -9,7 +9,7 @@ import (
 templ Board(p Page, b board.Board, number, total int, threads templ.Component, form *Form) {
 	@Layout(p) {
 		<div class="banner">
-			<h1>/{ b.Slug }/ <span>{ b.Title }</span></h1>
+			<h1>/{ b.Slug }/ - { b.Title }</h1>
 			if b.Description != "" {
 				<p>{ b.Description }</p>
 			}
@@ -79,10 +79,10 @@ templ threadPreview(t board.Thread, zone *time.Location, lcp bool) {
 			@postItem(post, zone, lcp && i == 0)
 			if i == 0 {
 				<p class="links">
-					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ tr(ctx, "Открыть тред") }</a>
 					if t.Omitted() > 0 {
 						{ tr(ctx, "Пропущено") } { plural(ctx, t.Omitted(), "ответ", "ответа", "ответов") }
 					}
+					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ tr(ctx, "Открыть тред") }</a>
 				</p>
 			}
 		}
@@ -92,8 +92,7 @@ templ threadPreview(t board.Thread, zone *time.Location, lcp bool) {
 templ Catalog(p Page, b board.Board, cards templ.Component) {
 	@Layout(p) {
 		<div class="banner">
-			<h1>/{ b.Slug }/ <span>{ b.Title }</span></h1>
-			<p>{ tr(ctx, "Каталог") }</p>
+			<h1>/{ b.Slug }/ - { b.Title }</h1>
 		</div>
 		<main id="content">
 			<nav class="links" aria-label={ tr(ctx, "Вид доски") }>
@@ -177,20 +176,25 @@ templ threadPages(t board.Thread, pager Pager) {
 	}
 }
 
-templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Component, form *Form, live bool) {
+templ Thread(p Page, b board.Board, t board.Thread, watched []board.Video, pager Pager, posts templ.Component, form *Form, live bool) {
 	{{ p.Live = live && pager.Number == 0 && t.ArchivedAt == nil }}
 	@Layout(p) {
 		<div class="banner small">
-			<p><a href={ templ.SafeURL("/" + b.Slug + "/") }>/{ b.Slug }/ <span>{ b.Title }</span></a></p>
+			<p><a href={ templ.SafeURL("/" + b.Slug + "/") }>/{ b.Slug }/ - { b.Title }</a></p>
 		</div>
 		<main id="content" class="discussion">
 			<div class="feed">
 				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
 					<a href={ templ.SafeURL("/" + b.Slug + "/") }>{ tr(ctx, "Назад") }</a>
-					<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					if b.Slug != board.RoomsSlug {
+						<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					}
 					<button type="button" class="gallery-toggle" hidden aria-pressed="false">{ tr(ctx, "Галерея") }</button>
 					<span class="count">{ plural(ctx, t.Replies(), "ответ", "ответа", "ответов") }</span>
 				</nav>
+				if len(watched) > 0 {
+					@roomHistory(watched)
+				}
 				@threadPages(t, pager)
 				<article
 					class={ "thread", templ.KV("closed", form == nil) }
@@ -224,6 +228,8 @@ templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Com
 			<div id="reply">
 				if form != nil {
 					@PostForm(*form)
+				} else if t.ArchivedAt != nil && b.Slug == board.RoomsSlug {
+					<p class="empty">{ tr(ctx, "Комната в архиве. Её можно читать, но нельзя писать и добавлять видео.") }</p>
 				} else if t.ArchivedAt != nil {
 					<p class="empty">{ tr(ctx, "Тред в архиве. Он удалится через неделю после закрытия.") }</p>
 				} else {

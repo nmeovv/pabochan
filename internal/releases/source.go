@@ -19,7 +19,7 @@ import (
 
 const (
 	sourceURL     = "https://kpopofficial.com"
-	userAgent     = "kpmchan-releases/1.0"
+	userAgent     = "pabochan-releases/1.0"
 	indexPage     = 100
 	detailPage    = 20
 	maxIndexPages = 200

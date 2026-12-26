@@ -29,7 +29,7 @@ function openNear(popover, anchor) {
 
 export function pickReaction(link) {
   const picker = document.querySelector('#react');
-  picker.setAttribute('action', link.closest('form').getAttribute('action'));
+  picker.setAttribute('action', link.pathname + '/react');
   openNear(picker, link);
 }
 
@@ -123,7 +123,7 @@ async function submitAction(event, thread, removePost) {
       location.reload();
     }
   } catch {
-    status.textContent = tr('Не удалось получить ответ сервера.', 'No response from server.');
+    status.textContent = tr('Сервер не ответил.', 'The server did not respond.');
   } finally {
     button.disabled = false;
   }

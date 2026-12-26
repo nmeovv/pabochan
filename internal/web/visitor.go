@@ -31,12 +31,14 @@ const tooManyRequests = board.Invalid("Слишком много запросо�
 
 // visitor is who sent the request. staff is nil for ordinary visitors.
 type visitor struct {
-	actor  []byte
-	subnet []byte
-	poster []byte
-	staff  *board.Staff
-	lang   string
-	theme  string
+	actor    []byte
+	subnet   []byte
+	poster   []byte
+	staff    *board.Staff
+	lang     string
+	theme    string
+	framed   bool
+	newcomer bool
 	// attempt is set once the captcha rules let a post through.
 	attempt *attempt
 }
@@ -51,10 +53,10 @@ func detectLang(r *http.Request) string {
 	}
 	accept := strings.ToLower(r.Header.Get("Accept-Language"))
 	enIdx, ruIdx := strings.Index(accept, "en"), strings.Index(accept, "ru")
-	if enIdx >= 0 && (ruIdx < 0 || enIdx < ruIdx) {
-		return "en"
+	if ruIdx >= 0 && (enIdx < 0 || ruIdx < enIdx) {
+		return "ru"
 	}
-	return "ru"
+	return "en"
 }
 
 func detectTheme(r *http.Request) string {
@@ -69,7 +71,7 @@ func (s *Server) identify(r *http.Request) (*visitor, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &visitor{actor: s.hasher.Addr(ip), subnet: s.hasher.Subnet(ip), lang: detectLang(r), theme: detectTheme(r)}
+	v := &visitor{actor: s.hasher.Addr(ip), subnet: s.hasher.Subnet(ip), lang: detectLang(r), theme: detectTheme(r), framed: r.Header.Get("Sec-Fetch-Dest") == "iframe"}
 	if c, err := r.Cookie(posterCookie); err == nil {
 		v.poster = identity.TokenHash(c.Value)
 	}
@@ -107,8 +109,8 @@ func (s *Server) setLang(w http.ResponseWriter, r *http.Request, _ *visitor) err
 		return err
 	}
 	lang := r.PostForm.Get("lang")
-	if lang != "en" {
-		lang = "ru"
+	if lang != "ru" {
+		lang = "en"
 	}
 	s.setCookie(w, langCookie, lang, 365*24*time.Hour)
 	back := r.PostForm.Get("back")
@@ -186,7 +188,7 @@ func explain(ctx context.Context, err error) (int, string) {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err error) {
 	status, text := explain(r.Context(), err)
 	if v != nil {
-		text = view.TranslateError(v.lang, text)
+		text = view.Translate(v.lang, text)
 	}
 	if status == http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
@@ -206,12 +208,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 	if status == http.StatusNotFound {
 		heading = "Не найдено"
 	}
-	_ = s.show(w, r, status, view.Message(s.page(v, heading), heading, text))
+	_ = s.show(w, r, status, view.Message(s.page(v, view.Translate(v.lang, heading)), heading, text))
 }
 
 func (s *Server) page(v *visitor, title string) view.Page {
 	settings := s.Store.Settings()
-	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Boards: s.Store.Boards(), Staff: v.staff}
+	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Framed: v.framed, Boards: s.Store.Boards(), Staff: v.staff}
 	if settings.Rooms {
 		p.Rooms, p.Watched = true, view.Watched(s.Rooms.All())
 	}

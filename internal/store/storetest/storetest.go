@@ -22,7 +22,7 @@ var Admin = &board.Staff{Name: "root", IsAdmin: true}
 // Relaxed settings let a test post as often as it likes, up to one megabyte a file.
 func Relaxed() board.Settings {
 	s := board.DefaultSettings()
-	s.ThreadInterval, s.ReplyInterval, s.Captcha, s.MaxFileMB = 0, 0, false, 1
+	s.ThreadInterval, s.ReplyLimit, s.Captcha, s.MaxFileMB = 0, false, false, 1
 	return s
 }
 

@@ -29,11 +29,18 @@ func New(db *store.Store, library *media.Library, hub *live.Hub) *Service {
 	return &Service{store: db, library: library, hub: hub}
 }
 
+// Upload is a file from Open or a video that the server downloads from URL.
 type Upload struct {
 	Name    string
 	Spoiler bool
 	Rotate  int
+	URL     string
 	Open    func() (io.ReadCloser, error)
+}
+
+// Check applies the rules that need no file work, so a visitor hears about them before a captcha is spent. Create runs it too.
+func (s *Service) Check(ctx context.Context, n store.NewPost, uploads []Upload) error {
+	return s.prepare(ctx, &n, uploads)
 }
 
 // Create refuses the whole post if any attachment fails.
@@ -47,49 +54,10 @@ func (s *Service) CreateFromChat(ctx context.Context, n store.NewPost, uploads [
 }
 
 func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Post, error) {
-	n.Subject, n.Body = board.NormalizeLine(n.Subject), board.NormalizeBody(n.Body)
-	mediaCount := len(uploads)
-	if n.StickerID != "" {
-		mediaCount++
-	}
-	if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, mediaCount); err != nil {
+	if err := s.prepare(ctx, &n, uploads); err != nil {
 		return board.Post{}, err
 	}
-	if s.store.Settings().Polls {
-		cleanBody, poll, err := board.ParsePoll(n.Body)
-		if err != nil {
-			return board.Post{}, err
-		}
-		n.Body, n.Poll = cleanBody, poll
-	}
-	if err := board.CheckIcon(n.Icon); err != nil {
-		return board.Post{}, err
-	}
-	if n.StickerID != "" {
-		if n.Telegram == nil && !s.store.Settings().Stickers {
-			return board.Post{}, board.Invalid("Стикеры выключены.")
-		}
-		if _, err := s.store.ActiveSticker(ctx, n.StickerID); err != nil {
-			if errors.Is(err, board.ErrNotFound) {
-				return board.Post{}, board.Invalid("Такого стикера нет.")
-			}
-			return board.Post{}, err
-		}
-	}
-	if n.Telegram == nil {
-		settings := s.store.Settings()
-		if !settings.Posting && n.Staff.RoleOn(n.Board) < board.Janitor {
-			return board.Post{}, board.Invalid("Постинг временно закрыт.")
-		}
-		if len(uploads) > 0 {
-			if !settings.Uploads {
-				return board.Post{}, board.Invalid("Загрузка файлов выключена.")
-			}
-			if b, err := s.store.Board(ctx, n.Board); err == nil && len(uploads) > b.MaxFiles {
-				return board.Post{}, board.Invalid(fmt.Sprintf("Файлов в посте может быть не больше %d.", b.MaxFiles))
-			}
-		}
-	}
+	mediaCount := countMedia(n, uploads)
 	// Chat messages have no deadline: nobody waits for them, and a long album must not be lost.
 	if n.Telegram == nil && len(uploads) > 0 {
 		var cancel context.CancelFunc
@@ -133,6 +101,75 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 	}
 	s.hub.Posted(post)
 	return post, nil
+}
+
+func countMedia(n store.NewPost, uploads []Upload) int {
+	if n.StickerID != "" {
+		return len(uploads) + 1
+	}
+	return len(uploads)
+}
+
+func (s *Service) prepare(ctx context.Context, n *store.NewPost, uploads []Upload) error {
+	settings := s.store.Settings()
+	n.Subject, n.Body = board.NormalizeLine(n.Subject), board.NormalizeBody(n.Body)
+	if err := board.CheckText(n.ThreadID == 0, n.Subject, n.Body, countMedia(*n, uploads)); err != nil {
+		return err
+	}
+	if settings.Polls {
+		var err error
+		if n.Body, n.Poll, err = board.ParsePoll(n.Body); err != nil {
+			return err
+		}
+	}
+	if err := board.CheckIcon(n.Icon); err != nil {
+		return err
+	}
+	if n.StickerID != "" {
+		if n.Telegram == nil && !settings.Stickers {
+			return board.Invalid("Стикеры выключены.")
+		}
+		if _, err := s.store.ActiveSticker(ctx, n.StickerID); err != nil {
+			if errors.Is(err, board.ErrNotFound) {
+				return board.Invalid("Такого стикера нет.")
+			}
+			return err
+		}
+	}
+	if n.Telegram != nil {
+		return nil
+	}
+	if !settings.Posting && n.Staff.RoleOn(n.Board) < board.Janitor {
+		return board.Invalid("Постинг временно закрыт.")
+	}
+	return s.checkUploads(ctx, n.Board, uploads, settings)
+}
+
+func (s *Service) checkUploads(ctx context.Context, slug string, uploads []Upload, settings board.Settings) error {
+	if len(uploads) == 0 {
+		return nil
+	}
+	if !settings.Uploads {
+		return board.Invalid("Загрузка файлов выключена.")
+	}
+	if b, err := s.store.Board(ctx, slug); err == nil && len(uploads) > b.MaxFiles {
+		return board.Invalid(fmt.Sprintf("Файлов в посте может быть не больше %d.", b.MaxFiles))
+	}
+	for _, u := range uploads {
+		if u.URL == "" {
+			continue
+		}
+		if !settings.URLUploads {
+			return board.Invalid("Загрузка видео по ссылке выключена.")
+		}
+		if !settings.AudioVideo {
+			return board.Invalid("Видео и аудио выключены, можно приложить только картинки.")
+		}
+		if err := media.CheckVideoURL(u.URL, u.Rotate); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // React toggles a site visitor's reaction and broadcasts the updated post.
@@ -235,6 +272,14 @@ func (s *Service) stageFile(ctx context.Context, u Upload, fromTelegram bool) (i
 	}
 	if fromTelegram && settings.TelegramMaxFileMB > 0 {
 		settings.MaxFileMB = settings.TelegramMaxFileMB
+	}
+	if u.URL != "" {
+		video, err := s.library.DownloadVideo(ctx, u.URL, settings.MaxFileMB)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = video.Close() }()
+		u.Name, u.Open = video.Name, video.Open
 	}
 	src, err := u.Open()
 	if err != nil {

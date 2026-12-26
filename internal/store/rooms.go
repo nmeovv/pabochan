@@ -12,7 +12,7 @@ import (
 const (
 	roomsPerPerson = 1
 
-	roomFull         = board.Invalid("В очереди уже три ваших видео. Дождитесь, пока одно сыграет.")
+	roomFull         = board.Invalid("В очереди уже три ваших видео. Подождите, пока одно из них начнётся.")
 	roomRepeat       = board.Invalid("Это видео уже в очереди или играло меньше часа назад.")
 	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
 	roomHostOnly     = board.Invalid("В этой комнате видео ставит только ведущий.")
@@ -23,7 +23,6 @@ const (
 	roomVideoEnded   = board.Invalid("Это видео уже не играет.")
 	roomOwnVideo     = board.Invalid("За своё видео голосовать нельзя.")
 	roomNotWatched   = board.Invalid("Голосовать могут только те, у кого открыта комната.")
-	roomNoHost       = board.Invalid("Пароль не подходит к этой комнате.")
 
 	playedState  = "played"
 	skippedState = "skipped"
@@ -45,7 +44,11 @@ func (a RoomActor) hosts(host []byte) bool { return host != nil && bytes.Equal(a
 
 func (a RoomActor) moderates() bool { return a.Staff.RoleOn(board.RoomsSlug) >= board.Moderator }
 
-func (s *Store) roomQuery() string {
+func (s *Store) roomQuery(archived bool) string {
+	state := "IS NULL"
+	if archived {
+		state = "IS NOT NULL"
+	}
 	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds,
 		r.paused_at IS NOT NULL AS paused, r.idle, r.active_at,
 		` + s.visibleText("op.author") + ` AS host, op.tripcode AS host_trip,
@@ -62,7 +65,7 @@ func (s *Store) roomQuery() string {
 			WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)
 		) queue
 		LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing'
-		WHERE t.archived_at IS NULL`
+		WHERE t.archived_at ` + state
 }
 
 const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine, q.prev_id, q.next_id FROM (
@@ -80,13 +83,13 @@ const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcod
 	ORDER BY q.turn, q.last NULLS FIRST, q.position, q.id`
 
 func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
-	return list[board.Room](ctx, s.pool, s.roomQuery()+` ORDER BY r.id DESC`)
+	return list[board.Room](ctx, s.pool, s.roomQuery(false)+` ORDER BY r.id DESC`)
 }
 
 func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor) (board.RoomView, error) {
 	var v board.RoomView
 	var err error
-	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery()+` AND r.id = $1`, id); err != nil {
+	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery(false)+` AND r.id = $1`, id); err != nil {
 		return v, err
 	}
 	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue+` LIMIT $3`, id, by.Poster, board.RoomQueueRenderLimit); err != nil {
@@ -503,11 +506,49 @@ func (s *Store) TouchRooms(ctx context.Context, ids []int64) error {
 	return err
 }
 
-func (s *Store) ClaimRoom(ctx context.Context, id int64, tripcode string, poster []byte) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE rooms r SET host_poster = $3 FROM posts p, threads t
-		WHERE r.id = $1 AND p.id = r.id AND t.id = r.id AND t.archived_at IS NULL AND $2 <> '' AND p.tripcode = $2`, id, tripcode, poster)
-	if err == nil && tag.RowsAffected() == 0 {
-		return roomNoHost
-	}
-	return err
+// UpdateRoom changes what the host chose when the room was opened.
+func (s *Store) UpdateRoom(ctx context.Context, id int64, by RoomActor, name string, n NewRoom) error {
+	return s.hostTx(ctx, id, by, func(tx pgx.Tx) error {
+		maskedName := s.visibleText("subject")
+		if _, err := tx.Exec(ctx, `UPDATE threads SET subject = $2 WHERE id = $1 AND `+maskedName+` <> $2`, id, name); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE rooms SET host_only = $2, max_seconds = $3 WHERE id = $1`, id, n.HostOnly, n.MaxSeconds)
+		return err
+	})
+}
+
+// ArchiveRoom stops the room and leaves it readable.
+func (s *Store) ArchiveRoom(ctx context.Context, id int64, by RoomActor) error {
+	return s.hostTx(ctx, id, by, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id = $1`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE threads SET archived_at = now() WHERE id = $1`, id)
+		return err
+	})
+}
+
+func (s *Store) hostTx(ctx context.Context, id int64, by RoomActor, act func(pgx.Tx) error) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		r, err := lockRoom(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !by.hosts(r.HostPoster) {
+			return board.ErrForbidden
+		}
+		return act(tx)
+	})
+}
+
+func (s *Store) ArchivedRooms(ctx context.Context) ([]board.Room, error) {
+	return list[board.Room](ctx, s.pool, s.roomQuery(true)+` ORDER BY t.archived_at DESC LIMIT $1`, board.CatalogSize)
+}
+
+// RoomVideos lists what an archived room has played and what was still waiting.
+func (s *Store) RoomVideos(ctx context.Context, id int64) ([]board.Video, error) {
+	return list[board.Video](ctx, s.pool, `SELECT video, title, '' AS channel, seconds FROM room_videos
+		WHERE room_id = $1 AND state IN ('played', 'playing', 'queued') AND (NOT requires_post OR post_id IS NOT NULL)
+		ORDER BY plays_from NULLS LAST, position, id`, id)
 }

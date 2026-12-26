@@ -214,17 +214,34 @@ func TestRoomHost(t *testing.T) {
 	if v := view(t, s, room, host); v.Paused || v.Elapsed < 15 || v.Elapsed > 17 {
 		t.Errorf("resumed: %+v", v.Room)
 	}
-	if err := s.ClaimRoom(ctx, room, "!wrong", guest.Poster); err == nil {
-		t.Error("a wrong password took the room")
+	if err := s.UpdateRoom(ctx, room, guest, "x", store.NewRoom{MaxSeconds: 600}); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("a guest changed the room: %v", err)
 	}
-	if err := s.ClaimRoom(ctx, room, "!alice", guest.Poster); err != nil {
+	if err := s.UpdateRoom(ctx, room, host, "новое имя", store.NewRoom{MaxSeconds: 600, HostOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !view(t, s, room, guest).IsHost || view(t, s, room, host).IsHost {
-		t.Error("the room did not move to the new browser")
+	if v := view(t, s, room, host); v.Name != "новое имя" || v.MaxSeconds != 600 || !v.HostOnly {
+		t.Errorf("settings: %+v", v.Room)
 	}
-	if err := s.ClaimRoom(ctx, shared, "", guest.Poster); err == nil {
-		t.Error("a room without a tripcode was taken")
+	if err := s.ArchiveRoom(ctx, room, guest); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("a guest archived the room: %v", err)
+	}
+	if err := s.ArchiveRoom(ctx, room, host); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(s, room, host, "late", 60); err == nil {
+		t.Error("an archived room takes videos")
+	}
+	sqlExec(t, dsn, `UPDATE threads SET archived_at = now() - interval '30 days', bumped_at = now() - interval '30 days' WHERE id = $1`, room)
+	sqlExec(t, dsn, `UPDATE rooms SET active_at = now() - interval '30 days' WHERE id = $1`, room)
+	if err := s.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rooms, err := s.ArchivedRooms(ctx); err != nil || len(rooms) != 1 || rooms[0].ID != room {
+		t.Errorf("the archive: %+v %v", rooms, err)
+	}
+	if _, err := newRoom(s, host, store.NewRoom{MaxSeconds: 300}); err != nil {
+		t.Errorf("the host cannot open another room: %v", err)
 	}
 }
 

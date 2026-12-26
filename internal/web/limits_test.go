@@ -101,6 +101,15 @@ func TestCaptchaOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
+func TestCaptchaAudioAnswersByteRanges(t *testing.T) {
+	b := newSite(t, storetest.Relaxed()).browser()
+	req, _ := http.NewRequest(http.MethodGet, b.url+"/captcha/id.wav", nil)
+	req.Header.Set("Range", "bytes=0-1")
+	if p := b.do(req); p.status != http.StatusPartialContent || p.body != "RI" || p.header.Get("Content-Type") != "audio/wav" {
+		t.Errorf("Safari cannot play it: %d %q %v", p.status, p.body, p.header)
+	}
+}
+
 func TestSolvedCaptchaIsNotAskedAgain(t *testing.T) {
 	b := newSite(t, board.DefaultSettings()).browser()
 	req := func(answer string) string {

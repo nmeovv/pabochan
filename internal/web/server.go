@@ -53,14 +53,14 @@ type Server struct {
 	resolver    identity.Resolver
 	posts       *limiter
 	globalPosts *limiter
+	replies     *limiter
 	captchas    *limiter
 	previews    *limiter
 	covers      *limiter
 	searches    *limiter
 	logins      *limiter
 	lookups     *limiter
-	claims      *limiter
-	risk        *risk
+	admission   *admission
 	cache       fragments
 	builds      *gate
 	players     previewCache
@@ -69,20 +69,21 @@ type Server struct {
 // New builds the HTTP handler.
 func New(d Deps) (http.Handler, error) {
 	builds := newGate(parallelBuilds, buildQueue)
+	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
 		Deps:        d,
-		hasher:      identity.NewHasher(d.Config.Secret),
+		hasher:      hasher,
 		resolver:    identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
 		previews:    newLimiter(500*time.Millisecond, 40),
 		covers:      newLimiter(100*time.Millisecond, 80),
 		searches:    newLimiter(time.Second, 12),
 		posts:       newLimiter(time.Second, 20),
 		globalPosts: newLimiter(100*time.Millisecond, 120),
+		replies:     newLimiter(time.Second/3, 3),
 		captchas:    newLimiter(500*time.Millisecond, 30),
 		logins:      newLimiter(30*time.Second, 5),
 		lookups:     newLimiter(10*time.Second, 10),
-		claims:      newLimiter(30*time.Second, 5),
-		risk:        newRisk(),
+		admission:   &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
 		cache:       fragments{builds: builds},
 		builds:      builds,
 		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
@@ -123,6 +124,7 @@ func (s *Server) routes() http.Handler {
 
 	handle("GET /rooms/{$}", s.rooms)
 	handle("GET /rooms/search", s.searchYouTube)
+	handle("GET /rooms/active", s.activeRooms)
 	upload("POST /rooms/{$}", s.createRoom)
 	handle("GET /rooms/{id}/panel", s.roomPanel)
 	upload("POST /rooms/{id}/videos", s.addVideo)
@@ -131,7 +133,8 @@ func (s *Server) routes() http.Handler {
 	handle("POST /rooms/{id}/videos/{video}/move", s.moveVideo)
 	handle("POST /rooms/{id}/videos/{video}/skip", s.skipVideo)
 	handle("POST /rooms/{id}/control", s.controlRoom)
-	handle("POST /rooms/{id}/claim", s.claimRoom)
+	handle("POST /rooms/{id}/settings", s.updateRoom)
+	handle("POST /rooms/{id}/archive", s.archiveRoom)
 
 	handle("GET /posts/player/{kind}/{mediaID}", s.playerPreview)
 	handle("GET /posts/player/youtube/{mediaID}/cover", s.cover)
@@ -207,7 +210,7 @@ func (s *Server) findBoard(v *visitor, slug string) (board.Board, error) {
 }
 
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; " +
-	"connect-src 'self'; frame-src https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; " +
+	"connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; " +
 	"require-trusted-types-for 'script'; trusted-types board"
 
 func secure(next http.Handler) http.Handler {

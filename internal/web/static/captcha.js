@@ -1,0 +1,71 @@
+import { tr } from './ui.js';
+
+export function setupCaptcha(fromServer, setCaptcha) {
+  const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
+  const boxOf = (event) => event.target.closest?.('[data-captcha]');
+
+  function giveUp(box) {
+    if (box.dataset.renewed !== 'asked') return;
+    const error = box.closest('form').querySelector('.error');
+    error.textContent = failed;
+    error.hidden = false;
+  }
+
+  async function renew(box, reason) {
+    if (box.ariaBusy) return;
+    box.ariaBusy = 'true';
+    box.dataset.renewed = reason;
+    const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
+    box.ariaBusy = null;
+    if (box.hidden) return;
+    const field = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]');
+    if (field) setCaptcha(box.closest('form'), field.value);
+    else giveUp(box);
+  }
+
+  function listen(box, link) {
+    let audio = box.querySelector('audio');
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.controls = true;
+      audio.src = link.href;
+      box.append(audio);
+    }
+    audio.currentTime = 0;
+    audio.play().catch(() => {});
+  }
+
+  document.addEventListener('error', (event) => {
+    const box = boxOf(event);
+    if (!box) return;
+    if (box.dataset.renewed) giveUp(box);
+    else renew(box, 'expired');
+  }, true);
+
+  document.addEventListener('load', (event) => {
+    const box = boxOf(event);
+    if (!box) return;
+    delete box.dataset.renewed;
+    const error = box.closest('form').querySelector('.error');
+    if (error.textContent === failed) error.hidden = true;
+  }, true);
+
+  document.addEventListener('click', (event) => {
+    const box = boxOf(event);
+    if (!box || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const link = event.target.closest('a');
+    if (link) {
+      event.preventDefault();
+      listen(box, link);
+    } else if (event.target.closest('button')) {
+      renew(box, 'asked');
+    }
+  });
+
+  for (const box of document.querySelectorAll('[data-captcha]')) {
+    box.querySelector('button').hidden = false;
+    const img = box.querySelector('img');
+    // The picture can fail before this module runs.
+    if (!box.hidden && img.complete && img.currentSrc && !img.naturalWidth) renew(box, 'expired');
+  }
+}

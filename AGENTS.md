@@ -1,4 +1,4 @@
-# kpmchan
+# pabochan
 
 A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS and native JavaScript modules.
 
@@ -20,14 +20,15 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/releases`: copies the K-pop release calendar from its source on a schedule.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
-- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room player and queue).
+- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room panel and queue), `roomplayer.js` (the YouTube frame of a room), `roomwindow.js` (a room over the page), `composer.js` (reply window and phone bar), `captcha.js` (captcha picture and sound), `menu.js` (popover menus), `movable.js` (dragging a dialog).
 
 ## Rules
 
 - Writes that change what a page shows must go through `Store.tx` or raise `Store.changes`. The page cache in `internal/web/cache.go` depends on it.
+- Rules about a new post go into `posting.Check`, so the site and Telegram share them. Writes to an open room go through `rooms.Change`, which updates every viewer.
 - The app runs as one instance: the page cache, live updates, captchas and rate limiters are in memory.
 - Never edit a migration that has been deployed. Add a new one.
-- Every new feature that an admin may want to turn off gets a field in `board.Settings` or `store.BridgeOptions`, with a safe default.
+- Every new feature that an admin may want to turn off gets a field in `board.Settings` or `store.BridgeOptions`, with a safe default. A `board.Settings` field needs an input named like its JSON key, and a number needs a line in `settingRanges`.
 - Pages must work without JavaScript. The CSP forbids inline scripts and styles.
 - Never log or store a raw visitor address, and never put the bot token into an error.
 - Return `board.Invalid` for mistakes the visitor can fix. Its text is shown as is, in Russian.

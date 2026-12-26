@@ -163,7 +163,13 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	if b.Slug == board.RoomsSlug && number == 0 && t.ArchivedAt == nil {
 		return s.showRoom(w, r, v, p, t, posts.html, form, size)
 	}
-	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
+	var watched []board.Video
+	if b.Slug == board.RoomsSlug && t.ArchivedAt != nil {
+		if watched, err = s.Store.RoomVideos(r.Context(), t.ID); err != nil {
+			return err
+		}
+	}
+	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, watched, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
 }
 
 // findPost sends links to single posts to the page that shows them now.
@@ -204,25 +210,11 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 		MaxFileMB:  settings.MaxFileMB,
 		Stamp:      s.hasher.Stamp(time.Now()),
 	}
-	if f.IsStaff {
-		return f, nil
+	var err error
+	if f.CaptchaID, err = s.admission.challenge(ctx, v, b, threadID == 0); err != nil {
+		return nil, err
 	}
-	f.NeedCaptcha = settings.Captcha
-	challenged := false
-	if settings.Adaptive() {
-		challenged, f.NeedCaptcha = s.risk.state(v)
-	}
-	if f.NeedCaptcha && v.poster != nil {
-		has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
-		if err != nil {
-			return nil, err
-		}
-		f.NeedCaptcha = !has
-	}
-	f.NeedCaptcha = f.NeedCaptcha || challenged
-	if f.NeedCaptcha {
-		f.CaptchaID = s.Captcha.Issue()
-	}
+	f.NeedCaptcha = f.CaptchaID != ""
 	return f, nil
 }
 
@@ -278,7 +270,7 @@ func (s *Server) postActions(w http.ResponseWriter, r *http.Request, v *visitor)
 		return err
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	page := s.page(v, fmt.Sprintf("Пост №%d", p.ID))
+	page := s.page(v, view.Translate(v.lang, fmt.Sprintf("Пост №%d", p.ID)))
 	if r.URL.Query().Has("menu") {
 		return s.show(w, r, http.StatusOK, view.PostActionForms(page, p, t, canDelete))
 	}

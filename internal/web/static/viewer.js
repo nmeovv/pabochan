@@ -27,7 +27,18 @@ export function preview(link) {
   });
   const media = mediaFor(link, true);
   media.className = 'media-preview';
-  media.classList.toggle('left', link.getBoundingClientRect().left > innerWidth / 2);
+  const thumb = link.querySelector('img');
+  const box = thumb.getBoundingClientRect();
+  const left = box.left > innerWidth - box.right;
+  media.classList.toggle('left', left);
+  const width = Number(link.dataset.width) || thumb.width;
+  const height = Number(link.dataset.height) || thumb.height;
+  const free = (left ? box.left : innerWidth - box.right) - 16;
+  const scale = Math.min(1, free / width, (innerHeight - 16) / height);
+  media.style.width = `${width * scale}px`;
+  media.style.height = `${height * scale}px`;
+  if (media.matches('video')) media.poster = thumb.src;
+  else media.style.backgroundImage = `url("${thumb.src}")`;
   document.body.append(media);
   const close = () => {
     media.pause?.();
@@ -46,7 +57,7 @@ function mediaFor(link, hovering = false) {
   if (video) {
     Object.assign(media, { controls: !hovering, muted: hovering, autoplay: true, loop: true, playsInline: true });
     if (!hovering) media.onloadedmetadata = () => resume(media);
-  } else media.alt = link.closest('figure').querySelector('figcaption a').textContent;
+  } else if (!hovering) media.alt = link.closest('figure').querySelector('figcaption a').textContent;
   media.src = link.href;
   return media;
 }
@@ -58,6 +69,7 @@ export function expand(link) {
   if (!links.includes(link)) links.unshift(link);
   let index = links.indexOf(link);
   let media;
+  let angle = 0;
   const source = document.createElement('a');
   source.target = '_blank';
   source.textContent = tr('Оригинал ↗', 'Original ↗');
@@ -79,6 +91,8 @@ export function expand(link) {
     media?.pause?.();
     media?.remove();
     media = mediaFor(links[index]);
+    angle = 0;
+    new ResizeObserver(fit).observe(media);
     source.href = links[index].href;
     pos.textContent = `${index + 1} / ${links.length}`;
     viewer.append(media);
@@ -87,17 +101,30 @@ export function expand(link) {
     // A disabled button keeps the focus and swallows the arrow keys.
     if (document.activeElement?.disabled) viewer.focus();
   }
-  function step(glyph, label, by) {
+  function fit() {
+    const turned = angle % 180 !== 0;
+    media.classList.toggle('turned', turned);
+    media.style.rotate = `${angle}deg`;
+    // Rotation leaves the layout box as it was, so the margins swap its sides.
+    const { width, height } = getComputedStyle(media);
+    const gap = turned ? (parseFloat(width) - parseFloat(height)) / 2 : 0;
+    media.style.margin = `${gap}px ${-gap}px`;
+  }
+  function addButton(glyph, label, action) {
     const button = document.createElement('button');
     button.textContent = glyph;
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.onclick = () => show(index + by);
+    button.onclick = action;
     closeBtn.before(button);
     return button;
   }
-  const back = step('‹', tr('Назад', 'Previous'), -1);
-  const forward = step('›', tr('Дальше', 'Next'), 1);
+  const back = addButton('‹', tr('Назад', 'Previous'), () => show(index - 1));
+  const forward = addButton('›', tr('Дальше', 'Next'), () => show(index + 1));
+  addButton('↻', tr('Повернуть', 'Rotate'), () => {
+    angle = (angle + 90) % 360;
+    fit();
+  });
   back.hidden = forward.hidden = links.length < 2;
   viewer.addEventListener('click', (event) => {
     if (!event.target.closest('button, a, video, audio')) viewer.close();

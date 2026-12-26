@@ -41,7 +41,10 @@ type solved struct{}
 func (solved) Issue() string                      { return "id" }
 func (solved) Verify(_, answer string) bool       { return answer == "ok" }
 func (solved) WriteImage(io.Writer, string) error { return nil }
-func (solved) WriteAudio(io.Writer, string) error { return nil }
+func (solved) WriteAudio(w io.Writer, _ string) error {
+	_, err := io.WriteString(w, "RIFF audio")
+	return err
+}
 
 type site struct {
 	t     *testing.T
@@ -102,6 +105,9 @@ type page struct {
 
 func (b browser) do(req *http.Request) page {
 	b.t.Helper()
+	if req.Header.Get("Accept-Language") == "" {
+		req.Header.Set("Accept-Language", "ru")
+	}
 	resp, err := b.http.Do(req)
 	if err != nil {
 		b.t.Fatal(err)
@@ -201,7 +207,7 @@ func TestVisitorPosts(t *testing.T) {
 	if missing.status != http.StatusNotFound || strings.Contains(missing.header.Get("Cache-Control"), "immutable") {
 		t.Errorf("missing file: %d %v", missing.status, missing.header)
 	}
-	for _, path := range []string{"/", "/kpop/", "/kpop/catalog", "/all/", "/all/catalog", "/posts/1", "/posts/1/embed", "/healthz", "/static/app.css", "/static/handjet.woff2", "/robots.txt"} {
+	for _, path := range []string{"/", "/kpop/", "/kpop/catalog", "/all/", "/all/catalog", "/posts/1", "/posts/1/embed", "/healthz", "/static/app.css", "/static/google-sans-latin.woff2", "/robots.txt"} {
 		if p := b.get(path); p.status != http.StatusOK {
 			t.Errorf("%s: %d %s", path, p.status, p.body)
 		}
@@ -471,8 +477,20 @@ func TestSettingsPage(t *testing.T) {
 	if p := visitor.form("/staff/settings", "live", "1"); p.status != http.StatusForbidden {
 		t.Errorf("a visitor changed settings: %d", p.status)
 	}
+	forms := admin.get("/staff/settings").body + admin.get("/staff/releases").body
+	raw, _ := json.Marshal(board.DefaultSettings())
+	var keys map[string]any
+	_ = json.Unmarshal(raw, &keys)
+	for key := range keys {
+		if !strings.Contains(forms, `name="`+key+`"`) {
+			t.Errorf("no input for %s, so saving the form resets it", key)
+		}
+	}
+	if strings.Contains(forms, `max="0"`) {
+		t.Error("a number has no range")
+	}
 	fields := []string{
-		"pass_credits", "20", "thread_interval", "0", "reply_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
+		"pass_credits", "20", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
 		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "48", "telegram", "off",
 	}
 	if p := admin.form("/staff/settings", fields...); p.url != "/staff/settings" || p.status != http.StatusOK {

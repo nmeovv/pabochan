@@ -75,8 +75,8 @@ document.addEventListener('submit', async (event) => {
     }
   } catch {
     error.textContent = isPoll
-      ? tr('Не удалось сохранить голос.', 'Could not save vote.')
-      : tr('Не удалось сохранить реакцию.', 'Could not save reaction.');
+      ? tr('Не удалось сохранить голос.', 'Could not save your vote.')
+      : tr('Не удалось сохранить реакцию.', 'Could not save your reaction.');
     error.hidden = false;
   } finally {
     form.removeAttribute('aria-busy');

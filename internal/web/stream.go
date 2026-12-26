@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -244,8 +245,12 @@ func (s *Server) captchaFile(w http.ResponseWriter, r *http.Request, v *visitor)
 		w.Header().Set("Content-Type", "image/png")
 		err = s.Captcha.WriteImage(w, id)
 	case "wav":
-		w.Header().Set("Content-Type", "audio/wav")
-		err = s.Captcha.WriteAudio(w, id)
+		var audio bytes.Buffer
+		if err = s.Captcha.WriteAudio(&audio, id); err == nil {
+			w.Header().Set("Content-Type", "audio/wav")
+			// Safari plays audio only from a server that answers byte ranges.
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(audio.Bytes()))
+		}
 	default:
 		return board.ErrNotFound
 	}

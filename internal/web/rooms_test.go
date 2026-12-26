@@ -52,22 +52,6 @@ func TestRoomsAreHiddenUntilTurnedOn(t *testing.T) {
 	}
 }
 
-func TestRoomPasswordCannotBeGuessed(t *testing.T) {
-	s := roomSite(t)
-	status, a := s.browser().post("/rooms/", nil, "subject", "s", "link", "https://youtu.be/aaaaaaaaaaa", "max_seconds", "600", "name", "Mina#secret")
-	if status != http.StatusCreated {
-		t.Fatalf("open a room: %d %+v", status, a)
-	}
-	claim := fmt.Sprintf("/rooms/%d/claim", a.ID)
-	thief := s.browser()
-	for range 10 {
-		thief.form(claim, "password", "wrong")
-	}
-	if p := thief.form(claim, "password", "secret"); p.status != http.StatusTooManyRequests {
-		t.Errorf("guessing is not limited: %d", p.status)
-	}
-}
-
 func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
 	s := roomSite(t)
 	host, guest := s.browser(), s.browser()

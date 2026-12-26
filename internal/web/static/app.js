@@ -26,7 +26,7 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     if (!link || link.contains(event.relatedTarget) || !link.querySelector('img')) return;
     const timer = setTimeout(() => {
       (viewerMod ||= import('./viewer.js')).then(({ preview }) => preview(link));
-    }, 350);
+    }, 100);
     link.addEventListener('pointerleave', () => clearTimeout(timer), { once: true });
   });
 }
@@ -104,10 +104,25 @@ const topBar = document.querySelector('.top');
 const narrow = matchMedia('(width < 46rem)');
 let lastScroll = scrollY;
 addEventListener('scroll', () => {
-  if (!narrow.matches || (scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
+  if (!narrow.matches) return;
+  root.classList.toggle('at-end', atEnd());
+  if ((scrollY > 0 && Math.abs(scrollY - lastScroll) < 6)) return;
   topBar.classList.toggle('away', scrollY > topBar.offsetHeight && scrollY > lastScroll);
   lastScroll = scrollY;
 }, { passive: true });
+
+const roomsLink = document.querySelector('.rooms-link');
+function roomsMenu(event) {
+  const hovering = event.type !== 'click';
+  if (hovering === (event.pointerType === 'touch') || !('popover' in root)) return;
+  if (!hovering) {
+    if (!roomsLink.matches('.playing-now')) return;
+    event.preventDefault();
+  }
+  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, fromServer, hovering));
+}
+roomsLink?.addEventListener('pointerenter', roomsMenu);
+roomsLink?.addEventListener('click', roomsMenu);
 
 const theme = document.querySelector('.theme input');
 function setThemeCookie(value) {
@@ -133,27 +148,6 @@ theme.onchange = () => {
 };
 
 const reply = document.querySelector('#reply');
-function movable(dialog) {
-  const grip = dialog.querySelector('header');
-  function place(x, y) {
-    dialog.style.right = 'auto';
-    dialog.style.left = Math.max(0, Math.min(x, innerWidth - dialog.offsetWidth)) + 'px';
-    dialog.style.top = Math.max(0, Math.min(y, innerHeight - dialog.offsetHeight - 64)) + 'px';
-  }
-  grip.onpointerdown = (event) => {
-    if (event.button || event.target !== grip) return;
-    grip.setPointerCapture(event.pointerId);
-    const dx = event.clientX - dialog.offsetLeft, dy = event.clientY - dialog.offsetTop;
-    grip.onpointermove = (move) => place(move.clientX - dx, move.clientY - dy);
-    grip.onlostpointercapture = () => { grip.onpointermove = null; };
-  };
-  // The window grows when its options open, and the button must stay on screen.
-  new ResizeObserver(() => place(dialog.offsetLeft, dialog.offsetTop)).observe(dialog);
-  const reset = () => { dialog.style.left = dialog.style.top = dialog.style.right = ''; };
-  addEventListener('resize', reset);
-  dialog.addEventListener('close', () => removeEventListener('resize', reset));
-}
-
 function atEnd() {
   return scroller.scrollHeight - scroller.scrollTop - (chatBox?.clientHeight ?? innerHeight) < 32;
 }
@@ -183,19 +177,8 @@ function setupFeed() {
   }
 }
 
-function placeNear(dialog, anchor) {
-  if (!anchor) return;
-  const r = anchor.getBoundingClientRect();
-  const w = dialog.offsetWidth, h = dialog.offsetHeight;
-  const gap = 8;
-  const bottomLimit = innerHeight - 64;
-  // Open to the bottom-right of the trigger; flip above or clamp when near viewport edges.
-  let top = r.bottom + gap;
-  if (top + h > bottomLimit) top = r.top - h - gap;
-  dialog.style.right = 'auto';
-  dialog.style.left = Math.max(8, Math.min(r.right + gap, innerWidth - w - 8)) + 'px';
-  dialog.style.top = Math.max(8, Math.min(top, bottomLimit - h)) + 'px';
-}
+let composerMod;
+const loadComposer = () => composerMod ||= import('./composer.js');
 
 function compose(anchor) {
   const form = reply?.querySelector('form');
@@ -203,28 +186,29 @@ function compose(anchor) {
     document.querySelector('.composer textarea')?.focus();
     return;
   }
-  if (chatBox) {
+  ensurePickers(form);
+  if (reply.classList.contains('dock')) {
     form.elements.body.focus();
     return;
   }
-  const compact = matchMedia('(width < 46rem)').matches;
-  const heading = tr('Ответ в тред', 'Reply to thread');
-  const dialog = openDialog(heading, heading, compact);
-  dialog.className = 'composer';
-  dialog.append(form);
-  ensurePickers(form);
-  if (!compact) {
-    movable(dialog);
-    placeNear(dialog, anchor);
-  }
-  dialog.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') dialog.close();
-  });
-  dialog.onclose = () => {
-    if (reply.isConnected && !reply.textContent.trim()) reply.append(form);
-    if (!compact && anchor?.isConnected) anchor.focus({ preventScroll: true });
+  loadComposer().then(({ openComposer }) => openComposer(form, reply, anchor));
+}
+
+function placeReply(form) {
+  const dock = () => loadComposer().then(({ setupDock }) => setupDock(form, reply));
+  const place = () => {
+    reply.classList.toggle('dock', narrow.matches);
+    reply.hidden = !narrow.matches;
+    if (!narrow.matches) return;
+    ensurePickers(form);
+    dock();
   };
-  form.elements.body.focus();
+  if (chatBox) {
+    dock();
+    return;
+  }
+  place();
+  narrow.addEventListener('change', place);
 }
 
 document.querySelector('.respond')?.addEventListener('click', (event) => {
@@ -438,7 +422,7 @@ function insertPost(id, html) {
   addReplyLinks(post, id);
   changeCount(1);
   if (follow) latest();
-  const edge = chatBox?.getBoundingClientRect().bottom ?? document.querySelector('.jump')?.getBoundingClientRect().top ?? innerHeight;
+  const edge = chatBox?.getBoundingClientRect().bottom ?? document.querySelector('.dock, .jump')?.getBoundingClientRect().top ?? innerHeight;
   if (document.hidden || post.getBoundingClientRect().bottom > edge + 1) {
     if (!unread) counter.href = '#p' + id;
     unread += 1;
@@ -480,11 +464,19 @@ function markRead() {
 document.addEventListener('visibilitychange', markRead);
 document.addEventListener('scroll', markRead, { capture: true, passive: true });
 
-function showCaptcha(form, id) {
+let captchaMod;
+function loadCaptcha() {
+  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, setCaptcha));
+}
+if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
+
+function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
   box.hidden = box.disabled = !id;
+  box.querySelector('audio')?.remove();
   if (!id) return;
+  loadCaptcha();
   box.querySelector('img').src = `/captcha/${id}.png`;
   box.querySelector('a').href = `/captcha/${id}.wav`;
   form.elements.captcha_id.value = id;
@@ -566,7 +558,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       if (answer.error) {
         error.textContent = answer.error;
         error.hidden = false;
-        if (answer.captcha !== undefined) showCaptcha(form, answer.captcha);
+        if (answer.captcha !== undefined) setCaptcha(form, answer.captcha);
         if (answer.form_ts && form.elements.form_ts) {
           form.elements.form_ts.value = answer.form_ts;
           form.elements.form_ts.defaultValue = answer.form_ts;
@@ -579,7 +571,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
         return;
       }
       form.reset();
-      showCaptcha(form, null);
+      for (const other of document.querySelectorAll('[data-form]')) setCaptcha(other, null);
       if (notice && answer.notice) { notice.textContent = answer.notice; notice.hidden = false; }
       if (!answer.id) return;
       form.closest('dialog')?.close();
@@ -590,7 +582,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       if (chatFeed) latest();
       else document.getElementById(`p${answer.id}`)?.scrollIntoView({ block: 'nearest' });
     } catch {
-      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'No response. Check whether your post appeared in the thread.');
+      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'The server did not respond. Check whether your post appeared in the thread.');
       error.hidden = false;
     } finally {
       button.disabled = false;
@@ -606,7 +598,8 @@ document.querySelectorAll('.post[id]').forEach(restorePost);
 loadPersonal();
 localTimes(document);
 loadPlayers(document);
-if (reply?.querySelector('form') && !chatBox) reply.hidden = true;
+const replyForm = reply?.querySelector('form');
+if (replyForm) placeReply(replyForm);
 if (chatFeed) setupFeed();
 if (thread && new URLSearchParams(location.search).has('reply')) {
   // The fragment can move focus after the module runs.

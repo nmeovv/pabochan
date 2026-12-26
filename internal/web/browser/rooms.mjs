@@ -19,7 +19,7 @@ const player = `<!doctype html><style>
 let visitors = 0;
 async function visitor(options = {}) {
   const extraHTTPHeaders = { 'X-Address': `10.0.0.${++visitors}` };
-  const context = await browser.newContext({ extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
+  const context = await browser.newContext({ locale: 'ru-RU', extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
   await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: player }));
   await context.route('**/posts/player/youtube/*/cover', (route) => route.fulfill({
     contentType: 'image/svg+xml',
@@ -92,12 +92,19 @@ try {
   assert.equal(src.pathname, '/embed/aaaaaaaaaaa');
   assert.equal(await host.locator('.poster').isVisible(), false);
 
+  await host.locator('[data-rotate]').click();
+  const turned = await host.locator('[data-screen]').evaluate((el) => [el.firstChild.style.rotate, el.firstChild.offsetWidth - el.clientHeight, el.firstChild.offsetHeight - el.clientWidth]);
+  assert.deepEqual(turned, ['90deg', 0, 0]);
+  await shot(host, 'turned');
+  for (let i = 0; i < 3; i++) await host.locator('[data-rotate]').click();
+
   await commands(host);
   await host.waitForTimeout(200);
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
   await host.waitForTimeout(300);
   assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'host seek snapped back');
-  assert.ok(Number(await host.locator('[data-room-panel]').getAttribute('data-elapsed')) >= 89, 'host seek did not update server time');
+  await host.waitForFunction(() => Number(document.querySelector('[data-room-panel]').dataset.elapsed) >= 89);
+  assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'the answer of the server moved the host');
 
   const guest = await visitor({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await guest.goto(room);
@@ -110,12 +117,14 @@ try {
   const guestCmds = await commands(guest);
   assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   assert.ok(await host.locator('.quick-add').isVisible());
-  assert.ok(await guest.locator('.quick-add').isVisible());
-  await guest.locator('.quick-add [name=link]').fill('youtu.be/bbbbbbbbbbb');
-  await guest.locator('.quick-add > button').click();
+  assert.ok(await guest.locator('.quick-add').isHidden());
+  await guest.locator('[data-open-queue]').click();
+  await guest.locator('.queue-panel .add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
+  await guest.locator('.queue-panel .add-video button:not([type="button"])').last().click();
   await host.locator('[data-up-next]', { hasText: 'Video bbbbbbbbbbb' }).waitFor();
   assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
-  assert.equal(await guest.locator('.quick-add [name=link]').inputValue(), '');
+  assert.equal(await guest.locator('.queue-panel .add-video [name=link]').inputValue(), '');
+  await guest.locator('.queue-panel .dismiss').click();
 
   await host.locator('.quick-add [name=link]').fill('kpop');
   await host.locator('.quick-add [data-yt-search-btn]').click();
@@ -193,8 +202,9 @@ try {
   await guest.locator('.feed').scrollIntoViewIfNeeded();
   await guest.evaluate(() => scrollTo(0, document.body.scrollHeight));
   await shot(guest, 'phone-chat');
-  const screenTop = await guest.locator('.room > .screen').evaluate((el) => el.getBoundingClientRect().top);
-  assert.ok(screenTop >= 0 && screenTop < 60, `the player left the phone screen: ${screenTop}`);
+  const screen = await guest.locator('.room > .screen').evaluate((el) => el.getBoundingClientRect().toJSON());
+  assert.ok(screen.top >= 0 && screen.bottom < 640 / 2, `the player left the phone screen: ${JSON.stringify(screen)}`);
+  assert.ok(await guest.locator('#reply textarea').isVisible());
 
   await guest.setViewportSize({ width: 390, height: 844 });
   for (let i = 0; i < 14; i++) {
@@ -272,6 +282,69 @@ try {
   await plain.locator('#reply .post-form > button').click();
   assert.ok(await plain.locator('.feed .body', { hasText: 'без скриптов' }).isVisible());
   await shot(plain, 'plain');
+
+  await reader.goto(`${origin}/`);
+  await reader.locator('.rooms-link').hover();
+  await reader.locator('.rooms-menu .cards a').waitFor();
+  await shot(reader, 'menu');
+  await reader.locator('.rooms-menu .cards a').click();
+  const overlay = reader.frameLocator('.room-window iframe');
+  await overlay.locator('.screen iframe').waitFor();
+  assert.ok(await overlay.locator('.top').isHidden());
+  assert.equal(reader.url(), `${origin}/`);
+  await overlay.locator('#reply textarea').fill('привет из окна');
+  await overlay.locator('#reply .post-form > button').click();
+  await host.locator('.feed .body', { hasText: 'привет из окна' }).waitFor();
+  await shot(reader, 'window');
+  await overlay.locator('[data-rotate]').click();
+  await shot(reader, 'window-chat-turned');
+  for (let i = 0; i < 3; i++) await overlay.locator('[data-rotate]').click();
+  await reader.locator('.room-window button', { hasText: 'Скрыть чат' }).click();
+  assert.ok(await overlay.locator('.feed').isHidden());
+  assert.ok(await overlay.locator('.screen iframe').isVisible());
+  await reader.waitForTimeout(200);
+  await reader.locator('.room-window').hover();
+  await reader.waitForTimeout(300);
+  await shot(reader, 'window-compact');
+  await reader.locator('.room-window button', { hasText: 'Повернуть' }).click();
+  await reader.waitForTimeout(300);
+  await shot(reader, 'window-turned');
+  await reader.locator('.room-window button', { hasText: 'Показать чат' }).click();
+  assert.ok(await overlay.locator('.feed').isVisible());
+  await reader.locator('.room-window header a').click();
+  await reader.waitForURL(room);
+  await guest.goto(`${origin}/`);
+  await guest.locator('.rooms-link').tap();
+  await guest.locator('.rooms-menu .cards a').waitFor();
+  await shot(guest, 'menu-phone');
+  await guest.locator('.rooms-menu .cards a').tap();
+  await guest.frameLocator('.room-window iframe').locator('.screen iframe').waitFor();
+  await shot(guest, 'window-phone');
+  await guest.locator('.room-window button', { hasText: 'Скрыть чат' }).tap();
+  await guest.waitForTimeout(200);
+  await shot(guest, 'window-compact-phone');
+
+  await guest.goto(room);
+  await host.locator('.gear').click();
+  await shot(host, 'settings');
+  await host.locator('#room-settings [name=subject]').fill('Архивный вечер');
+  await host.locator('#room-settings [name=max_seconds]').selectOption('600');
+  await host.locator('#room-settings > form button').click();
+  await host.locator('h1', { hasText: 'Архивный вечер' }).waitFor();
+  await host.locator('.gear').click();
+  assert.equal(await host.locator('#room-settings [name=max_seconds]').inputValue(), '600');
+  await host.locator('#room-settings summary').click();
+  await shot(host, 'settings-archive');
+  await host.locator('#room-settings .danger').click();
+  for (const page of [host, guest]) {
+    await page.locator('.room-history li', { hasText: 'Video fffffffffff' }).waitFor();
+    assert.equal(await page.locator('form.post-form, .add-video').count(), 0);
+  }
+  await shot(host, 'archived');
+  await shot(guest, 'archived-phone');
+  await reader.goto(`${origin}/rooms/`);
+  await reader.locator('.cards strong', { hasText: 'Архивный вечер' }).waitFor();
+  await shot(reader, 'list-archive');
 
   for (const page of [host, guest, reader]) assert.deepEqual(page.errors, []);
 } finally {

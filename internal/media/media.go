@@ -83,7 +83,7 @@ func (l *Library) Stage(ctx context.Context, src io.Reader, name string, setting
 }
 
 func (l *Library) StageWithOptions(ctx context.Context, src io.Reader, name string, settings board.Settings, opts StageOptions) (*Staged, error) {
-	if !ValidRotation(opts.Rotate) {
+	if !validRotation(opts.Rotate) {
 		return nil, errInvalidRotate
 	}
 	select {

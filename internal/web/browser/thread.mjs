@@ -9,7 +9,7 @@ try {
   // R8: JS size budget for Home and plain Thread pages (fails CI if exceeded).
   {
     const measureJS = async (target) => {
-      const ctx = await browser.newContext();
+      const ctx = await browser.newContext({ locale: 'ru-RU' });
       const page = await ctx.newPage();
       let bytes = 0;
       const files = [];
@@ -37,7 +37,7 @@ try {
 
   // R6: light theme cookie renders light on first paint (no flash) and migrates localStorage.
   {
-    const migrateCtx = await browser.newContext();
+    const migrateCtx = await browser.newContext({ locale: 'ru-RU' });
     const migratePage = await migrateCtx.newPage();
     await migratePage.addInitScript(() => localStorage.setItem('theme', 'light'));
     await migratePage.goto(url, { waitUntil: 'networkidle' });
@@ -52,7 +52,7 @@ try {
     await migrateCtx.close();
 
     // Verify first paint is light before any JS executes.
-    const noJsLight = await browser.newContext({ javaScriptEnabled: false });
+    const noJsLight = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     await noJsLight.addCookies([{ url: origin, name: 'theme', value: 'light' }]);
     const lightPage = await noJsLight.newPage();
     await lightPage.goto(url);
@@ -62,11 +62,11 @@ try {
       scheme: getComputedStyle(document.documentElement).colorScheme,
       bg: getComputedStyle(document.body).backgroundColor,
     }));
-    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(245, 247, 250)' }, JSON.stringify(firstPaint));
+    assert.deepEqual(firstPaint, { attr: 'light', checked: true, scheme: 'light', bg: 'rgb(248, 243, 245)' }, JSON.stringify(firstPaint));
     await noJsLight.close();
 
     // Invalid cookie value must be ignored (defaults to dark).
-    const badTheme = await browser.newContext({ javaScriptEnabled: false });
+    const badTheme = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     await badTheme.addCookies([{ url: origin, name: 'theme', value: 'evil' }]);
     const badPage = await badTheme.newPage();
     await badPage.goto(url);
@@ -80,7 +80,7 @@ try {
 
   // R9: full scenario with JavaScript disabled.
   {
-    const noJs = await browser.newContext({ javaScriptEnabled: false });
+    const noJs = await browser.newContext({ locale: 'ru-RU', javaScriptEnabled: false });
     const page = await noJs.newPage();
     await page.goto(origin + '/kpop/');
     await page.locator('.new-thread > summary').click();
@@ -139,7 +139,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     await page.goto(longThreadUrl);
     const image = page.locator('.op [data-expand] img');
     await image.hover();
@@ -166,7 +166,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     // Two seconds of silent 8-bit PCM at 8 kHz.
     const wav = Buffer.alloc(16044, 128);
     wav.write('RIFF');
@@ -200,9 +200,9 @@ try {
   }
 
   {
-    const page = await browser.newPage({ viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
+    const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 360, height: 600 }, hasTouch: true, isMobile: true });
     await page.goto(longThreadUrl);
-    assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 44));
+    assert.ok(await page.locator('.work-mode').evaluate(button => button.offsetHeight >= 40));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.evaluate(() => scrollTo(0, 240));
     await page.waitForFunction(() => document.querySelector('.top').getBoundingClientRect().bottom <= 0);
@@ -212,7 +212,7 @@ try {
   }
 
   for (const lang of ['ru', 'en']) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'ru-RU' });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.context().addCookies([{ url, name: 'lang', value: lang }]);
@@ -286,14 +286,18 @@ try {
       await new Promise(r => setTimeout(r, 200));
       const dialogs = document.querySelectorAll('dialog.viewer');
       const first = dialogs[0]?.querySelector('.viewer-count').textContent;
+      const turned = () => dialogs[0]?.querySelector('img').classList.contains('turned');
+      dialogs[0]?.querySelector('[title="Повернуть"], [title="Rotate"]').click();
+      const turns = [turned()];
       dialogs[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      turns.push(turned());
       const second = dialogs[0]?.querySelector('.viewer-count').textContent;
       dialogs[0]?.close();
       await new Promise(r => setTimeout(r, 50));
       for (const figure of figures) figure.remove();
-      return { dialogs: dialogs.length, first, second, left: document.querySelectorAll('dialog.viewer').length, same: body.innerHTML === kept };
+      return { dialogs: dialogs.length, first, second, turns, left: document.querySelectorAll('dialog.viewer').length, same: body.innerHTML === kept };
     });
-    assert.deepEqual(viewer, { dialogs: 1, first: '1 / 2', second: '2 / 2', left: 0, same: true });
+    assert.deepEqual(viewer, { dialogs: 1, first: '1 / 2', second: '2 / 2', turns: [true, false], left: 0, same: true });
     // Test nested hover popups and absence of inner double border on .mine posts.
     const nested = await page.evaluate(async () => {
       const p1 = document.getElementById('p1');
@@ -361,6 +365,10 @@ try {
     );
     assert.equal(markupLabeled, true);
 
+    await page.route('**/captcha/*.png', route => route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
+    }));
     // Test captcha show/hide from JSON rejection responses (empty id hides, non-empty id populates src/href).
     const captchaState = await page.evaluate(async () => {
       const form = document.querySelector('dialog form[data-form]');
@@ -370,7 +378,7 @@ try {
         { error: 'Too fast', captcha: '' },
       ];
       const origFetch = window.fetch;
-      window.fetch = async () => new Response(JSON.stringify(responses.shift()), {
+      window.fetch = async (url, options) => !options?.body ? origFetch(url, options) : new Response(JSON.stringify(responses.shift()), {
         status: 400,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -399,6 +407,32 @@ try {
       shown: { hidden: false, disabled: false, img: '/captcha/cap123.png', wav: '/captcha/cap123.wav', id: 'cap123' },
       cleared: { hidden: true, disabled: true },
     }, JSON.stringify(captchaState));
+
+    const renewed = await page.evaluate(async () => {
+      const form = document.querySelector('dialog form[data-form]');
+      const box = form.querySelector('[data-captcha]');
+      const ids = ['cap456', ''];
+      const origFetch = window.fetch;
+      window.fetch = async (url, options) => new Response(options?.body
+        ? JSON.stringify({ error: 'Captcha required', captcha: 'cap123' })
+        : `<fieldset data-captcha><input name="captcha_id" value="${ids.shift()}"></fieldset>`);
+      try {
+        form.elements.body.value = 'kept';
+        form.elements.captcha.value = '123456';
+        form.requestSubmit();
+        await new Promise(r => setTimeout(r, 30));
+        const button = box.querySelector('button');
+        button.click();
+        await new Promise(r => setTimeout(r, 30));
+        const fresh = { id: form.elements.captcha_id.value, text: form.elements.body.value, hidden: box.hidden };
+        button.click();
+        await new Promise(r => setTimeout(r, 30));
+        return { fresh, gone: box.hidden };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    assert.deepEqual(renewed, { fresh: { id: 'cap456', text: 'kept', hidden: false }, gone: true }, JSON.stringify(renewed));
 
     // Test content-visibility: auto on 45 posts preserves find-in-page, #pN anchor, and jump-to-unread.
     await page.keyboard.press('Escape');

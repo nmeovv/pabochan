@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"github.com/rawizhere/kpmchan/internal/board"
 )
 
 // Expire deletes everything that has outlived its purpose.
@@ -18,7 +20,8 @@ func (s *Store) Expire(ctx context.Context) error {
 		`DELETE FROM telegram_inbox WHERE failed_at < now() - interval '30 days'`,
 		`DELETE FROM room_votes WHERE created_at < now() - interval '7 days'`,
 		`DELETE FROM room_videos WHERE tripcode = '' AND (room_id IS NULL
-			OR (state NOT IN ('queued', 'playing') AND coalesce(plays_from, created_at) < now() - interval '1 day'))`,
+			OR (state NOT IN ('queued', 'playing') AND coalesce(plays_from, created_at) < now() - interval '1 day'
+				AND NOT EXISTS (SELECT FROM threads t WHERE t.id = room_id AND t.archived_at IS NOT NULL)))`,
 	} {
 		if _, err := s.pool.Exec(ctx, sql); err != nil {
 			return fmt.Errorf("expire: %w", err)
@@ -29,7 +32,7 @@ func (s *Store) Expire(ctx context.Context) error {
 			WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)`,
 		`UPDATE posts SET actor = NULL, poster = NULL
 			WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)`,
-		`DELETE FROM threads WHERE archived_at < now() - interval '7 days'`,
+		`DELETE FROM threads WHERE archived_at < now() - interval '7 days' AND board <> '` + board.RoomsSlug + `'`,
 	} {
 		tag, err := s.pool.Exec(ctx, sql)
 		if err != nil {
@@ -43,7 +46,7 @@ func (s *Store) Expire(ctx context.Context) error {
 }
 
 func (s *Store) dropRooms(ctx context.Context) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM threads t USING rooms r WHERE r.id = t.id AND NOT t.sticky
+	tag, err := s.pool.Exec(ctx, `DELETE FROM threads t USING rooms r WHERE r.id = t.id AND NOT t.sticky AND t.archived_at IS NULL
 		AND greatest(r.active_at, t.bumped_at) < now() - make_interval(hours => $1)`, s.Settings().RoomHours)
 	if err != nil {
 		return fmt.Errorf("expire rooms: %w", err)
