@@ -1,4 +1,4 @@
-import { tr } from './ui.js';
+import { tr, fromServer } from './ui.js';
 
 // Keeps a popover next to its anchor until it closes.
 function openNear(popover, anchor) {
@@ -33,7 +33,7 @@ export function pickReaction(link) {
   openNear(picker, link);
 }
 
-export async function postMenu(link, { fromServer, thread, removePost, hidePost }) {
+export async function postMenu(link, { thread, removePost, hidePost }) {
   if (link.dataset.loading) return;
   link.dataset.loading = '1';
   let forms;

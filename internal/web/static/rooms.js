@@ -1,5 +1,5 @@
 import { roomPlayer } from './roomplayer.js';
-import { formatDuration, readStorage, tr, writeStorage } from './ui.js';
+import { formatDuration, fromServer, readStorage, tr, writeStorage } from './ui.js';
 
 const refreshSpread = 400;
 
@@ -167,7 +167,7 @@ function setupSplitter(layout) {
   };
 }
 
-export function setupRoom(el, fromServer) {
+export function setupRoom(el) {
   setupSplitter(el.closest('.in-room'));
   const screen = el.querySelector('[data-screen]');
   const error = el.querySelector('[data-room-error]');

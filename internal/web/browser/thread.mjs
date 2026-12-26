@@ -369,6 +369,34 @@ try {
       contentType: 'image/png',
       body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
     }));
+    // A captcha that is hidden while captcha.js still loads must stay hidden.
+    const captchaScript = Promise.withResolvers();
+    await page.route('**/captcha.js', async (route) => {
+      await captchaScript.promise;
+      await route.continue();
+    });
+    const captchaRequested = page.waitForRequest('**/captcha.js');
+    await page.evaluate(async () => {
+      const form = document.querySelector('dialog form[data-form]');
+      const responses = [{ error: 'Captcha required', captcha: 'early' }, { error: 'Too fast', captcha: '' }];
+      const origFetch = window.fetch;
+      window.fetch = async () => new Response(JSON.stringify(responses.shift()));
+      try {
+        form.elements.body.value = 'test';
+        for (let i = 0; i < 2; i++) {
+          form.requestSubmit();
+          await new Promise(r => setTimeout(r, 30));
+        }
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    await captchaRequested;
+    captchaScript.resolve();
+    const captchaBox = page.locator('dialog [data-captcha]');
+    await captchaBox.locator('img[src="/captcha/early.png"]').waitFor({ state: 'attached', timeout: 3000 });
+    assert.deepEqual(await captchaBox.evaluate((box) => [box.hidden, box.disabled]), [true, true]);
+
     // Test captcha show/hide from JSON rejection responses (empty id hides, non-empty id populates src/href).
     const captchaState = await page.evaluate(async () => {
       const form = document.querySelector('dialog form[data-form]');

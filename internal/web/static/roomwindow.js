@@ -1,5 +1,5 @@
 import { movable } from './movable.js';
-import { tr, openDialog, readStorage, writeStorage } from './ui.js';
+import { tr, fromServer, openDialog, readStorage, writeStorage } from './ui.js';
 
 let menu;
 let opener;
@@ -28,7 +28,7 @@ function createMenu() {
   document.body.append(menu);
 }
 
-export async function showRooms(link, fromServer, hovering) {
+export async function showRooms(link, hovering) {
   opener = link;
   const response = await fetch('/rooms/active');
   if (!response.ok || (hovering && !link.matches(':hover'))) return;

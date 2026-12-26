@@ -1,4 +1,4 @@
-import { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog } from './ui.js';
+import { en, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
 import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
@@ -36,15 +36,6 @@ document.addEventListener('loadedmetadata', (event) => {
     (viewerMod ||= import('./viewer.js')).then(({ resume }) => resume(media));
   }
 }, true);
-
-const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
-
-// Only HTML rendered by our own server goes through here.
-function fromServer(html) {
-  const template = document.createElement('template');
-  template.innerHTML = policy ? policy.createHTML(html) : html;
-  return template.content;
-}
 
 const thread = document.querySelector('[data-thread]');
 // Only the page with the newest replies takes new posts.
@@ -126,7 +117,7 @@ function roomsMenu(event) {
     if (!roomsLink.matches('.playing-now')) return;
     event.preventDefault();
   }
-  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, fromServer, hovering));
+  import('./roomwindow.js').then(({ showRooms }) => showRooms(roomsLink, hovering));
 }
 roomsLink?.addEventListener('pointerenter', roomsMenu);
 roomsLink?.addEventListener('click', roomsMenu);
@@ -300,7 +291,7 @@ document.addEventListener('click', (event) => {
     import('./menu.js').then(({ pickReaction }) => pickReaction(link), () => location.assign(link.href));
   } else if (link.matches('.actions') && 'showPopover' in HTMLElement.prototype && !event.altKey) {
     event.preventDefault();
-    import('./menu.js').then(({ postMenu }) => postMenu(link, { fromServer, thread, removePost, hidePost }),
+    import('./menu.js').then(({ postMenu }) => postMenu(link, { thread, removePost, hidePost }),
       () => location.assign(link.href));
   } else if (link.dataset.expand) {
     event.preventDefault();
@@ -480,21 +471,19 @@ chatBox?.addEventListener('scroll', markRead, { passive: true });
 
 let captchaMod;
 function loadCaptcha() {
-  captchaMod ||= import('./captcha.js').then(({ setupCaptcha }) => setupCaptcha(fromServer, setCaptcha));
+  return captchaMod ||= import('./captcha.js').then((captcha) => {
+    captcha.setupCaptcha();
+    return captcha;
+  });
 }
 if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
 
 function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
   if (!box) return;
-  box.hidden = box.disabled = !id;
-  box.querySelector('audio')?.remove();
-  if (!id) return;
-  loadCaptcha();
-  box.querySelector('img').src = `/captcha/${id}.png`;
-  box.querySelector('a').href = `/captcha/${id}.wav`;
-  form.elements.captcha_id.value = id;
-  form.elements.captcha.value = '';
+  // Hiding works without the module. It is repeated below to undo a show that still waits for the module.
+  if (!id) box.hidden = box.disabled = true;
+  if (id || captchaMod) loadCaptcha().then((captcha) => captcha.setCaptcha(form, id));
 }
 
 // Keep name and icon across form.reset() and page reloads.
@@ -634,7 +623,7 @@ if (thread && 'live' in thread.dataset) {
   const room = document.querySelector('[data-room]');
   Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
     stopLive = setupLive(thread, {
-      ...rooms?.setupRoom(room, fromServer),
+      ...rooms?.setupRoom(room),
       onPost: insertPost,
       onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
       onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
