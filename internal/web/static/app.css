@@ -754,6 +754,7 @@
   .work .yt-results button { grid-template-columns: 1fr; }
   .gallery .post:not(:has(.files, .post-sticker)), .gallery .post-content > :not(.files, .post-sticker) { display: none; }
   .media-preview { position: fixed; z-index: 4; pointer-events: none; inset: 0; margin: auto; background: var(--raised) center / 100% 100% no-repeat; }
+  .media-preview-silent { position: fixed; z-index: 4; pointer-events: none; inset: auto 0 2vh; width: fit-content; max-width: 90vw; margin: auto; padding: 0.3rem 0.7rem; background: var(--raised); border: 1px solid var(--line); }
   .post-menu .hide-post { justify-content: start; padding-inline: 0.4rem; }
   .show-post { font-size: 0.9rem; }
 

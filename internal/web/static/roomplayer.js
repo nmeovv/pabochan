@@ -3,7 +3,7 @@ import { tr } from './ui.js';
 const origin = 'https://www.youtube-nocookie.com';
 const drift = 3;
 const seekCooldown = 5000;
-const maxLead = 15;
+const maxBufferLead = 15;
 
 export function roomPlayer(screen, { problem, seek }) {
   let room = {};
@@ -22,8 +22,7 @@ export function roomPlayer(screen, { problem, seek }) {
   let sought = false;
   let settling = false;
   let retries = 0;
-  // How far ahead to seek, so that the video is on time after buffering.
-  let lead = 0;
+  let bufferLead = 0;
   let angle = 0;
   screen.classList.add('waiting');
 
@@ -75,14 +74,14 @@ export function roomPlayer(screen, { problem, seek }) {
   }
 
   function moveTo() {
-    awaitPosition(position() + (paused() ? 0 : lead));
+    awaitPosition(position() + (paused() ? 0 : bufferLead));
     command('seekTo', awaited, true);
   }
 
   function catchUp(lag) {
     if (performance.now() - movedAt <= seekCooldown * 2 ** retries) return;
     if (settling) {
-      lead = Math.max(0, Math.min(maxLead, lead + lag));
+      bufferLead = Math.max(0, Math.min(maxBufferLead, bufferLead + lag));
       retries = Math.min(retries + 1, 4);
     }
     moveTo();
