@@ -167,13 +167,18 @@ func coverText(ctx context.Context, f board.File) string {
 templ PostForm(f Form) {
 	<form class="post-form" method="post" action={ f.action() } enctype="multipart/form-data" data-form>
 		<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
-		<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+		@botChecks(f)
 		if f.Compact {
 			@compactFields(f)
 		} else {
 			@fullFields(f)
 		}
 	</form>
+}
+
+templ botChecks(f Form) {
+	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+	<input type="hidden" name="form_ts" value={ f.Stamp }/>
 }
 
 templ compactFields(f Form) {

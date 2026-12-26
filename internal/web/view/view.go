@@ -88,6 +88,7 @@ type Form struct {
 	Sage        bool
 	CaptchaID   string
 	NeedCaptcha bool
+	Stamp       string
 	IsStaff     bool
 	Files       bool
 	AudioVideo  bool

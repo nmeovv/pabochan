@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Hasher makes author keys. Without the secret, a database leak does not reveal addresses.
@@ -33,6 +34,36 @@ func (h Hasher) Addr(ip netip.Addr) []byte {
 	}
 	prefix, _ := ip.Prefix(bits)
 	return h.sum("ip", prefix.String())
+}
+
+// Subnet covers the neighbours of an address: an IPv4 /24 or an IPv6 /48.
+func (h Hasher) Subnet(ip netip.Addr) []byte {
+	ip = ip.Unmap().WithZone("")
+	bits := 24
+	if ip.Is6() {
+		bits = 48
+	}
+	prefix, _ := ip.Prefix(bits)
+	return h.sum("net", prefix.String())
+}
+
+// Text lets equal posts be found without keeping what they say.
+func (h Hasher) Text(body string) []byte { return h.sum("text", body) }
+
+// Stamp is a time that a form carries and a visitor cannot forge.
+func (h Hasher) Stamp(t time.Time) string {
+	ms := strconv.FormatInt(t.UnixMilli(), 10)
+	return ms + "." + base64.RawURLEncoding.EncodeToString(h.sum("stamp", ms))
+}
+
+func (h Hasher) ReadStamp(stamp string) (time.Time, bool) {
+	ms, _, _ := strings.Cut(stamp, ".")
+	n, err := strconv.ParseInt(ms, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	t := time.UnixMilli(n)
+	return t, hmac.Equal([]byte(h.Stamp(t)), []byte(stamp))
 }
 
 // Telegram makes the author key of a chat member, so bans work for them too.
