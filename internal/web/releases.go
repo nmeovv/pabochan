@@ -55,8 +55,21 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	}
 	var html templ.Component
 	if f.Query != "" {
-		// Keep arbitrary user queries out of the shared page cache.
-		_, html, err = build(r.Context())
+		if !s.searches.allow(v.actor) {
+			return tooManyRequests
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		var leave func()
+		leave, err = s.builds.enter(ctx)
+		if err != nil {
+			return err
+		}
+		defer leave()
+		_, html, err = build(ctx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")
+		}
 	} else {
 		key := fmt.Sprintf("releases/%d/%d/%d/%s", f.Year, f.Month, f.ArtistID, today.Format(time.DateOnly))
 		var list fragment
@@ -66,7 +79,7 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
-	status, err := s.Store.ReleaseStatus(r.Context())
+	status, err := s.Store.CalendarStatus(r.Context())
 	if err != nil {
 		return err
 	}

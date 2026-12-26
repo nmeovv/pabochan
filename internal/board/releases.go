@@ -98,6 +98,11 @@ func (f ReleaseFilter) ShiftMonth(by int) ReleaseFilter {
 	return f
 }
 
+type CalendarStatus struct {
+	Ready      bool
+	FinishedAt *time.Time
+}
+
 type ReleaseStatus struct {
 	StartedAt  *time.Time
 	FinishedAt *time.Time
