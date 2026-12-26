@@ -20,6 +20,7 @@ async function loadCover(card) {
     if (!res.ok) return;
     const { title, cover, author, video, duration } = await res.json();
     if (card.classList.contains('x') || card.classList.contains('imgur')) {
+      card.querySelector('button').dataset.preview = video || '';
       const by = card.querySelector('small');
       by.textContent = (card.classList.contains('imgur') ? 'Imgur' : 'X · ' + author);
       if (duration) by.textContent += ' · ' + formatDuration(duration);
@@ -32,8 +33,9 @@ async function loadCover(card) {
     if (!cover) return;
     const image = new Image();
     image.alt = '';
-    image.onload = image.onerror = () => URL.revokeObjectURL(image.src);
     image.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(cover), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
+    const reusedByPreview = 'preview' in card.querySelector('button').dataset;
+    if (!reusedByPreview) image.onload = image.onerror = () => URL.revokeObjectURL(image.src);
     card.querySelector('.art').append(image);
   } catch {
     // The original link stays available if the provider is offline.

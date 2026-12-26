@@ -22,12 +22,12 @@ function openViewer(link) {
 
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   document.addEventListener('pointerover', (event) => {
-    const link = event.target.closest('main a[data-expand]');
-    if (!link || link.contains(event.relatedTarget) || !link.querySelector('img')) return;
+    const target = event.target.closest('main a[data-expand], main [data-preview][aria-expanded="false"]');
+    if (!target || target.contains(event.relatedTarget) || !target.querySelector('img')) return;
     const timer = setTimeout(() => {
-      (viewerMod ||= import('./viewer.js')).then(({ preview }) => preview(link));
+      (viewerMod ||= import('./viewer.js')).then(({ preview }) => preview(target));
     }, 100);
-    link.addEventListener('pointerleave', () => clearTimeout(timer), { once: true });
+    target.addEventListener('pointerleave', () => clearTimeout(timer), { once: true });
   });
 }
 document.addEventListener('loadedmetadata', (event) => {

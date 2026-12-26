@@ -272,15 +272,16 @@ export function setupRoom(el, fromServer) {
     const form = event.target;
     if (!panel.contains(form) && !queue.contains(form)) return;
     event.preventDefault();
-    const button = form.querySelector('button');
+    const button = event.submitter ?? form.querySelector('button');
     if (button.getAttribute('aria-disabled')) return;
     // A disabled button would lose the focus.
     button.setAttribute('aria-disabled', 'true');
+    const fields = new URLSearchParams(new FormData(form, event.submitter));
     const target = queue.contains(form) ? el.querySelector('[data-queue-error]') : error;
     say('', target);
     try {
       const response = await fetch(form.action, {
-        method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'application/json' },
+        method: 'POST', body: fields, headers: { Accept: 'application/json' },
       });
       const answer = await response.json();
       if (answer.error) say(answer.error, target);
@@ -306,7 +307,6 @@ export function setupRoom(el, fromServer) {
   });
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  player.restartClock(panel.dataset);
   if ('framed' in document.body.dataset) {
     watch();
     document.addEventListener('click', (event) => {
@@ -314,6 +314,7 @@ export function setupRoom(el, fromServer) {
       if (link && !link.target && link.pathname !== location.pathname) link.target = '_top';
     }, true);
   }
+  player.restartClock(panel.dataset);
 
   return {
     onRoom: () => { timer ??= setTimeout(refresh, Math.random() * refreshSpread); },

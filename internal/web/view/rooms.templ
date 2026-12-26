@@ -117,7 +117,7 @@ templ roomCreateForm(f RoomForm) {
 				<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
 			</label>
 		}
-		@roomOptions(f.MaxSeconds, f.HostOnly)
+		@roomOptions(f.MaxSeconds, f.RepeatSeconds, f.HostOnly)
 		if !f.IsStaff {
 			@captcha(f.Form)
 		}
@@ -132,12 +132,26 @@ templ roomNameField(name string) {
 	</label>
 }
 
-templ roomOptions(maxSeconds int, hostOnly bool) {
+templ roomOptions(maxSeconds, repeatSeconds int, hostOnly bool) {
 	<label>
 		{ tr(ctx, "Длина видео, не больше") }
 		<select name="max_seconds">
 			for _, n := range board.RoomLengths {
 				<option value={ fmt.Sprint(n) } selected?={ n == maxSeconds }>{ roomLength(ctx, n) }</option>
+			}
+		</select>
+	</label>
+	<label>
+		{ tr(ctx, "Повтор видео") }
+		<select name="repeat_seconds">
+			for _, n := range board.RoomRepeats {
+				<option value={ fmt.Sprint(n) } selected?={ n == repeatSeconds }>
+					if n == 0 {
+						{ tr(ctx, "Разрешён") }
+					} else {
+						{ tr(ctx, "Не раньше чем через") } { roomLength(ctx, n) }
+					}
+				</option>
 			}
 		</select>
 	</label>
@@ -159,7 +173,7 @@ templ roomSettings(r board.RoomView) {
 		<h2>{ tr(ctx, "Настройки комнаты") }</h2>
 		<form method="post" action={ roomPath(r.ID, "/settings") }>
 			@roomNameField(r.Name)
-			@roomOptions(r.MaxSeconds, r.HostOnly)
+			@roomOptions(r.MaxSeconds, r.RepeatSeconds, r.HostOnly)
 			<button>{ tr(ctx, "Сохранить") }</button>
 		</form>
 		<details>
@@ -416,7 +430,7 @@ templ roomQueue(r board.RoomView) {
 		}
 		if len(r.Queue) > 0 {
 			<ol class="queue">
-				for _, q := range r.Queue {
+				for i, q := range r.Queue {
 					<li data-mine?={ q.Mine }>
 						<img src={ videoCover(q.Video) } width="96" height="54" alt="" loading="lazy"/>
 						<span>
@@ -428,13 +442,17 @@ templ roomQueue(r board.RoomView) {
 								}
 							</small>
 						</span>
-						if q.Mine && q.PrevID != 0 {
-							@moveButton(r.ID, q, "up", "↑", tr(ctx, "Переместить выше"))
-						}
-						if q.Mine && q.NextID != 0 {
-							@moveButton(r.ID, q, "down", "↓", tr(ctx, "Переместить ниже"))
-						}
 						if q.Mine || r.Manages {
+							<div class="moves">
+								if q.PrevID != 0 || r.Manages && i > 0 {
+									@moveButton(r, q, "top", "M5 4h14M12 20V9m-6 6 6-6 6 6", tr(ctx, "Поставить первым"), q.PrevID == 0)
+									@moveButton(r, q, "up", "M12 20V5m-6 6 6-6 6 6", tr(ctx, "Переместить выше"), q.PrevID == 0)
+								}
+								if q.NextID != 0 || r.Manages && i < r.Queued-1 {
+									@moveButton(r, q, "down", "M12 4v15m-6-6 6 6 6-6", tr(ctx, "Переместить ниже"), q.NextID == 0)
+									@moveButton(r, q, "bottom", "M5 20h14M12 4v11m-6-6 6 6 6-6", tr(ctx, "Поставить последним"), q.NextID == 0)
+								}
+							</div>
 							@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", q.ID), "", "×", tr(ctx, "Убрать из очереди")+": "+q.Title, false)
 						}
 					</li>
@@ -452,11 +470,14 @@ templ roomQueue(r board.RoomView) {
 	</div>
 }
 
-templ moveButton(id int64, q board.QueuedVideo, dir, text, label string) {
+templ moveButton(r board.RoomView, q board.QueuedVideo, dir, icon, label string, edge bool) {
 	{{ path := fmt.Sprintf("/videos/%d/move", q.ID) }}
-	<form method="post" action={ roomPath(id, path) }>
+	<form method="post" action={ roomPath(r.ID, path) } data-edge?={ edge }>
 		<input type="hidden" name="dir" value={ dir }/>
-		<button aria-label={ label + ": " + q.Title } title={ label } data-key={ path + dir }>{ text }</button>
+		<button aria-label={ label + ": " + q.Title } title={ label } data-key={ path + dir }>@glyph(icon)</button>
+		if q.Mine && r.Manages && !edge {
+			<button name="own" value="1" aria-label={ label + ": " + q.Title } title={ label } data-key={ path + "own-" + dir }>@glyph(icon)</button>
+		}
 	</form>
 }
 

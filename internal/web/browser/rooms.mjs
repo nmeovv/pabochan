@@ -87,7 +87,7 @@ try {
   assert.equal(await chatWidth(), initial);
 
   await host.locator('[data-watch]').click();
-  await host.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
+  await host.waitForFunction(() => !document.querySelector('.screen').classList.contains('waiting'));
   const src = new URL(await host.locator('.screen iframe').getAttribute('src'));
   assert.equal(src.pathname, '/embed/aaaaaaaaaaa');
   assert.equal(await host.locator('.poster').isVisible(), false);
@@ -98,8 +98,9 @@ try {
   await shot(host, 'turned');
   for (let i = 0; i < 3; i++) await host.locator('[data-rotate]').click();
 
+  const seekCooldown = 5000;
+  await host.waitForTimeout(seekCooldown + 1000);
   await commands(host);
-  await host.waitForTimeout(200);
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
   await host.waitForTimeout(300);
   assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'host seek snapped back');
@@ -113,7 +114,7 @@ try {
   assert.ok(early <= 0, `the phone page is ${early}px too wide`);
   await shot(guest, 'phone');
   await guest.locator('[data-watch]').click();
-  await guest.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
+  await guest.waitForTimeout(700);
   const guestCmds = await commands(guest);
   assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   assert.ok(await host.locator('.quick-add').isVisible());
@@ -144,7 +145,7 @@ try {
   assert.equal(await host.locator('.feed .post').count(), messages);
   await guest.locator('.add-video [name=link]').fill('youtu.be/ddddddddddd');
   await guest.locator('.add-video > button').click();
-  await guest.locator('.queue button', { hasText: '↑' }).click();
+  await guest.locator('.queue [data-key$="up"]').click();
   for (const page of [host, guest]) {
     await page.locator('.queue li:first-child', { hasText: 'Video ddddddddddd' }).waitFor();
     assert.equal(await page.locator('[data-open-queue] [data-queue-count]').textContent(), '2');
@@ -173,7 +174,7 @@ try {
   }
   assert.equal(await host.locator('.queue li:visible').count(), 2);
   assert.equal(await host.locator('[data-queue-mine]').textContent(), '2');
-  await host.locator('.queue button', { hasText: '↑' }).click();
+  await host.locator('.queue li:visible [data-key$="up"]:visible').click();
   await host.locator('.queue li:visible').first().filter({ hasText: 'iiiiiiiiiii' }).waitFor();
   await shot(host, 'queue-mine');
   await host.locator('.queue-filter label', { hasText: 'Вся' }).click();
@@ -276,7 +277,7 @@ try {
     await plain.locator('.add-video [name=link]').fill('https://youtu.be/' + id);
     await plain.locator('.add-video > button').click();
   }
-  await plain.locator('.queue button', { hasText: '↓' }).click();
+  await plain.locator('.queue [data-key$="down"]').click();
   assert.equal(await plain.locator('.queue li:first-child b').textContent(), 'Video fffffffffff');
   await plain.locator('#reply textarea').fill('без скриптов');
   await plain.locator('#reply .post-form > button').click();
