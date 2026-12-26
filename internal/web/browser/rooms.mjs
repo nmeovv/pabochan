@@ -295,6 +295,7 @@ try {
   await reader.goto(`${origin}/`);
   await reader.locator('.rooms-link').hover();
   await reader.locator('.rooms-menu .cards a').waitFor();
+  assert.equal(await reader.locator('.rooms-link b').textContent(), String(await reader.locator('.rooms-menu .cards > li').count()));
   await shot(reader, 'menu');
   await reader.locator('.rooms-menu .cards a').click();
   const overlay = reader.frameLocator('.room-window iframe');
