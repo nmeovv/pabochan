@@ -1,4 +1,4 @@
-# kpmchan
+# pabochan
 
 A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS and native JavaScript modules.
 

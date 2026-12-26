@@ -44,7 +44,7 @@ func Load() (Config, error) {
 		Addr:             env("ADDR", ":8080"),
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		DataDir:          env("DATA_DIR", "data"),
-		SiteName:         env("SITE_NAME", "kpmchan"),
+		SiteName:         env("SITE_NAME", "pabochan"),
 		Secret:           os.Getenv("SECRET"),
 		ClientIPHeader:   env("CLIENT_IP_HEADER", "X-Forwarded-For"),
 		TelegramToken:    os.Getenv("TELEGRAM_BOT_TOKEN"),

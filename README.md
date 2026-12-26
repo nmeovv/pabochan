@@ -1,4 +1,4 @@
-# kpmchan
+# pabochan
 
 An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 
