@@ -29,17 +29,21 @@ export function preview(target) {
   const media = document.createElement(video ? 'video' : 'img');
   media.className = 'media-preview';
   const fit = (width, height) => {
-    const scale = Math.min(1, (innerWidth - 16) / width, (innerHeight - 16) / height);
+    const scale = Math.min(1, innerWidth * 0.6 / width, innerHeight * 0.8 / height);
     media.style.width = `${width * scale}px`;
     media.style.height = `${height * scale}px`;
   };
   fit(Number(target.dataset.width) || thumb.naturalWidth || thumb.width, Number(target.dataset.height) || thumb.naturalHeight || thumb.height);
+  const silent = document.createElement('p');
+  silent.className = 'media-preview-silent';
+  silent.textContent = tr('Браузер выключил звук. Нажмите пробел или кликните по странице.', 'The browser muted the sound. Press Space or click the page.');
   const listeners = new AbortController();
   const { signal } = listeners;
   const close = closePreview = () => {
     listeners.abort();
     media.pause?.();
     media.remove();
+    silent.remove();
   };
   target.addEventListener('pointerleave', close, { signal });
   target.addEventListener('click', close, { signal });
@@ -61,6 +65,15 @@ export function preview(target) {
     if (signal.aborted || error.name !== 'NotAllowedError') return;
     media.muted = true;
     media.play().catch(() => {});
+    document.body.append(silent);
+    const unmute = (event) => {
+      if (navigator.userActivation?.hasBeenActive === false) return;
+      if (event.key === ' ') event.preventDefault();
+      media.muted = false;
+      silent.remove();
+    };
+    addEventListener('keydown', unmute, { signal });
+    addEventListener('pointerdown', unmute, { signal });
   });
 }
 

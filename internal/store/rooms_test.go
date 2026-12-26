@@ -52,7 +52,7 @@ func newRoom(s *store.Store, by store.RoomActor, n store.NewRoom) (int64, error)
 
 func view(t *testing.T, s *store.Store, room int64, by store.RoomActor) board.RoomView {
 	t.Helper()
-	v, err := s.RoomView(ctx, room, by)
+	v, err := s.RoomView(ctx, room, by, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

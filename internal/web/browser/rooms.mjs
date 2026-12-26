@@ -101,6 +101,14 @@ try {
   const seekCooldown = 5000;
   await host.waitForTimeout(seekCooldown + 1000);
   await commands(host);
+  const clock = () => host.locator('[data-room-panel]').evaluate((panel) => Number(panel.dataset.elapsed));
+  const started = await clock();
+  await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 0 }));
+  await host.waitForTimeout(1500);
+  const caughtUp = (await commands(host)).find(([f]) => f === 'seekTo');
+  assert.ok(caughtUp, 'a lagging host did not catch up');
+  assert.ok(await clock() >= started, 'a lagging host moved the room back');
+  await frameOf(host).evaluate((time) => report({ playerState: 1, currentTime: time }), caughtUp[1]);
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
   await host.waitForTimeout(300);
   assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'host seek snapped back');

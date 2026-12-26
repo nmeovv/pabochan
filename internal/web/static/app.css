@@ -190,6 +190,7 @@
   .queue-filter label:has(:checked) { color: var(--accent); }
   .queue-filter label:has(:focus-visible) { outline: 2px solid var(--accent); }
   .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] li:not([data-mine]),
+  .queue-filter:has([value="mine"]:checked) ~ [data-room-queue] [data-own-shown],
   .queue-filter:has([value="all"]:checked) ~ [data-room-queue] .queue-mine-empty { display: none; }
   .in-room .queue-panel > [data-room-queue] { margin-top: 0; }
   .queue { padding: 0; list-style: none; }
@@ -404,7 +405,7 @@
   .ref { color: var(--ref); text-decoration: none; }
   .ref-dead { color: var(--muted); text-decoration: line-through; }
   .dice { padding: 0 0.3em; background: var(--mark); }
-  .replies { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; margin-top: 0.3rem; padding-inline-end: 2rem; color: var(--muted); font-size: 0.9rem; }
+  .replies { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; margin-top: 0.3rem; padding-inline-end: 2rem; color: var(--muted); font-size: 0.8rem; }
   .replies:not(:has(a)) { display: none; }
   .replies::before { content: "Ответы:"; }
   :root[lang="en"] .replies::before { content: "Replies:"; }
@@ -753,6 +754,7 @@
   .work .yt-results button { grid-template-columns: 1fr; }
   .gallery .post:not(:has(.files, .post-sticker)), .gallery .post-content > :not(.files, .post-sticker) { display: none; }
   .media-preview { position: fixed; z-index: 4; pointer-events: none; inset: 0; margin: auto; background: var(--raised) center / 100% 100% no-repeat; }
+  .media-preview-silent { position: fixed; z-index: 4; pointer-events: none; inset: auto 0 2vh; width: fit-content; max-width: 90vw; margin: auto; padding: 0.3rem 0.7rem; background: var(--raised); border: 1px solid var(--line); }
   .post-menu .hide-post { justify-content: start; padding-inline: 0.4rem; }
   .show-post { font-size: 0.9rem; }
 
@@ -895,13 +897,21 @@
   }
   @media (width >= 46rem) {
     .jump svg { display: none; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post { padding-block: 0.3rem; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op) { position: relative; padding-inline-start: 1.6rem; }
-    :where(main:not(.in-room) .thread:not(.gallery)) .post:not(.op)::before { content: ">>"; position: absolute; inset: 0.75rem auto auto 0; color: var(--muted); line-height: 22px; }
-    :where(main:not(.in-room) .thread) .post:not(.op) > .post-content { padding: 0.5rem 0.6rem 1rem; }
-    :where(main:not(.in-room) .thread) :is(.body, .replies, .reactions:not(:has(.totals:empty)), .poll) { margin-top: 1rem; }
-    :where(main:not(.in-room) .thread) .files { margin-block: 0.5rem 0.25rem; }
-    :where(main:not(.in-room) .thread) figcaption { margin-bottom: 0.7rem; }
+    main:not(.in-room) .thread:not(.gallery) {
+      .post:not(.op) { position: relative; padding-inline-start: 1.3rem; }
+      .post:not(.op)::before { content: ">>"; position: absolute; inset: 0 auto auto 0; color: var(--muted); line-height: 22px; }
+      .post { --edge: 0px; }
+      .post:not(.op) { --edge: 8px; }
+      .post:not(.op) > .post-content { padding: 2px; }
+      :is(header, .reactions) { margin-inline-start: var(--edge); }
+      .files:has(figure:only-child > a[data-expand]) figcaption { margin: 0 0 0 var(--edge); }
+      .files:not(:has(figure:only-child > a[data-expand])),
+      .files:has(figure:only-child > a[data-expand]) a[data-expand],
+      .post-sticker { margin: 3px 20px 5px calc(var(--edge) + 4px); }
+      :is(.body, .poll), .post:has(.files figure:only-child > a[data-expand]) .body { margin: 0.5rem var(--edge) 4px; padding-inline-end: 0; }
+      .replies { clear: both; margin: 0 0 3px var(--edge); }
+      .replies::before { content: none; }
+    }
     .thread.gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.4rem; }
     .gallery > :is(h1, .links) { width: 100%; }
     .thread.gallery .post { width: fit-content; margin: 0; max-width: 100%; }

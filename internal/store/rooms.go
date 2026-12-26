@@ -88,13 +88,13 @@ func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
 	return list[board.Room](ctx, s.pool, s.roomQuery(false)+` ORDER BY r.id DESC`)
 }
 
-func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor) (board.RoomView, error) {
+func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor, rows int) (board.RoomView, error) {
 	var v board.RoomView
 	var err error
 	if v.Room, err = one[board.Room](ctx, s.pool, s.roomQuery(false)+` AND r.id = $1`, id); err != nil {
 		return v, err
 	}
-	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue+` LIMIT $3`, id, by.Poster, board.RoomQueueRenderLimit); err != nil {
+	if v.Queue, err = list[board.QueuedVideo](ctx, s.pool, roomQueue+` LIMIT $3`, id, by.Poster, min(max(rows, board.RoomQueuePage), board.RoomQueueMaxRows)); err != nil {
 		return v, err
 	}
 	own, err := one[struct {

@@ -116,7 +116,7 @@ var enStrings = map[string]string{
 	"Дальше":       "Up next",
 	"Очистить мои": "Clear mine",
 	"Очистить мои видео из очереди":         "Clear my queued videos",
-	"Ещё в очереди:":                        "More in queue:",
+	"Показать ещё":                          "Show more",
 	"Загрузить":                             "Load",
 	"Введите хотя бы 2 символа для поиска.": "Enter at least 2 characters to search.",
 	"В очереди уже три ваших видео. Подождите, пока одно из них начнётся.":                      "You already have three videos in the queue. Wait until one of them starts.",
