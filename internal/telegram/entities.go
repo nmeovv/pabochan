@@ -18,8 +18,10 @@ var marks = map[string]string{
 	"bold": "**", "italic": "*", "strikethrough": "~~", "spoiler": "||", "code": "`",
 }
 
-// toMarkup turns Telegram formatting into board markup. Telegram counts in UTF-16 units.
 func toMarkup(text string, entities []entity) string {
+	if len(entities) == 0 {
+		return text
+	}
 	units := utf16.Encode([]rune(text))
 	before, after := map[int]string{}, map[int]string{}
 	entities = slices.SortedStableFunc(slices.Values(entities), func(a, b entity) int {
@@ -53,13 +55,26 @@ func toMarkup(text string, entities []entity) string {
 			}
 		}
 	}
-	var b strings.Builder
-	last := 0
-	for i := 0; i <= len(units); i++ {
-		if after[i] == "" && before[i] == "" {
-			continue
+	if len(before) == 0 && len(after) == 0 {
+		return text
+	}
+	cuts := make([]int, 0, len(before)+len(after))
+	for i := range before {
+		cuts = append(cuts, i)
+	}
+	for i := range after {
+		if _, seen := before[i]; !seen {
+			cuts = append(cuts, i)
 		}
-		b.WriteString(string(utf16.Decode(units[last:i])) + after[i] + before[i])
+	}
+	slices.Sort(cuts)
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, i := range cuts {
+		b.WriteString(string(utf16.Decode(units[last:i])))
+		b.WriteString(after[i])
+		b.WriteString(before[i])
 		last = i
 	}
 	b.WriteString(string(utf16.Decode(units[last:])))
