@@ -77,12 +77,11 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 
-	if r.PostFormValue("website") != "" && !s.Store.Settings().Adaptive() {
-		return s.reject(w, r, v, b, threadID, sent, board.Invalid("Не удалось отправить пост."))
+	if err := s.admission.checkHoneypot(r); err != nil {
+		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	post, err := sent.create()
 	if err != nil {
-		s.admission.release(v)
 		return s.reject(w, r, v, b, threadID, sent, err)
 	}
 	path := sent.path(post)
@@ -150,10 +149,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err := s.Posting.Check(r.Context(), n, uploads); err != nil {
 		return board.Link{}, err
 	}
-	if err := s.signAndSpendCaptcha(w, r, v, b, &n); err != nil {
-		return board.Link{}, err
-	}
-	return s.Posting.Create(r.Context(), n, uploads)
+	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
+		return s.Posting.Create(r.Context(), n, uploads)
+	})
 }
 
 func formUploads(r *http.Request) []posting.Upload {
@@ -172,17 +170,23 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
+// signAndSpendCaptcha runs write for a signed and admitted post. A failed write is forgotten, so sending it again is not a duplicate.
+func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
-		return err
+		return board.Link{}, err
 	}
 	s.ensurePoster(w, v)
-	if n.PassOptional, err = s.admission.admit(r, v, b, n.ThreadID == 0, n.Body); err != nil {
-		return err
+	passOptional, attempt, err := s.admission.admit(r, v, b, n.ThreadID == 0, n.Body)
+	if err != nil {
+		return board.Link{}, err
 	}
-	n.Actor, n.Poster = v.actor, v.poster
-	return nil
+	n.PassOptional, n.Actor, n.Poster = passOptional, v.actor, v.poster
+	link, err := write()
+	if err != nil {
+		s.admission.release(attempt)
+	}
+	return link, err
 }
 
 func (s *Server) author(r *http.Request) (name, tripcode string, err error) {
@@ -282,10 +286,7 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err != nil {
 		return err
 	}
-	// A second try right after an error is not a bot in a hurry.
-	if _, ok := freshStamp(s.hasher, r.PostFormValue("form_ts")); ok {
-		f.Stamp = r.PostFormValue("form_ts")
-	}
+	f.Stamp = s.admission.stampAfterError(r)
 	if wantsJSON(r) {
 		// An empty captcha tells the page to hide the solved one. Errors from other places leave it alone.
 		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID, "form_ts": f.Stamp})

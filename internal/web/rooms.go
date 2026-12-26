@@ -133,28 +133,26 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 			return board.Link{}, err
 		}
 	}
-	if err := s.signVideo(w, r, v, b, &n); err != nil {
-		return board.Link{}, err
-	}
-	if id != 0 {
-		return board.Link{ThreadID: id}, s.Rooms.AddVideo(r.Context(), n, videoID)
-	}
-	video, err := s.Rooms.Video(r.Context(), videoID)
-	if err != nil {
-		return board.Link{}, err
-	}
-	n.Video = &video
-	return s.Posting.Create(r.Context(), n, nil)
+	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
+		if id != 0 {
+			return board.Link{ThreadID: id}, s.Rooms.AddVideo(r.Context(), n, videoID)
+		}
+		video, err := s.Rooms.Video(r.Context(), videoID)
+		if err != nil {
+			return board.Link{}, err
+		}
+		n.Video = &video
+		return s.Posting.Create(r.Context(), n, nil)
+	})
 }
 
-func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost) error {
-	if err := s.signAndSpendCaptcha(w, r, v, b, n); err != nil {
-		return err
-	}
-	if !s.lookups.allow(v.actor) {
-		return tooManyRequests
-	}
-	return nil
+func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
+	return s.signAndSpendCaptcha(w, r, v, b, n, func() (board.Link, error) {
+		if !s.lookups.allow(v.actor) {
+			return board.Link{}, tooManyRequests
+		}
+		return write()
+	})
 }
 
 func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, playlistID string, notice *string) (board.Link, error) {
@@ -172,19 +170,18 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 		return board.Link{}, board.Invalid("Загружать плейлисты может только ведущий комнаты.")
 	}
 	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
-	if err := s.signVideo(w, r, v, b, &n); err != nil {
-		return board.Link{}, err
-	}
-	added, total, err := s.Rooms.AddPlaylist(r.Context(), n, playlistID)
-	if err != nil {
-		return board.Link{}, err
-	}
-	if v.lang == "en" {
-		*notice = fmt.Sprintf("Added %d of %d videos.", added, total)
-	} else {
-		*notice = fmt.Sprintf("Добавлено видео: %d из %d.", added, total)
-	}
-	return board.Link{ThreadID: id}, nil
+	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
+		added, total, err := s.Rooms.AddPlaylist(r.Context(), n, playlistID)
+		if err != nil {
+			return board.Link{}, err
+		}
+		if v.lang == "en" {
+			*notice = fmt.Sprintf("Added %d of %d videos.", added, total)
+		} else {
+			*notice = fmt.Sprintf("Добавлено видео: %d из %d.", added, total)
+		}
+		return board.Link{ThreadID: id}, nil
+	})
 }
 
 func (v *visitor) inRoom() store.RoomActor {

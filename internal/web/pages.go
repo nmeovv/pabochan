@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/a-h/templ"
 
@@ -214,7 +213,7 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 		Polls: settings.Polls, Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo,
 		URLUploads: settings.URLUploads && settings.Uploads && settings.AudioVideo && b.MaxFiles > 0,
 		MaxFileMB:  settings.MaxFileMB,
-		Stamp:      s.hasher.Stamp(time.Now()),
+		Stamp:      s.admission.newStamp(),
 	}
 	var err error
 	if f.CaptchaID, err = s.admission.challenge(ctx, v, b, threadID == 0); err != nil {
