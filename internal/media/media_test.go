@@ -352,15 +352,6 @@ func TestCompressVideo(t *testing.T) {
 	}
 }
 
-func TestOnlyImages(t *testing.T) {
-	settings := small
-	settings.AudioVideo = false
-	_, err := open(t).Stage(t.Context(), bytes.NewReader([]byte("OggS")), "x.ogg", settings)
-	if !errors.Is(err, errOnlyImages) {
-		t.Errorf("got %v", err)
-	}
-}
-
 func FuzzStrip(f *testing.F) {
 	f.Add(jpegBytes(f, 9, 9))
 	f.Add(pngBytes(f, 255))

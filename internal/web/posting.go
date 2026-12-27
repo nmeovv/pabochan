@@ -280,7 +280,6 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if status == http.StatusInternalServerError || errors.Is(cause, context.Canceled) {
 		return cause
 	}
-	text = view.Translate(v.lang, text)
 	f, err := s.form(r.Context(), v, b, threadID)
 	if err != nil {
 		return err

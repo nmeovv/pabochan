@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: scripts/restore-check.sh <snapshot>. Restores the database into a temporary container
-# and checks that every file it mentions is in the snapshot and intact. The running site is not touched.
+# and checks originals and thumbnails. The running site is not touched.
 set -eu
 export LC_ALL=C
 
@@ -42,6 +42,10 @@ while read -r f; do
 		fi ;;
 	esac
 done < "$work/files"
+
+if [ -s "$snapshot/thumbnails.sha256" ]; then
+	(cd "$snapshot/data" && sha256sum -c ../thumbnails.sha256 > /dev/null)
+fi
 
 query "SELECT 'boards ' || count(*) FROM boards UNION ALL SELECT 'threads ' || count(*) FROM threads
 	UNION ALL SELECT 'posts ' || count(*) FROM posts UNION ALL SELECT 'files ' || count(*) FROM files"

@@ -867,3 +867,51 @@ func TestReportRetention(t *testing.T) {
 		t.Fatal(reports, err)
 	}
 }
+
+func TestIndependentSettingsForms(t *testing.T) {
+	for _, calendarFirst := range []bool{false, true} {
+		s := storetest.New(t, board.DefaultSettings())
+		site := s.Settings()
+		calendar := site.ReleaseSettings
+		site.ThreadTail = 222
+		calendar.ReleaseHours, calendar.Releases = 47, true
+		saveCalendar := func() {
+			started, err := s.SaveReleaseSettings(ctx, storetest.Admin, calendar)
+			if !started || err != nil {
+				t.Fatal(started, err)
+			}
+		}
+		if calendarFirst {
+			saveCalendar()
+		}
+		if err := s.SaveSiteSettings(ctx, storetest.Admin, site); err != nil {
+			t.Fatal(err)
+		}
+		if !calendarFirst {
+			saveCalendar()
+		}
+		if got := s.Settings(); got.ReleaseSettings != calendar || got.ThreadTail != 222 {
+			t.Fatal(got)
+		}
+		entries, err := s.ModLog(ctx, nil)
+		if err != nil || len(entries) != 2 {
+			t.Fatal(entries, err)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Detail, "thread_tail") && strings.Contains(entry.Detail, "release") {
+				t.Fatal("unrelated fields in edit", entry)
+			}
+		}
+		version := s.Changes()
+		if started, err := s.SaveReleaseSettings(ctx, storetest.Admin, calendar); started || err != nil {
+			t.Fatal(started, err)
+		}
+		calendar.ReleaseHours = 0
+		if started, err := s.SaveReleaseSettings(ctx, storetest.Admin, calendar); started || err == nil || s.Changes() != version || s.Settings().ReleaseHours != 47 {
+			t.Fatal(started, err, s.Settings())
+		}
+		if after, err := s.ModLog(ctx, nil); err != nil || len(after) != len(entries) {
+			t.Fatal("unexpected log after unchanged or invalid settings", after, err)
+		}
+	}
+}

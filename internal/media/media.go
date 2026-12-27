@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -144,7 +143,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		return err
 	}
 	if size > limit {
-		return board.Invalid(fmt.Sprintf("The file is larger than %d MB.", maxMB))
+		return board.Limit("The file is larger than %d MB.", maxMB)
 	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
 	converted, err := s.convert(ctx, spec, settings, size, rotate)

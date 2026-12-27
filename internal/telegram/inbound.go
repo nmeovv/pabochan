@@ -226,8 +226,7 @@ func (b *Bot) save(ctx context.Context, post store.NewPost, text content, prefix
 		if !permanent(err) {
 			return "", false
 		}
-		text.note(name, err)
-		return text.fit(prefix), true
+		return fileNote(name, err), true
 	})
 }
 
@@ -303,13 +302,12 @@ func (c *content) add(formatted, plain string) {
 	c.plain = strings.TrimPrefix(c.plain+"\n"+plain, "\n")
 }
 
-func (c *content) note(name string, err error) {
+func fileNote(name string, err error) string {
 	reason := "Telegram does not give bots files this large."
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		reason = invalid.Error()
 	}
-	line := fmt.Sprintf("[File %s stayed in the chat. %s]", name, reason)
-	c.add(line, line)
+	return fmt.Sprintf("[File %s stayed in the chat. %s]", name, reason)
 }
 
 // fit returns a body within the board limits. Extra lines are joined and only then the end is cut.
@@ -318,13 +316,7 @@ func (c *content) fit(prefix string) string {
 	if board.CheckText(false, "", body, 1) == nil {
 		return body
 	}
-	body = board.NormalizeBody(prefix + c.plain)
-	if parts := strings.SplitN(body, "\n", board.MaxLines); len(parts) == board.MaxLines {
-		parts[board.MaxLines-1] = strings.ReplaceAll(parts[board.MaxLines-1], "\n", " ")
-		body = strings.Join(parts, "\n")
-	}
-	runes := []rune(body)
-	return string(runes[:min(len(runes), board.MaxBody)])
+	return board.FitBody(prefix+c.plain, nil)
 }
 
 // content collects the text, files and known pack sticker of a message or an album.
@@ -407,7 +399,8 @@ func (b *Bot) content(ctx context.Context, messages []*message, allowed store.Br
 			name = file.FileName
 		}
 		if allowed.Skips(m.isImage()) {
-			text.note(name, errSkipped)
+			line := fileNote(name, errSkipped)
+			text.add(line, line)
 			continue
 		}
 		uploads = append(uploads, posting.Upload{

@@ -213,7 +213,7 @@ func TestStaticIconCache(t *testing.T) {
 		t.Fatalf("icon: got %d", icon.status)
 	}
 	cc := icon.header.Get("Cache-Control")
-	if cc != "public, max-age=86400" || strings.Contains(cc, "immutable") {
+	if cc != "public, max-age=86400" {
 		t.Errorf("icon Cache-Control=%q", cc)
 	}
 	etag := icon.header.Get("ETag")

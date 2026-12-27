@@ -153,41 +153,42 @@ func (s *Server) adminOnly(h handler) handler {
 
 // explain picks the status and the text for a visitor. Unknown errors stay in the log.
 func explain(ctx context.Context, err error) (int, string) {
+	lang := view.LangOf(ctx)
+	if limit, ok := errors.AsType[board.LimitError](err); ok {
+		return http.StatusUnprocessableEntity, view.Format(lang, limit.Format, limit.Values...)
+	}
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		if invalid == tooManyRequests {
-			return http.StatusTooManyRequests, invalid.Error()
+			return http.StatusTooManyRequests, view.Translate(lang, invalid.Error())
 		}
-		return http.StatusUnprocessableEntity, invalid.Error()
+		return http.StatusUnprocessableEntity, view.Translate(lang, invalid.Error())
 	}
 	if fast, ok := errors.AsType[board.TooFast](err); ok {
-		return http.StatusTooManyRequests, fast.Error()
+		return http.StatusTooManyRequests, view.Format(lang, board.TooFastFormat, fast.Seconds())
 	}
 	if banned, ok := errors.AsType[board.Banned](err); ok {
-		return http.StatusForbidden, banned.Error()
+		return http.StatusForbidden, view.Translate(lang, banned.Error())
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return http.StatusRequestEntityTooLarge, "The files are too large."
+		return http.StatusRequestEntityTooLarge, view.Translate(lang, "The files are too large.")
 	}
 	switch {
 	case errors.Is(err, errBusy):
-		return http.StatusServiceUnavailable, "The server is busy. Try again in a minute."
+		return http.StatusServiceUnavailable, view.Translate(lang, "The server is busy. Try again in a minute.")
 	case errors.Is(err, board.ErrNotFound):
-		return http.StatusNotFound, "This page does not exist. The thread may have been deleted."
+		return http.StatusNotFound, view.Translate(lang, "This page does not exist. The thread may have been deleted.")
 	case errors.Is(err, board.ErrForbidden):
-		return http.StatusForbidden, "You do not have access."
+		return http.StatusForbidden, view.Translate(lang, "You do not have access.")
 	case errors.Is(err, board.ErrCaptchaNeeded):
-		return http.StatusUnprocessableEntity, "Solve the captcha."
+		return http.StatusUnprocessableEntity, view.Translate(lang, "Solve the captcha.")
 	case ctx.Err() != nil:
-		return http.StatusRequestTimeout, "The request was cancelled."
+		return http.StatusRequestTimeout, view.Translate(lang, "The request was cancelled.")
 	}
-	return http.StatusInternalServerError, "Server error. Try again."
+	return http.StatusInternalServerError, view.Translate(lang, "Server error. Try again.")
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err error) {
 	status, text := explain(r.Context(), err)
-	if v != nil {
-		text = view.Translate(v.lang, text)
-	}
 	if status == http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	}

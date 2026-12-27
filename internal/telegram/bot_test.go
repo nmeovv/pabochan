@@ -212,10 +212,12 @@ func (w *world) bot() *Bot {
 }
 
 // run starts a bot and returns a function that stops it like a crash would: at any point.
-func (w *world) run() (stop func()) {
+func (w *world) run() (stop func()) { return w.runBot(w.bot()) }
+
+func (w *world) runBot(bot *Bot) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); w.bot().Run(ctx) }()
+	go func() { defer close(done); bot.Run(ctx) }()
 	stop = func() { cancel(); <-done }
 	w.t.Cleanup(stop)
 	return stop
@@ -360,8 +362,22 @@ func TestChatToBoard(t *testing.T) {
 		t.Error("the album changed the order of messages")
 	}
 
-	mixed := w.api.say(5, map[string]any{"document": map[string]any{"file_id": "doc", "file_name": "text.pdf"}, "caption": "документ"})
-	if p := w.published(mixed); len(p.Files) != 0 || !strings.HasPrefix(p.Body, "документ\n[File text.pdf stayed in the chat.") {
+	settings := w.store.Settings()
+	settings.Polls = true
+	if err := w.store.SaveSettings(t.Context(), storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	mixed := w.api.say(5, map[string]any{
+		"document":         map[string]any{"file_id": "doc", "file_name": "text.pdf"},
+		"caption":          "документ\n#poll Tea? | Yes | No",
+		"reply_to_message": map[string]any{"message_id": second},
+		"media_group_id":   "mixed",
+	})
+	w.api.say(5, map[string]any{"media_group_id": "mixed", "photo": []any{map[string]any{"file_id": "p1"}}})
+	w.api.say(5, map[string]any{"media_group_id": "mixed", "document": map[string]any{"file_id": "doc", "file_name": "again.pdf"}})
+	w.api.say(5, map[string]any{"text": "after mixed album"})
+	prefix := fmt.Sprintf(">>%d\nдокумент\n[File text.pdf stayed in the chat.", w.published(second).ID)
+	if p := w.published(mixed); p.Poll == nil || p.Poll.Question != "Tea?" || len(p.Files) != 1 || !strings.HasPrefix(p.Body, prefix) || strings.Contains(p.Body, "#poll") || strings.Count(p.Body, "stayed in the chat.") != 2 {
 		t.Errorf("unsupported file: %+v", p)
 	}
 	if got := w.api.requests(); len(got) != 0 {
@@ -1079,19 +1095,21 @@ func TestStickerAdmissionAndHistory(t *testing.T) {
 	}
 }
 
+func (w *world) onlyDelivery() store.Delivery {
+	w.t.Helper()
+	due, err := w.store.DueDeliveries(w.t.Context())
+	if err != nil || len(due) != 1 {
+		w.t.Fatalf("queue %+v: %v", due, err)
+	}
+	return due[0]
+}
+
 func TestResumeAfterPartialAlbumFallback(t *testing.T) {
 	w := newWorld(t)
 	w.link()
-	w.post("caption", photo(101), photo(102), photo(103))
+	same := photo(101)
+	w.post("caption", same, same, photo(103))
 	ctx := t.Context()
-	next := func() store.Delivery {
-		t.Helper()
-		due, err := w.store.DueDeliveries(ctx)
-		if err != nil || len(due) != 1 {
-			t.Fatalf("queue %+v: %v", due, err)
-		}
-		return due[0]
-	}
 	docs := 0
 	w.api.setRefuse(func(method string, _ map[string]any) string {
 		switch method {
@@ -1105,10 +1123,10 @@ func TestResumeAfterPartialAlbumFallback(t *testing.T) {
 		}
 		return ""
 	})
-	if err := w.bot().send(ctx, next()); err == nil {
+	if err := w.bot().send(ctx, w.onlyDelivery()); err == nil {
 		t.Fatal("missing failure")
 	}
-	d := next()
+	d := w.onlyDelivery()
 	if len(d.SentKeys) != 2 {
 		t.Fatalf("checkpoint %+v", d)
 	}
@@ -1120,7 +1138,7 @@ func TestResumeAfterPartialAlbumFallback(t *testing.T) {
 	if len(sent) != 2 || sent[1].method != "sendMediaGroup" || len(sent[1].files) != 2 || strings.Contains(sent[1].text(), "caption") {
 		t.Fatalf("resumed %+v", sent)
 	}
-	if err := w.bot().send(ctx, next()); err != nil || len(w.api.requests()) != 2 {
+	if err := w.bot().send(ctx, w.onlyDelivery()); err != nil || len(w.api.requests()) != 2 {
 		t.Fatal("retried acknowledged content")
 	}
 }
@@ -1321,5 +1339,24 @@ func TestBusyMediaIsNotAFailure(t *testing.T) {
 	d := plan(fmt.Errorf("stage: %w", media.ErrBusy), maxAttempts)
 	if !d.Free || d.GiveUp || d.For == 0 {
 		t.Errorf("a busy library cost an attempt: %+v", d)
+	}
+}
+
+func TestResumeLegacyDelivery(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	w.post(strings.Repeat("x", maxCaption+1), photo(103))
+	ctx := t.Context()
+	if gone, err := w.store.PartSent(ctx, w.onlyDelivery(), []int64{501}); err != nil || gone {
+		t.Fatal(gone, err)
+	}
+	if err := w.bot().send(ctx, w.onlyDelivery()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := w.api.requests(); len(sent) != 1 || sent[0].method != "sendPhoto" || sent[0].text() != "" {
+		t.Fatalf("expected only the pending photo, got %+v", sent)
+	}
+	if err := w.bot().send(ctx, w.onlyDelivery()); err != nil || len(w.api.requests()) != 1 {
+		t.Fatal("retry after checkpoint conversion", err)
 	}
 }

@@ -91,11 +91,33 @@ func (s *Store) Changes() uint64 { return s.changes.Load() }
 
 // tx invalidates page fragments after a successful commit.
 func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
+	return s.publishTx(ctx, fn, nil)
+}
+
+func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, publishBeforeInvalidation func()) error {
 	if err := s.runTx(ctx, fn); err != nil {
 		return err
 	}
-	s.changes.Add(1)
-	return nil
+	if publishBeforeInvalidation != nil {
+		publishBeforeInvalidation()
+	}
+	return s.afterWrite(1, nil)
+}
+
+func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error)) error {
+	var changed int64
+	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
+		changed, err = fn(tx)
+		return err
+	})
+	return s.afterWrite(changed, err)
+}
+
+func (s *Store) afterWrite(rows int64, err error) error {
+	if err == nil && rows > 0 {
+		s.changes.Add(1)
+	}
+	return err
 }
 
 // runTx retries deadlocks. Use it directly only for writes invisible to cached pages.

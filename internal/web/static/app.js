@@ -1,4 +1,5 @@
-import { en, tr, pad, fileLimit, fromServer, parseDocument, readStorage, writeStorage, openDialog } from './ui.js';
+import { en, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
+import { setupNavigation } from './navigation.js';
 import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
@@ -49,12 +50,8 @@ let counter;
 let title = document.title;
 let unread = 0;
 let replies = 0;
-let stopLive = () => {};
 let pageAbort;
-let pageObserver;
 let closePreviews;
-let navAbort;
-let mountedPath = location.pathname + location.search;
 
 const weekdays = en ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 function localTimes(root) {
@@ -166,10 +163,11 @@ function setupFeed(signal, isInitial, backForward) {
   let following = false;
   const feed = chatBox || document;
   feed.addEventListener('scroll', () => { following = atEnd(); }, { passive: true, signal });
-  pageObserver = new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     if (following && !document.hidden && !unread) latest();
   });
-  pageObserver.observe(thread);
+  observer.observe(thread);
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 
   // Respect links to specific posts and the browser's back/forward scroll restoration.
   const restored = backForward || (isInitial && performance.getEntriesByType('navigation')[0]?.type === 'back_forward');
@@ -235,7 +233,9 @@ async function loadPersonal(signal) {
   try {
     const response = await fetch('/posts/mine', { signal });
     if (!response.ok || signal.aborted) return;
-    for (const id of await response.json()) ownPosts.add(id);
+    const ids = await response.json();
+    if (signal.aborted) return;
+    for (const id of ids) ownPosts.add(id);
     document.querySelectorAll('.post[id]').forEach(markPersonal);
   } catch {
     // The thread remains usable if personal markers are unavailable.
@@ -283,131 +283,7 @@ function quote(id, anchor) {
   return true;
 }
 
-const roomWindowOpen = () => Boolean(document.querySelector('dialog.room-window[open]'));
-const nonPagePath = /^\/(?:staff(?:\/|$)|rooms\/\d+(?:\/|$)|media\/|captcha\/|events\/|posts\/(?!search(?:\/|$))|lang(?:\/|$))/;
-
-function canSoftNavigate(rawUrl, el) {
-  if (!rawUrl || el?.closest('dialog.room-window, .rooms-menu .cards')) return false;
-  if (el && (el.hasAttribute('download') || (el.target && el.target !== '_self'))) return false;
-  const url = new URL(rawUrl, location.href);
-  if (url.origin !== location.origin) return false;
-  if (url.pathname === location.pathname && url.search === location.search && url.hash) return false;
-  return !nonPagePath.test(url.pathname);
-}
-
-function sameAssets(nextDoc) {
-  const css = document.head.querySelector('link[rel="stylesheet"]')?.getAttribute('href');
-  const nextCss = nextDoc.head.querySelector('link[rel="stylesheet"]')?.getAttribute('href');
-  const js = document.head.querySelector('script[type="module"]')?.getAttribute('src');
-  const nextJs = nextDoc.head.querySelector('script[type="module"]')?.getAttribute('src');
-  return css === nextCss && js === nextJs;
-}
-
-function syncHeader(nextHeader) {
-  const nextLinks = new Map();
-  for (const a of nextHeader.querySelectorAll('nav.boards a, .rooms-link, .releases-link')) {
-    nextLinks.set(a.getAttribute('href'), a.hasAttribute('aria-current'));
-  }
-  for (const a of topBar.querySelectorAll('nav.boards a, .rooms-link, .releases-link')) {
-    if (nextLinks.get(a.getAttribute('href'))) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  }
-  const search = topBar.querySelector('.search-link');
-  const nextSearch = nextHeader.querySelector('.search-link');
-  if (search && nextSearch) search.setAttribute('href', nextSearch.getAttribute('href'));
-  const nextRooms = nextHeader.querySelector('.rooms-link');
-  if (roomsLink && nextRooms) {
-    roomsLink.className = nextRooms.className;
-    roomsLink.ariaLabel = nextRooms.ariaLabel;
-    roomsLink.replaceChildren(...nextRooms.childNodes);
-  }
-}
-
-async function navigate(rawUrl, { mode = 'push' } = {}) {
-  const parsed = new URL(rawUrl, location.href);
-  const fallback = () => {
-    if (mode === 'pop') location.reload();
-    else if (mode === 'replace') location.replace(parsed.href);
-    else location.assign(parsed.href);
-  };
-  navAbort?.abort();
-  const controller = navAbort = new AbortController();
-  let response;
-  let html;
-  try {
-    response = await fetch(parsed.href, { headers: { Accept: 'text/html' }, signal: controller.signal });
-    if (controller.signal.aborted) return;
-    if (!response.headers.get('content-type')?.includes('text/html')) {
-      fallback();
-      return;
-    }
-    html = await response.text();
-    if (controller.signal.aborted) return;
-  } catch (error) {
-    if (error.name === 'AbortError') return;
-    fallback();
-    return;
-  }
-  const nextDoc = parseDocument(html);
-  const nextHeader = nextDoc.querySelector('header.top');
-  if (!nextHeader || !nextDoc.body || nextDoc.querySelector('[data-room]') || !sameAssets(nextDoc)) {
-    fallback();
-    return;
-  }
-  if (navAbort === controller) navAbort = null;
-  if (mode === 'push') history.replaceState({ ...history.state, scrollY }, '');
-  const roomsMenuEl = document.querySelector('.rooms-menu');
-  if (roomsMenuEl?.matches(':popover-open')) roomsMenuEl.hidePopover();
-  unmountPage();
-  for (const node of [...document.body.childNodes]) {
-    if (!(topBar.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-    if (node instanceof Element && node.matches('dialog.room-window, .rooms-menu')) continue;
-    node.remove();
-  }
-  const incoming = [];
-  for (let node = nextHeader.nextSibling; node; node = node.nextSibling) {
-    incoming.push(node);
-  }
-  topBar.after(...incoming);
-  syncHeader(nextHeader);
-  document.title = nextDoc.title;
-  document.body.className = nextDoc.body.className;
-  const target = new URL(response.url || parsed.href);
-  if (parsed.hash && (!response.redirected || document.getElementById(parsed.hash.slice(1)))) {
-    target.hash = parsed.hash;
-  }
-  mountedPath = target.pathname + target.search;
-  if (mode === 'push') history.pushState({ scrollY: 0 }, '', target.pathname + target.search + target.hash);
-  else if (mode === 'replace') history.replaceState(history.state, '', target.pathname + target.search + target.hash);
-  if (mode === 'pop' && typeof history.state?.scrollY === 'number') {
-    scrollTo(0, history.state.scrollY);
-  } else if (target.hash) {
-    const anchor = document.getElementById(target.hash.slice(1));
-    if (anchor) anchor.scrollIntoView();
-    else scrollTo(0, 0);
-  } else {
-    scrollTo(0, 0);
-  }
-  mountPage({ backForward: mode === 'pop' });
-}
-
-addEventListener('popstate', () => {
-  const nextPath = location.pathname + location.search;
-  if (nextPath === mountedPath) return;
-  if (roomWindowOpen()) navigate(location.href, { mode: 'pop' });
-  else location.reload();
-});
-
-document.addEventListener('submit', (event) => {
-  if (event.defaultPrevented || !roomWindowOpen()) return;
-  const form = event.target;
-  if (!(form instanceof HTMLFormElement) || form.method !== 'get' || form.matches('[data-form]')) return;
-  const url = new URL(form.action || location.href, location.href);
-  url.search = new URLSearchParams(new FormData(form)).toString();
-  if (!canSoftNavigate(url.href, form)) return;
-  event.preventDefault();
-  navigate(url.href);
-});
+const { navigate, canSoftNavigate, roomWindowOpen } = setupNavigation(mountPage, unmountPage);
 
 document.addEventListener('click', (event) => {
   if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
@@ -496,7 +372,7 @@ function postFor(id) {
   const local = document.getElementById(`p${id}`);
   if (local) return Promise.resolve(local);
   if (fetched.has(id)) return fetched.get(id);
-  const request = fetch(`/posts/${id}/embed`)
+  const request = fetch(`/posts/${id}/embed`, { signal: pageAbort?.signal })
     .then(async (r) => r.ok ? fromServer(await r.text()).firstElementChild : null)
     .catch(() => null)
     .then((post) => {
@@ -580,7 +456,6 @@ function removePost(id) {
   changeCount(-1);
   for (const link of document.querySelectorAll(`.replies [data-ref="${id}"]`)) link.remove();
   if (id === thread.dataset.thread) {
-    stopLive();
     thread.classList.add('closed');
     document.querySelector('.respond')?.remove();
     document.querySelector('.composer')?.close();
@@ -651,10 +526,7 @@ async function send(form) {
 function unmountPage() {
   pageAbort?.abort();
   pageAbort = null;
-  stopLive();
-  stopLive = () => {};
-  pageObserver?.disconnect();
-  pageObserver = null;
+  fetched.clear();
   const main = document.querySelector('main');
   if (main) playersMod?.then(({ removePlayers }) => removePlayers(main));
   closePreviews?.();
@@ -816,7 +688,7 @@ function mountPage({ isInitial = false, backForward = false } = {}) {
     const room = document.querySelector('[data-room]');
     Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
       if (signal.aborted) return;
-      stopLive = setupLive(thread, {
+      setupLive(thread, {
         ...rooms?.setupRoom(room),
         onPost: insertPost,
         onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),

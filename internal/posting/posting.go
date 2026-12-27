@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"time"
@@ -49,7 +48,7 @@ func (s *Service) Create(ctx context.Context, n store.NewPost, uploads []Upload)
 	return s.create(ctx, n, uploads, nil)
 }
 
-// CreateFromChat lets the bot replace a permanent refusal with an updated body.
+// CreateFromChat lets the bot replace a permanent refusal with a note.
 func (s *Service) CreateFromChat(ctx context.Context, n store.NewPost, uploads []Upload, note func(string, error) (string, bool)) (board.Link, error) {
 	return s.create(ctx, n, uploads, note)
 }
@@ -65,6 +64,7 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 		ctx, cancel = context.WithTimeout(ctx, mediaBudget)
 		defer cancel()
 	}
+	var notes []string
 	for _, u := range uploads {
 		id, name, err := s.saveFile(ctx, u, n.Telegram != nil)
 		if err != nil {
@@ -72,8 +72,8 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 				return board.Link{}, err
 			}
 			if note != nil {
-				if body, ok := note(u.Name, err); ok {
-					n.Body = board.NormalizeBody(body)
+				if line, ok := note(u.Name, err); ok {
+					notes = append(notes, board.NormalizeLine(line))
 					mediaCount--
 					continue
 				}
@@ -81,6 +81,9 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 			return board.Link{}, err
 		}
 		n.Files = append(n.Files, store.Attachment{FileID: id, Name: name, Spoiler: u.Spoiler})
+	}
+	if len(notes) > 0 {
+		n.Body = board.FitBody(n.Body, notes)
 	}
 	if note != nil {
 		contentCount := mediaCount
@@ -158,7 +161,7 @@ func (s *Service) checkUploads(ctx context.Context, slug string, uploads []Uploa
 		return board.Invalid("File uploads are disabled.")
 	}
 	if b, err := s.store.Board(ctx, slug); err == nil && len(uploads) > b.MaxFiles {
-		return board.Invalid(fmt.Sprintf("You can attach up to %d files per post.", b.MaxFiles))
+		return board.Limit("You can attach up to %d files per post.", b.MaxFiles)
 	}
 	for _, u := range uploads {
 		if u.URL == "" {

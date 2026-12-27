@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -88,7 +89,12 @@ func TestSharedRoomTopic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.run()
+	var viewers atomic.Int32
+	viewers.Store(2)
+	bot := w.bot()
+	var reads atomic.Int32
+	bot.Viewers = func(int64) int { reads.Add(1); return int(viewers.Load()) }
+	w.runBot(bot)
 	w.sent(1)
 	msg := w.api.say(5, map[string]any{"text": "hello", "is_topic_message": true, "message_thread_id": topic.TopicID})
 	if p := w.published(msg); p.ThreadID != id || p.Board != board.RoomsSlug {
@@ -117,6 +123,34 @@ func TestSharedRoomTopic(t *testing.T) {
 	m := waitCall("editMessageText", "Now watching: First\n10:00 · 1 more in queue · 2 watching")
 	if markup := fmt.Sprint(m.params["reply_markup"]); m.params["message_id"] != pinned || !strings.Contains(markup, fmt.Sprintf("https://chan.test/rooms/%d", id)) {
 		t.Fatal(m)
+	}
+	viewers.Store(3)
+	if call := waitCall("editMessageText", "Now watching: First\n10:00 · 1 more in queue · 3 watching"); call.params["message_id"] != pinned {
+		t.Fatal(call)
+	}
+	settings.TelegramPreviews = false
+	if err := w.store.SaveSettings(ctx, storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	w.wait("preview disabled without changing video", func() bool {
+		for _, call := range w.api.requests() {
+			opts, _ := call.params["link_preview_options"].(map[string]any)
+			if call.method == "editMessageText" && call.params["message_id"] == pinned && opts["is_disabled"] == true && strings.HasPrefix(call.text(), "Now watching: First") {
+				return true
+			}
+		}
+		return false
+	})
+	before := reads.Load()
+	w.wait("unchanged widget", func() bool { return reads.Load() >= before+2 })
+	edits := 0
+	for _, call := range w.api.requests() {
+		if call.method == "editMessageText" && call.params["message_id"] == pinned && strings.HasPrefix(call.text(), "Now watching: First") {
+			edits++
+		}
+	}
+	if edits != 3 {
+		t.Fatalf("got %d edits, want one each for video, viewers and previews", edits)
 	}
 	w.api.setRefuse(func(method string, params map[string]any) string {
 		if method == "editMessageText" && params["message_id"] == pinned {

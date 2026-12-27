@@ -210,27 +210,8 @@ func (s *Store) fillPosts(ctx context.Context, posts []board.Post) error {
 		index[ids[i]] = &posts[i]
 	}
 
-	if s.Settings().Reactions {
-		counts, err := reactionCounts(ctx, s.pool, ids)
-		if err != nil {
-			return err
-		}
-		for i := range posts {
-			posts[i].ReactionsEnabled = true
-		}
-		for _, c := range counts {
-			p := index[c.PostID]
-			p.Reactions = append(p.Reactions, c)
-		}
-	}
-	if s.Settings().Polls {
-		polls, err := s.loadPolls(ctx, s.pool, ids)
-		if err != nil {
-			return err
-		}
-		for postID, poll := range polls {
-			index[postID].Poll = poll
-		}
+	if err := s.fillReactionsAndPolls(ctx, ids, index); err != nil {
+		return err
 	}
 	files, err := list[struct {
 		PostID int64
@@ -362,4 +343,48 @@ func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string
 		}
 		return logAction(ctx, tx, by, "Chat thread appearance", &slug, &threadID, subject)
 	})
+}
+
+// ThreadState only returns posts still present in this thread.
+func (s *Store) ThreadState(ctx context.Context, thread int64, want []int64) (map[int64]*board.Post, error) {
+	rows, err := list[struct{ ID int64 }](ctx, s.pool, "SELECT id FROM posts WHERE thread_id=$1 AND id=ANY($2)", thread, want)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	index := make(map[int64]*board.Post, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+		index[r.ID] = &board.Post{ID: r.ID}
+	}
+	if len(ids) == 0 {
+		return index, nil
+	}
+	return index, s.fillReactionsAndPolls(ctx, ids, index)
+}
+
+func (s *Store) fillReactionsAndPolls(ctx context.Context, ids []int64, index map[int64]*board.Post) error {
+	if s.Settings().Reactions {
+		counts, err := reactionCounts(ctx, s.pool, ids)
+		if err != nil {
+			return err
+		}
+		for _, p := range index {
+			p.ReactionsEnabled = true
+		}
+		for _, c := range counts {
+			p := index[c.PostID]
+			p.Reactions = append(p.Reactions, c)
+		}
+	}
+	if s.Settings().Polls {
+		polls, err := s.loadPolls(ctx, s.pool, ids)
+		if err != nil {
+			return err
+		}
+		for postID, poll := range polls {
+			index[postID].Poll = poll
+		}
+	}
+	return nil
 }

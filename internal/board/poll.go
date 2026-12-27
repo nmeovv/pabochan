@@ -1,7 +1,6 @@
 package board
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -84,11 +83,11 @@ func parsePollSpec(spec string) (*NewPoll, error) {
 	case question == "":
 		return nil, Invalid("Enter a poll question.")
 	case utf8.RuneCountInString(question) > MaxPollQuestion:
-		return nil, Invalid(fmt.Sprintf("The poll question is longer than %d characters.", MaxPollQuestion))
+		return nil, Limit("The poll question is longer than %d characters.", MaxPollQuestion)
 	}
 	rawOptions := parts[1:]
 	if len(rawOptions) < MinPollOptions || len(rawOptions) > MaxPollOptions {
-		return nil, Invalid(fmt.Sprintf("A poll must have between %d and %d options.", MinPollOptions, MaxPollOptions))
+		return nil, Limit("A poll must have between %d and %d options.", MinPollOptions, MaxPollOptions)
 	}
 	options := make([]string, len(rawOptions))
 	for i, raw := range rawOptions {
@@ -97,7 +96,7 @@ func parsePollSpec(spec string) (*NewPoll, error) {
 		case label == "":
 			return nil, Invalid("A poll option cannot be empty.")
 		case utf8.RuneCountInString(label) > MaxPollOption:
-			return nil, Invalid(fmt.Sprintf("A poll option is longer than %d characters.", MaxPollOption))
+			return nil, Limit("A poll option is longer than %d characters.", MaxPollOption)
 		}
 		options[i] = label
 	}

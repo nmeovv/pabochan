@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"slices"
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/markup"
@@ -105,84 +104,12 @@ func (b *Bot) send(ctx context.Context, d store.Delivery) error {
 	if err != nil {
 		return err
 	}
-	pending := remaining(parts, &d)
-	for len(pending) > 0 {
-		p := pending[0]
-		pending = pending[1:]
-		sent, err := p.send(ctx, b)
-		if refused(err) && len(p.files) > 0 && !p.document {
-			pending = append(p.documents(), pending...)
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		d.SentKeys = p.appendKeys(d.SentKeys)
-		gone, err := b.Store.PartSent(ctx, d, sent)
-		if err != nil || gone {
-			return err
-		}
-	}
-	return nil
-}
-
-// Match content across regrouped albums and repeated copies of the same file.
-func remaining(parts []part, d *store.Delivery) []part {
-	done := map[string]bool{}
-	for _, key := range d.SentKeys {
-		done[key] = true
-	}
-	legacy := len(d.SentKeys) == 0
-	var pending []part
-	for i, p := range parts {
-		if done["text"] {
-			p.text = nil
-		}
-		if done["sticker"] {
-			p.sticker = ""
-		}
-		p.files = slices.DeleteFunc(p.files, func(f deliveryFile) bool { return done[f.key] })
-		// Queues created before migration 11 only have a positional checkpoint.
-		if legacy && i < d.PartsSent {
-			d.SentKeys = p.appendKeys(d.SentKeys)
-			continue
-		}
-		if p.text != nil || p.sticker != "" || len(p.files) > 0 {
-			pending = append(pending, p)
-		}
-	}
-	return pending
+	return b.sendParts(ctx, d, parts)
 }
 
 type deliveryFile struct {
 	board.File
 	key string
-}
-
-func (p part) appendKeys(keys []string) []string {
-	if p.text != nil {
-		keys = append(keys, "text")
-	}
-	if p.sticker != "" {
-		keys = append(keys, "sticker")
-	}
-	for _, file := range p.files {
-		keys = append(keys, file.key)
-	}
-	return keys
-}
-
-// A rejected album needs a separate acknowledgement for each fallback document.
-func (p part) documents() []part {
-	var out []part
-	for i, f := range p.files {
-		single := part{common: p.common, files: []deliveryFile{f}, url: p.url, document: true}
-		if i == 0 && p.text != nil {
-			single.text = p.text
-		}
-		out = append(out, single)
-	}
-	return out
 }
 
 // part is one request to Telegram.

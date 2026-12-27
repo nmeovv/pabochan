@@ -110,6 +110,9 @@ func (s *Store) SaveReleaseArtists(ctx context.Context, artists []board.ReleaseA
 }
 
 func (s *Store) SaveReleasePosts(ctx context.Context, posts []board.ReleasePost) error {
+	if len(posts) == 0 {
+		return nil
+	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var batch pgx.Batch
 		for _, p := range posts {
@@ -133,18 +136,6 @@ func (s *Store) DropCancelledReleases(ctx context.Context, present []int64, toda
 			AND EXISTS (SELECT 1 FROM releases r WHERE r.post_id = p.id AND r.day >= $2)`, present, today)
 		return tag.RowsAffected(), err
 	})
-}
-
-func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error)) error {
-	var changed int64
-	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
-		changed, err = fn(tx)
-		return err
-	})
-	if err == nil && changed > 0 {
-		s.changes.Add(1)
-	}
-	return err
 }
 
 func (s *Store) StaleCovers(ctx context.Context) ([]board.ReleasePost, error) {

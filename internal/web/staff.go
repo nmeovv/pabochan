@@ -379,13 +379,13 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
-	next := s.Store.Settings()
+	var next board.Settings
 	board.ReadForm(r.PostForm.Get, &next)
 	var err error
 	if next.Rooms && !s.Rooms.Ready() {
 		err = board.Invalid("Rooms need a YouTube Data API key. Set YOUTUBE_API_KEY and restart the site.")
 	} else {
-		err = s.Store.SaveSettings(r.Context(), v.staff, next)
+		err = s.Store.SaveSiteSettings(r.Context(), v.staff, next)
 	}
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Settings"), next, invalid.Error()))

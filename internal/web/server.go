@@ -113,20 +113,29 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /media/{name}", s.publicFile(s.mediaFile))
-	mux.Handle("GET /thumb/{name}", s.publicFile(s.thumbFile))
-	mux.Handle("GET /sticker/{name}", s.publicFile(s.stickerFile))
-	mux.Handle("GET /releases/cover/{name}", s.publicFile(s.releaseCoverFile))
+	s.registerFiles(mux.Handle)
 	mux.Handle("/", compress(s.routes()))
 	return s.observe(secure(csrf.Handler(mux))), nil
 }
 
+func (s *Server) registerFiles(add func(string, http.Handler)) {
+	add("GET /media/{name}", s.publicFile(s.mediaFile))
+	add("GET /thumb/{name}", s.publicFile(s.thumbFile))
+	add("GET /sticker/{name}", s.publicFile(s.stickerFile))
+	add("GET /releases/cover/{name}", s.publicFile(s.releaseCoverFile))
+}
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	handle := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h, formLimit)) }
-	upload := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h, uploadLimit)) }
-	staff := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.staffOnly(h), formLimit)) }
-	admin := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.adminOnly(h), formLimit)) }
+	s.register(mux.Handle)
+	return mux
+}
+
+func (s *Server) register(add func(string, http.Handler)) {
+	handle := func(pattern string, h handler) { add(pattern, s.wrap(h, formLimit)) }
+	upload := func(pattern string, h handler) { add(pattern, s.wrap(h, uploadLimit)) }
+	staff := func(pattern string, h handler) { handle(pattern, s.staffOnly(h)) }
+	admin := func(pattern string, h handler) { handle(pattern, s.adminOnly(h)) }
 
 	handle("GET /{$}", s.home)
 	handle("POST /lang", s.setLang)
@@ -170,12 +179,13 @@ func (s *Server) routes() http.Handler {
 	handle("GET /releases/{$}", s.releasesOnly(s.releases))
 
 	handle("GET /events/{thread}", s.events)
+	handle("GET /events/{thread}/state", s.threadState)
 	handle("GET /stickers.json", s.stickersJSON)
 	handle("GET /captcha/{file}", s.captchaFile)
-	mux.HandleFunc("GET /static/{name}", static)
-	mux.HandleFunc("GET /static/js/{version}/{name}", static)
-	mux.HandleFunc("GET /static/icons/{name}", staticIcon)
-	mux.HandleFunc("GET /robots.txt", robots)
+	add("GET /static/{name}", http.HandlerFunc(static))
+	add("GET /static/js/{version}/{name}", http.HandlerFunc(static))
+	add("GET /static/icons/{name}", http.HandlerFunc(staticIcon))
+	add("GET /robots.txt", http.HandlerFunc(robots))
 	handle("GET /healthz", s.health)
 
 	handle("GET /staff/login", s.loginPage)
@@ -205,7 +215,6 @@ func (s *Server) routes() http.Handler {
 	admin("POST /staff/accounts", s.createAccount)
 	admin("POST /staff/accounts/{id}/role", s.setRole)
 	admin("POST /staff/accounts/{id}/delete", s.deleteAccount)
-	return mux
 }
 
 // findBoard hides boards the visitor may not see.

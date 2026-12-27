@@ -113,92 +113,24 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 }
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, notice *string) (board.Link, error) {
-	link := r.PostFormValue("link")
-	wantPlaylist := checked(r.PostForm, "playlist")
-	playlistID := rooms.PlaylistID(link, !wantPlaylist)
-	if wantPlaylist || playlistID != "" {
-		return s.importPlaylist(w, r, v, b, id, playlistID, notice)
-	}
-	videoID := rooms.VideoID(link)
-	if videoID == "" {
-		return board.Link{}, board.Invalid("Paste a link to a YouTube video.")
-	}
+	ctx := r.Context()
 	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
 	if id == 0 {
-		if err := s.prepareNewRoom(r, &n, "https://www.youtube.com/watch?v="+videoID); err != nil {
-			return board.Link{}, err
-		}
+		n.Subject, n.Room = roomOptions(r.PostForm)
 	}
-	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
-		if id != 0 {
-			return board.Link{ThreadID: id}, s.Rooms.AddVideo(r.Context(), n, videoID)
-		}
-		video, err := s.Rooms.Video(r.Context(), videoID)
-		if err != nil {
-			return board.Link{}, err
-		}
-		n.Video = &video
-		return s.Posting.Create(r.Context(), n, nil)
-	})
-}
-
-func (s *Server) prepareNewRoom(r *http.Request, n *store.NewPost, body string) error {
-	n.Body = body
-	n.Subject, n.Room = roomOptions(r.PostForm)
-	if err := rooms.CheckOptions(*n.Room); err != nil {
-		return err
-	}
-	return s.Posting.Check(r.Context(), *n, nil)
-}
-
-func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
-	return s.signAndSpendCaptcha(w, r, v, b, n, func() (board.Link, error) {
-		if !s.lookups.allow(v.actor) {
-			return board.Link{}, tooManyRequests
-		}
-		return write()
-	})
-}
-
-func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, playlistID string, notice *string) (board.Link, error) {
-	if !s.Store.Settings().RoomPlaylists {
-		return board.Link{}, board.Invalid("Playlist import is disabled.")
-	}
-	if playlistID == "" {
-		return board.Link{}, board.Invalid("Paste a link to a YouTube playlist.")
-	}
-	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
-	if id == 0 {
-		if err := s.prepareNewRoom(r, &n, "https://www.youtube.com/playlist?list="+playlistID); err != nil {
-			return board.Link{}, err
-		}
-		return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
-			videos, err := s.Rooms.Playlist(r.Context(), playlistID)
-			if err != nil {
-				return board.Link{}, err
-			}
-			n.Videos = videos
-			return s.Posting.Create(r.Context(), n, nil)
-		})
-	}
-	room, err := s.Rooms.View(r.Context(), id, v.inRoom(), 0)
+	submit, err := s.Rooms.Prepare(ctx, s.Posting, &n, v.inRoom(), r.PostFormValue("link"), checked(r.PostForm, "playlist"))
 	if err != nil {
 		return board.Link{}, err
 	}
-	if !room.IsHost {
-		return board.Link{}, board.Invalid("Only the room host can load playlists.")
-	}
-	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
-		added, total, err := s.Rooms.AddPlaylist(r.Context(), n, playlistID)
-		if err != nil {
-			return board.Link{}, err
+	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
+		if !s.lookups.allow(v.actor) {
+			return board.Link{}, tooManyRequests
 		}
-		if v.lang == "en" {
-			*notice = fmt.Sprintf("Added %d of %d videos.", added, total)
-		} else {
-			*notice = fmt.Sprintf("Добавлено видео: %d из %d.", added, total)
+		result, err := submit()
+		if err == nil && result.Total > 0 {
+			*notice = view.Format(v.lang, "Added %d of %d videos.", result.Added, result.Total)
 		}
-		return board.Link{ThreadID: id}, nil
+		return result.Link, err
 	})
 }
 

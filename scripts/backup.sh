@@ -8,8 +8,10 @@ export LC_ALL=C
 mkdir -p "${1:-backups}"
 dir=$(cd "${1:-backups}" && pwd)
 keep=${KEEP:-14}
+case "$keep" in ''|*[!0-9]*|0*) echo "backup: KEEP must be a positive integer" >&2; exit 1 ;; esac
 name=$(date -u +%Y%m%dT%H%M%SZ)
 new="$dir/.$name.part"
+mkdir "$new"
 trap 'rm -rf "$new"' EXIT
 trap 'exit 1' HUP INT TERM
 
@@ -17,7 +19,6 @@ snapshots() { find "$dir" -mindepth 1 -maxdepth 1 -type d -name '2*Z' | sort; }
 in_app() { docker compose exec -T app "$@"; }
 stored() { (cd "$new/data" && find . -type f | sort); }
 
-mkdir "$new"
 previous=$(snapshots | tail -n 1)
 if [ -n "$previous" ]; then
 	cp -pRl "$previous/data" "$new/data"
@@ -50,7 +51,10 @@ if [ -z "$complete" ]; then
 	echo "backup: could not copy all files" >&2
 	exit 1
 fi
-rm -f "$new/list" "$new/have" "$new/want"
+sed -n '/^\.\/thumb\//p' "$new/list" > "$new/thumbs"
+in_app sh -c 'cd /data && xargs -r sha256sum' < "$new/thumbs" > "$new/thumbnails.sha256"
+rm -f "$new/thumbs" "$new/list" "$new/have" "$new/want"
+"$(dirname "$0")/restore-check.sh" "$new" >&2
 mv "$new" "$dir/$name"
 
 snapshots | sort -r | tail -n "+$((keep + 1))" | while read -r old; do rm -rf "$old"; done
