@@ -21,7 +21,7 @@ var accountName = regexp.MustCompile(`^[a-z0-9_]{2,20}$`)
 
 func checkPasswordRule(password string) error {
 	if n := utf8.RuneCountInString(password); n < minPassword || n > 200 {
-		return board.Invalid("Пароль: от 12 до 200 символов.")
+		return board.Invalid("The password must have 12 to 200 characters.")
 	}
 	return nil
 }
@@ -29,7 +29,7 @@ func checkPasswordRule(password string) error {
 // CreateAccount adds a staff member. by is nil when the command line does it.
 func (s *Store) CreateAccount(ctx context.Context, by *board.Staff, name, password string, admin bool) error {
 	if !accountName.MatchString(name) {
-		return board.Invalid("Имя: от 2 до 20 символов, a-z, 0-9 и _.")
+		return board.Invalid("The name must have 2 to 20 characters: a-z, 0-9 and _.")
 	}
 	if err := checkPasswordRule(password); err != nil {
 		return err
@@ -38,7 +38,7 @@ func (s *Store) CreateAccount(ctx context.Context, by *board.Staff, name, passwo
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO accounts (name, password_hash, is_admin) VALUES ($1, $2, $3)`, name, hash, admin)
 		if isUnique(err) {
-			return board.Invalid("Такое имя уже есть.")
+			return board.Invalid("This name is already taken.")
 		}
 		if err != nil {
 			return err
@@ -46,7 +46,7 @@ func (s *Store) CreateAccount(ctx context.Context, by *board.Staff, name, passwo
 		if by == nil {
 			by = &board.Staff{Name: "console"}
 		}
-		return logAction(ctx, tx, by, "Новый аккаунт", nil, nil, name)
+		return logAction(ctx, tx, by, "New account", nil, nil, name)
 	})
 }
 
@@ -124,7 +124,7 @@ func (s *Store) staffList(ctx context.Context, where string, args ...any) ([]boa
 // SetRole changes a board role. board.Visitor takes it away.
 func (s *Store) SetRole(ctx context.Context, by *board.Staff, accountID int64, slug string, role board.Role) error {
 	if role < board.Visitor || role > board.Owner {
-		return board.Invalid("Нет такой роли.")
+		return board.Invalid("Unknown role.")
 	}
 	if _, err := s.Board(ctx, slug); err != nil {
 		return err
@@ -143,23 +143,23 @@ func (s *Store) SetRole(ctx context.Context, by *board.Staff, accountID int64, s
 		if err != nil {
 			return err
 		}
-		detail := name + ": снят"
+		detail := name + ": removed"
 		if role != board.Visitor {
 			detail = name + ": " + role.String()
 		}
-		return logAction(ctx, tx, by, "Роль", &slug, nil, detail)
+		return logAction(ctx, tx, by, "Role", &slug, nil, detail)
 	})
 }
 
 func (s *Store) DeleteAccount(ctx context.Context, by *board.Staff, accountID int64) error {
 	if by.ID == accountID {
-		return board.Invalid("Свой аккаунт удалить нельзя.")
+		return board.Invalid("You cannot delete your own account.")
 	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		name, err := value[string](ctx, tx, `DELETE FROM accounts WHERE id = $1 RETURNING name`, accountID)
 		if err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Удаление аккаунта", nil, nil, name)
+		return logAction(ctx, tx, by, "Account deleted", nil, nil, name)
 	})
 }

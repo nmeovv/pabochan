@@ -9,18 +9,18 @@ import (
 templ Releases(p Page, status board.CalendarStatus, list templ.Component) {
 	@Layout(p) {
 		<div class="banner">
-			<h1>{ tr(ctx, "Релизы") }</h1>
+			<h1>{ tr(ctx, "Releases") }</h1>
 		</div>
 		<main id="content" class="releases-page">
 			if !status.Ready {
-				<p class="empty">{ tr(ctx, "Релизы ещё загружаются.") }</p>
+				<p class="empty">{ tr(ctx, "Releases are still loading.") }</p>
 			} else {
 				@list
 			}
 			<p class="note">
-				{ tr(ctx, "Данные и обложки:") } <a href="https://kpopofficial.com" rel="nofollow noopener">kpopofficial.com</a>
+				{ tr(ctx, "Data and covers:") } <a href="https://kpopofficial.com" rel="nofollow noopener">kpopofficial.com</a>
 				if status.FinishedAt != nil {
-					· { tr(ctx, "обновлено") + " " }
+					· { tr(ctx, "updated") + " " }
 					@stamp(*status.FinishedAt, p.Location)
 				}
 			</p>
@@ -32,46 +32,46 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 	{{ past := pastReleases(found, f, today) }}
 	{{ filtered := f.Year != today.Year() || f.Month != today.Month() || f.ArtistID != 0 }}
 	<form class="release-search-form" action="/releases/">
-		<input type="search" name="q" value={ f.Query } maxlength={ fmt.Sprint(board.MaxQuery) } placeholder={ tr(ctx, "Артист, альбом или трек") } aria-label={ tr(ctx, "Поиск") }/>
-		<button>{ tr(ctx, "Найти") }</button>
+		<input type="search" name="q" value={ f.Query } maxlength={ fmt.Sprint(board.MaxQuery) } placeholder={ tr(ctx, "Artist, album or track") } aria-label={ tr(ctx, "Search") }/>
+		<button>{ tr(ctx, "Search") }</button>
 	</form>
 	<details class="filter" open?={ filtered }>
-		<summary>{ tr(ctx, "Фильтр") }</summary>
+		<summary>{ tr(ctx, "Filter") }</summary>
 		<form class="release-filter" action="/releases/" data-auto-submit>
 			if f.Query != "" {
 				<input type="hidden" name="q" value={ f.Query }/>
 			}
 			<label>
-				{ tr(ctx, "Артист") }
+				{ tr(ctx, "Artist") }
 				<select name="artist">
-					@option("", tr(ctx, "Все артисты"), choice(f.ArtistID))
+					@option("", tr(ctx, "All artists"), choice(f.ArtistID))
 					for _, a := range artists {
 						@option(num(a.ID), a.Name, choice(f.ArtistID))
 					}
 				</select>
 			</label>
 			<label>
-				{ tr(ctx, "Месяц") }
+				{ tr(ctx, "Month") }
 				<select name="month">
-					@option("", tr(ctx, "Все месяцы"), choice(int64(f.Month)))
+					@option("", tr(ctx, "All months"), choice(int64(f.Month)))
 					for m := time.January; m <= time.December; m++ {
 						@option(num(int64(m)), monthName(ctx, m), choice(int64(f.Month)))
 					}
 				</select>
 			</label>
 			<label>
-				{ tr(ctx, "Год") }
+				{ tr(ctx, "Year") }
 				<select name="year">
-					@option("", tr(ctx, "Все годы"), choice(int64(f.Year)))
+					@option("", tr(ctx, "All years"), choice(int64(f.Year)))
 					for _, y := range releaseYears(years, f.Year) {
 						@option(num(int64(y)), fmt.Sprint(y), choice(int64(f.Year)))
 					}
 				</select>
 			</label>
-			<button>{ tr(ctx, "Показать") }</button>
+			<button>{ tr(ctx, "Show") }</button>
 		</form>
 	</details>
-	<nav class="links months" aria-label={ tr(ctx, "Месяц") }>
+	<nav class="links months" aria-label={ tr(ctx, "Month") }>
 		if f.OneMonth() {
 			<a href={ templ.SafeURL(f.ShiftMonth(-1).Path()) } rel="prev">← { monthName(ctx, f.ShiftMonth(-1).Month) }</a>
 		}
@@ -81,14 +81,14 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 			<a href={ templ.SafeURL(after.Path()) } rel="next">{ monthName(ctx, after.Month) } →</a>
 		}
 		if filtered || f.Query != "" {
-			<a href="/releases/">{ tr(ctx, "Текущий месяц") }</a>
+			<a href="/releases/">{ tr(ctx, "Current month") }</a>
 		}
 	</nav>
 	if len(found) == 0 {
 		<p class="empty">
-			{ tr(ctx, "Релизов не нашлось.") }
+			{ tr(ctx, "No releases found.") }
 			if (f.ArtistID != 0 || f.Query != "") && (f.Year != 0 || f.Month != 0) {
-				<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: f.ArtistID, Query: f.Query}.Path()) }>{ tr(ctx, "За всё время") }</a>
+				<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: f.ArtistID, Query: f.Query}.Path()) }>{ tr(ctx, "All time") }</a>
 			}
 		</p>
 	}
@@ -97,12 +97,12 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 	}
 	if past > 0 {
 		<details class="past" open?={ past == len(found) }>
-			<summary>{ tr(ctx, "Ранее в этом месяце") } <span class="tag">{ fmt.Sprint(past) }</span></summary>
+			<summary>{ tr(ctx, "Earlier this month") } <span class="tag">{ fmt.Sprint(past) }</span></summary>
 			@ReleaseCards(found[:past], today, false)
 		</details>
 	}
 	if len(found) == board.ReleaseLimit {
-		<p class="note">{ tr(ctx, "Показаны не все релизы. Уточните фильтр.") }</p>
+		<p class="note">{ tr(ctx, "Not all releases are shown. Narrow the filter.") }</p>
 	}
 }
 
@@ -113,7 +113,7 @@ templ ReleaseCards(found []board.Release, today time.Time, year bool) {
 				<li class="day">
 					{ dayName(ctx, r.Day, year) }
 					if r.Day.Equal(today) {
-						<span class="tag">{ tr(ctx, "сегодня") }</span>
+						<span class="tag">{ tr(ctx, "today") }</span>
 					}
 				</li>
 			}
@@ -143,14 +143,14 @@ templ release(r board.Release) {
 				}
 			</span>
 			if r.Track != "" {
-				<small class="track">{ tr(ctx, "Трек:") } { r.Track }</small>
+				<small class="track">{ tr(ctx, "Track:") } { r.Track }</small>
 			}
 			<small class="when">
 				if r.At != nil {
 					{ koreanHour(ctx, *r.At) }
 					<time datetime={ r.At.UTC().Format(time.RFC3339) } data-korean-day={ r.Day.Format(time.DateOnly) } hidden></time>
 				} else {
-					{ tr(ctx, "время не объявлено") }
+					{ tr(ctx, "time not announced") }
 				}
 			</small>
 			<span class="where">
@@ -160,57 +160,57 @@ templ release(r board.Release) {
 				if r.Spotify != "" {
 					<a href={ templ.URL(r.Spotify) } rel="nofollow noopener">Spotify</a>
 				}
-				<a href={ templ.URL(r.SourceURL) } rel="nofollow noopener">{ tr(ctx, "Источник") }</a>
+				<a href={ templ.URL(r.SourceURL) } rel="nofollow noopener">{ tr(ctx, "Source") }</a>
 			</span>
 		</div>
 	</li>
 }
 
 templ StaffReleases(p Page, s board.ReleaseSettings, artists []board.ReleaseArtist, status board.ReleaseStatus, running bool, message string) {
-	@staffPage(p, "Релизы") {
+	@staffPage(p, "Releases") {
 		<section class="narrow">
-			<h2>Проверка источника</h2>
+			<h2>Source check</h2>
 			<p>
-				Источник: <a href="https://kpopofficial.com" rel="nofollow noopener">kpopofficial.com</a>.
-				Записей: { fmt.Sprint(status.Posts) }, с обложкой: { fmt.Sprint(status.Covers) }.
+				Source: <a href="https://kpopofficial.com" rel="nofollow noopener">kpopofficial.com</a>.
+				Entries: { fmt.Sprint(status.Posts) }, with covers: { fmt.Sprint(status.Covers) }.
 			</p>
 			<p>
 				if running {
-					Идёт проверка. Первая загрузка занимает несколько минут, обложки докачиваются дольше. Обновите страницу позже.
+					A check is running. The first load takes a few minutes, and covers take longer. Reload the page later.
 				} else if status.FinishedAt != nil {
-					{ "Последняя удачная проверка: " }
+					{ "Last successful check: " }
 					@stamp(*status.FinishedAt, p.Location)
 				} else if !s.Releases {
-					Раздел выключен, сайт не обращается к источнику.
+					The section is off, and the site does not contact the source.
 				} else {
-					Удачных проверок ещё не было.
+					No check has succeeded yet.
 				}
 			</p>
 			if !running && status.Error != "" {
-				<p class="error">Последняя проверка не удалась: { status.Error }. Повтор через час, показаны прежние данные.</p>
+				<p class="error">The last check failed: { status.Error }. The next try is in an hour. The site shows the previous data.</p>
 			}
 			if s.Releases && !running {
-				<form method="post" action="/staff/releases/check"><button>Проверить сейчас</button></form>
+				<form method="post" action="/staff/releases/check"><button>Check now</button></form>
 			}
 		</section>
 		<form class="narrow" method="post" action="/staff/releases">
-			<h2>Настройки</h2>
+			<h2>Settings</h2>
 			<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
-			@check("releases", "Раздел «Релизы» и загрузка с источника", s.Releases)
-			@check("releases_home", "Ближайшие релизы на главной", s.ReleasesHome)
-			@check("release_covers", "Скачивать обложки и хранить у себя", s.ReleaseCovers)
-			@check("release_new_artists", "Сразу включать артистов, которые впервые появились в источнике", s.ReleaseNewArtists)
-			@setting("release_hours", "Часов между проверками", s.ReleaseHours)
-			<p class="hint">После первой загрузки проверка скачивает только новые и изменённые записи.</p>
-			<button>Сохранить</button>
+			@check("releases", "Releases section and loading from the source", s.Releases)
+			@check("releases_home", "Upcoming releases on the home page", s.ReleasesHome)
+			@check("release_covers", "Download covers and store them on this server", s.ReleaseCovers)
+			@check("release_new_artists", "Turn on artists as soon as they first appear in the source", s.ReleaseNewArtists)
+			@setting("release_hours", "Hours between checks", s.ReleaseHours)
+			<p class="hint">After the first load, a check downloads only new and changed entries.</p>
+			<button>Save</button>
 		</form>
 		<form class="narrow" id="artists" method="post" action="/staff/releases/artists">
-			<h2>Артисты</h2>
+			<h2>Artists</h2>
 			if len(artists) == 0 {
-				<p>Список появится после первой проверки источника.</p>
+				<p>The list appears after the first check of the source.</p>
 			} else {
-				<p>В разделе видны релизы отмеченных артистов. Совместный релиз виден, если отмечен хотя бы один участник. Число рядом с именем показывает, сколько у артиста записей.</p>
-				<input type="search" class="catalog-filter" data-catalog-filter hidden placeholder="Найти артиста" aria-label="Найти артиста"/>
+				<p>The section shows releases by the selected artists. A joint release is shown when at least one of its artists is selected. The number next to a name is how many entries the artist has.</p>
+				<input type="search" class="catalog-filter" data-catalog-filter hidden placeholder="Find an artist" aria-label="Find an artist"/>
 				<ul class="artists">
 					for _, a := range artists {
 						<li>
@@ -219,12 +219,12 @@ templ StaffReleases(p Page, s board.ReleaseSettings, artists []board.ReleaseArti
 						</li>
 					}
 				</ul>
-				<button>Сохранить</button>
+				<button>Save</button>
 				<details>
-					<summary>Включить или выключить всех сразу</summary>
-					<p class="hint">Текущие отметки пропадут.</p>
-					<button name="all" value="on">Включить всех</button>
-					<button name="all" value="off">Выключить всех</button>
+					<summary>Turn all on or off at once</summary>
+					<p class="hint">This clears the current selection.</p>
+					<button name="all" value="on">Turn all on</button>
+					<button name="all" value="off">Turn all off</button>
 				</details>
 			}
 		</form>

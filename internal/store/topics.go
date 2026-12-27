@@ -75,7 +75,7 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 				return err
 			}
 		}
-		return logAction(ctx, tx, by, "Тема Telegram", &topic.Board, &topic.ThreadID, yesNo(enabled))
+		return logAction(ctx, tx, by, "Telegram topic", &topic.Board, &topic.ThreadID, yesNo(enabled))
 	})
 }
 

@@ -88,17 +88,17 @@ type Range struct {
 }
 
 var settingRanges = map[string]Range{
-	"pass_credits":         {"Ответов на одну капчу", 10, 1000},
-	"pass_hours":           {"Часов действует капча", 1, 168},
-	"thread_interval":      {"Пауза между тредами", 0, 3600},
-	"thread_tail":          {"Ответов на странице треда", 10, 1000},
-	"room_hours":           {"Часов до архивации комнаты", 1, 720},
-	"max_file_mb":          {"Размер файла", 1, 90},
-	"telegram_max_file_mb": {"Размер файла из Telegram", 1, 2000},
-	"max_image_side":       {"Сторона картинки", 640, 8000},
-	"image_quality":        {"Качество JPEG", 50, 95},
-	"max_video_side":       {"Сторона видео", 480, 3840},
-	"release_hours":        {"Часов между проверками релизов", 1, 168},
+	"pass_credits":         {"Replies per captcha", 10, 1000},
+	"pass_hours":           {"Captcha lifetime in hours", 1, 168},
+	"thread_interval":      {"Pause between threads", 0, 3600},
+	"thread_tail":          {"Replies on a thread page", 10, 1000},
+	"room_hours":           {"Hours before a room is archived", 1, 720},
+	"max_file_mb":          {"File size", 1, 90},
+	"telegram_max_file_mb": {"Telegram file size", 1, 2000},
+	"max_image_side":       {"Image side", 640, 8000},
+	"image_quality":        {"JPEG quality", 50, 95},
+	"max_video_side":       {"Video side", 480, 3840},
+	"release_hours":        {"Hours between release checks", 1, 168},
 }
 
 // SettingRange looks a number up by its JSON name.
@@ -133,14 +133,14 @@ func (s Settings) Validate() error {
 	for _, key := range slices.Sorted(maps.Keys(settingRanges)) {
 		rule := settingRanges[key]
 		if n, _ := fields[key].(float64); int(n) < rule.Low || int(n) > rule.High {
-			return Invalid(fmt.Sprintf("%s: от %d до %d.", rule.name, rule.Low, rule.High))
+			return Invalid(fmt.Sprintf("%s: from %d to %d.", rule.name, rule.Low, rule.High))
 		}
 	}
 	if !slices.Contains([]TelegramMode{TelegramOn, TelegramPause, TelegramOff}, s.Telegram) {
-		return Invalid("Нет такого режима Telegram.")
+		return Invalid("Unknown Telegram mode.")
 	}
 	if s.StickerPack != "" && !ValidStickerPack(s.StickerPack) {
-		return Invalid("Имя стикерпака: только латинские буквы, цифры и _.")
+		return Invalid("The sticker pack name can have only Latin letters, digits and _.")
 	}
 	return nil
 }

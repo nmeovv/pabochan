@@ -29,12 +29,12 @@ const (
 )
 
 const (
-	errBadVideoURL   = board.Invalid("Поддерживаются только ссылки на TikTok, YouTube Shorts и X.")
-	errBlockedHost   = board.Invalid("Сервер не скачивает файлы с этого адреса.")
-	errNoYTDLP       = board.Invalid("На сервере не настроено скачивание по ссылке.")
-	errDownloadFail  = board.Invalid("Не удалось скачать видео по ссылке.")
-	errDownloadSlow  = board.Invalid("Видео по ссылке скачивалось слишком долго.")
-	errInvalidRotate = board.Invalid("Поворот видео: 0, 90, 180 или 270 градусов.")
+	errBadVideoURL   = board.Invalid("Only TikTok, YouTube Shorts and X links are supported.")
+	errBlockedHost   = board.Invalid("The server does not download files from this address.")
+	errNoYTDLP       = board.Invalid("The server is not set up to download from links.")
+	errDownloadFail  = board.Invalid("Could not download the video from the link.")
+	errDownloadSlow  = board.Invalid("The video took too long to download.")
+	errInvalidRotate = board.Invalid("Video rotation must be 0, 90, 180 or 270 degrees.")
 )
 
 var (
@@ -226,7 +226,7 @@ func (l *Library) downloadVideo(ctx context.Context, rawURL string, maxMB int) (
 	}
 	if info.Size() > int64(maxMB)<<20 {
 		_ = os.RemoveAll(dir)
-		return nil, board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
+		return nil, board.Invalid(fmt.Sprintf("The file is larger than %d MB.", maxMB))
 	}
 	return &downloaded{name: name, path: filePath, dir: dir}, nil
 }

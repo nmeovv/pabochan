@@ -12,10 +12,10 @@ const (
 )
 
 var roleNames = map[Role]string{
-	Janitor:   "Уборщик",
-	Moderator: "Модератор",
-	Owner:     "Владелец доски",
-	Admin:     "Админ",
+	Janitor:   "Janitor",
+	Moderator: "Moderator",
+	Owner:     "Board owner",
+	Admin:     "Admin",
 }
 
 func (r Role) String() string { return roleNames[r] }

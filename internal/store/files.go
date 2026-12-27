@@ -131,7 +131,7 @@ func checkFileBan(ctx context.Context, tx pgx.Tx, ids []int64, original string, 
 		return err
 	}
 	if banned {
-		return board.Invalid("Этот файл запрещён.")
+		return board.Invalid("This file is banned.")
 	}
 	return nil
 }

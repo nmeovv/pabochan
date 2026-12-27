@@ -78,7 +78,7 @@ func writeRef(ctx context.Context, b *strings.Builder, p board.Post, id int64) {
 	case link.ThreadID != p.ThreadID:
 		b.WriteString(" →")
 	case id == p.ThreadID:
-		b.WriteString(" (" + tr(ctx, "ОП") + ")")
+		b.WriteString(" (" + tr(ctx, "OP") + ")")
 	}
 	b.WriteString("</a>")
 }
@@ -90,9 +90,9 @@ func writeDice(ctx context.Context, b *strings.Builder, p board.Post, n markup.N
 	}
 	result := strconv.Itoa(int(p.Rolls[n.ID]))
 	if n.Kind == markup.Flip {
-		result = tr(ctx, "мимо")
+		result = tr(ctx, "miss")
 		if p.Rolls[n.ID] == 1 {
-			result = tr(ctx, "выпало")
+			result = tr(ctx, "hit")
 		}
 	}
 	b.WriteString(`<span class="dice">` + spec + `: <b>` + result + `</b></span>`)

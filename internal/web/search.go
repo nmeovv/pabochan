@@ -28,7 +28,7 @@ func (s *Server) boundedSearch(ctx context.Context, v *visitor, find func(contex
 	defer leave()
 	err = find(ctx)
 	if errors.Is(err, context.DeadlineExceeded) {
-		return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")
+		return board.Invalid("The search took too long. Use a more specific text.")
 	}
 	return err
 }
@@ -40,9 +40,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	values := r.URL.Query()
 	q := strings.TrimSpace(values.Get("q"))
 	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) || utf8.RuneCountInString(q) > 120 {
-		return board.Invalid("Запрос длиннее 120 символов.")
+		return board.Invalid("The search text is longer than 120 characters.")
 	}
-	p := s.page(v, view.Translate(v.lang, "Поиск"))
+	p := s.page(v, view.Translate(v.lang, "Search"))
 	scope := values.Get("scope")
 	if scope == "" {
 		scope = board.All

@@ -515,7 +515,7 @@ func TestSettingsPage(t *testing.T) {
 	if p := visitor.get(fmt.Sprintf("/events/%d", made.ID)); p.status != http.StatusNoContent {
 		t.Errorf("events: %d", p.status)
 	}
-	if p := admin.get("/staff/boards/kpop"); !strings.Contains(p.body, "Интеграция выключена") {
+	if p := admin.get("/staff/boards/kpop"); !strings.Contains(p.body, "The integration is off") {
 		t.Error("the board page does not explain why the bridge is idle")
 	}
 	settings := s.store.Settings()

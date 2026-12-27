@@ -15,7 +15,7 @@ import (
 
 const homeThreads = 12
 
-var allBoards = board.Board{Slug: board.All, Title: "Все доски", Accent: "silver"}
+var allBoards = board.Board{Slug: board.All, Title: "All boards", Accent: "silver"}
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	latest, err := s.cards(r.Context(), "home", board.All, homeThreads)
@@ -275,7 +275,7 @@ func (s *Server) postActions(w http.ResponseWriter, r *http.Request, v *visitor)
 		return err
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	page := s.page(v, view.Translate(v.lang, fmt.Sprintf("Пост №%d", p.ID)))
+	page := s.page(v, view.Translate(v.lang, fmt.Sprintf("Post #%d", p.ID)))
 	if r.URL.Query().Has("menu") {
 		return s.show(w, r, http.StatusOK, view.PostActionForms(page, p, t, canDelete))
 	}

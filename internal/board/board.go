@@ -57,21 +57,21 @@ func (b *Board) Validate() error {
 	b.Description = strings.TrimSpace(b.Description)
 	switch {
 	case !slugPattern.MatchString(b.Slug):
-		return Invalid("Адрес доски: от 1 до 10 латинских букв и цифр.")
+		return Invalid("The board address must have 1 to 10 Latin letters or digits.")
 	case slices.Contains(reservedSlugs, b.Slug):
-		return Invalid("Этот адрес занят самим сайтом.")
+		return Invalid("The site itself uses this address.")
 	case b.Title == "" || utf8.RuneCountInString(b.Title) > 100:
-		return Invalid("Название доски: от 1 до 100 символов.")
+		return Invalid("The board title must have 1 to 100 characters.")
 	case utf8.RuneCountInString(b.Description) > 300:
-		return Invalid("Описание доски длиннее 300 символов.")
+		return Invalid("The board description is longer than 300 characters.")
 	case !slices.Contains(Accents, b.Accent):
-		return Invalid("Нет такого цвета.")
+		return Invalid("Unknown color.")
 	case b.BumpLimit < 10 || b.BumpLimit > 5000:
-		return Invalid("Бамплимит: от 10 до 5000.")
+		return Invalid("The bump limit must be from 10 to 5000.")
 	case b.ThreadLimit < 10 || b.ThreadLimit > CatalogSize:
-		return Invalid("Лимит тредов: от 10 до 200.")
+		return Invalid("The thread limit must be from 10 to 200.")
 	case b.MaxFiles < 0 || b.MaxFiles > MaxFiles:
-		return Invalid("Файлов в посте: от 0 до 10.")
+		return Invalid("Files per post must be from 0 to 10.")
 	}
 	return nil
 }
@@ -243,7 +243,7 @@ func SplitName(s string) (name, password string, err error) {
 	name, password, _ = strings.Cut(NormalizeLine(s), "#")
 	name = strings.TrimSpace(name)
 	if utf8.RuneCountInString(name) > MaxName {
-		return "", "", Invalid(fmt.Sprintf("Имя длиннее %d символов.", MaxName))
+		return "", "", Invalid(fmt.Sprintf("The name is longer than %d characters.", MaxName))
 	}
 	return name, password, nil
 }
@@ -252,15 +252,15 @@ func SplitName(s string) (name, password string, err error) {
 func CheckText(newThread bool, subject, body string, files int) error {
 	switch {
 	case newThread && subject == "":
-		return Invalid("Напишите тему треда.")
+		return Invalid("Enter a subject.")
 	case utf8.RuneCountInString(subject) > MaxSubject:
-		return Invalid("Тема длиннее 100 символов.")
+		return Invalid("Subject is longer than 100 characters.")
 	case body == "" && files == 0:
-		return Invalid("Напишите текст или приложите файл.")
+		return Invalid("Write a comment or attach a file.")
 	case utf8.RuneCountInString(body) > MaxBody:
-		return Invalid("Текст длиннее 5000 символов.")
+		return Invalid("Comment is longer than 5000 characters.")
 	case strings.Count(body, "\n") >= MaxLines:
-		return Invalid("В тексте больше 300 строк.")
+		return Invalid("Comment has more than 300 lines.")
 	}
 	return nil
 }

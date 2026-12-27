@@ -56,7 +56,7 @@ func (s *Store) SaveSettings(ctx context.Context, by *board.Staff, settings boar
 				return err
 			}
 		}
-		return logAction(ctx, tx, by, "Настройки сайта", nil, nil, changes)
+		return logAction(ctx, tx, by, "Site settings", nil, nil, changes)
 	})
 	if err == nil {
 		s.settings.Store(&settings)

@@ -55,7 +55,7 @@ func processImage(f *board.File, src []byte, settings board.Settings) (clean, th
 		clean, err = stripPNG(src)
 	case "webp":
 		if len(src) > 20 && string(src[12:16]) == "VP8X" && src[20]&0x02 != 0 {
-			return nil, nil, board.Invalid("Анимированный WebP не поддерживается, загрузите GIF или WebM.")
+			return nil, nil, board.Invalid("Animated WebP is not supported. Upload a GIF or WebM.")
 		}
 		clean, err = stripWebP(src)
 	}

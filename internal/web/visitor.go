@@ -27,7 +27,7 @@ const (
 	formLimit      = 64 << 10
 )
 
-const tooManyRequests = board.Invalid("Слишком много запросов. Подождите минуту.")
+const tooManyRequests = board.Invalid("Too many requests. Wait a minute.")
 
 // visitor is who sent the request. staff is nil for ordinary visitors.
 type visitor struct {
@@ -166,21 +166,21 @@ func explain(ctx context.Context, err error) (int, string) {
 		return http.StatusForbidden, banned.Error()
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return http.StatusRequestEntityTooLarge, "Файлы слишком большие."
+		return http.StatusRequestEntityTooLarge, "The files are too large."
 	}
 	switch {
 	case errors.Is(err, errBusy):
-		return http.StatusServiceUnavailable, "Сервер перегружен. Попробуйте через минуту."
+		return http.StatusServiceUnavailable, "The server is busy. Try again in a minute."
 	case errors.Is(err, board.ErrNotFound):
-		return http.StatusNotFound, "Такой страницы нет. Возможно, тред удалён."
+		return http.StatusNotFound, "This page does not exist. The thread may have been deleted."
 	case errors.Is(err, board.ErrForbidden):
-		return http.StatusForbidden, "Недостаточно прав."
+		return http.StatusForbidden, "You do not have access."
 	case errors.Is(err, board.ErrCaptchaNeeded):
-		return http.StatusUnprocessableEntity, "Введите капчу."
+		return http.StatusUnprocessableEntity, "Solve the captcha."
 	case ctx.Err() != nil:
-		return http.StatusRequestTimeout, "Запрос прерван."
+		return http.StatusRequestTimeout, "The request was cancelled."
 	}
-	return http.StatusInternalServerError, "Ошибка сервера. Попробуйте ещё раз."
+	return http.StatusInternalServerError, "Server error. Try again."
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err error) {
@@ -202,9 +202,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 		http.Error(w, text, status)
 		return
 	}
-	heading := "Не получилось"
+	heading := "Something went wrong"
 	if status == http.StatusNotFound {
-		heading = "Не найдено"
+		heading = "Not found"
 	}
 	_ = s.show(w, r, status, view.Message(s.page(v, view.Translate(v.lang, heading)), heading, text))
 }

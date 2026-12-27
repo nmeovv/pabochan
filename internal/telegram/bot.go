@@ -102,9 +102,9 @@ func (b *Bot) connect(ctx context.Context) error {
 		return err
 	}
 	err := b.api.call(ctx, "setMyCommands", map[string]any{"commands": []map[string]string{
-		{"command": "thread", "description": "Создать тред на доске: тема в первой строке, текст ниже"},
-		{"command": "nick", "description": "Ник на доске: /nick Имя. С трипкодом: Имя#пароль, только в личке"},
-		{"command": "icon", "description": "Иконка группы на доске: /icon название или эмодзи из пака"},
+		{"command": "thread", "description": "Create a board thread: subject on the first line, text below"},
+		{"command": "nick", "description": "Board nickname: /nick Name. With a tripcode: Name#password, private chat only"},
+		{"command": "icon", "description": "Group icon on the board: /icon name, or an emoji from the pack"},
 	}}, nil)
 	if err != nil {
 		return err

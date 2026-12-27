@@ -262,7 +262,7 @@ func (b *Bot) parts(ctx context.Context, d store.Delivery, p board.Post, threadO
 	first.text = b.header(p, url, subject, skipped)
 	if p.StickerID != "" && d.Media.Skips(true) {
 		first.text.write("\n")
-		first.text.span("text_link", b.SiteURL+"/sticker/"+p.StickerID+".webp", "Стикер")
+		first.text.span("text_link", b.SiteURL+"/sticker/"+p.StickerID+".webp", "Sticker")
 	}
 	first.text.sections(p, sections, link)
 	if len(groups) > 0 && first.text.size <= maxCaption && b.previewURL(first.text) == "" {
@@ -300,9 +300,9 @@ func (b *Bot) header(p board.Post, url, subject string, skipped []board.File) *r
 		r.write("\n")
 	}
 	if p.IsOP() && p.Board == board.RoomsSlug {
-		r.span("text_link", fmt.Sprintf("%s/rooms/%d", b.SiteURL, p.ID), "Смотреть вместе")
+		r.span("text_link", fmt.Sprintf("%s/rooms/%d", b.SiteURL, p.ID), "Watch together")
 	} else {
-		r.span("text_link", url, fmt.Sprintf("Пост №%d", p.ID))
+		r.span("text_link", url, fmt.Sprintf("Post #%d", p.ID))
 	}
 	r.write(" · ")
 	if icon, ok := board.FindIcon(p.Icon); ok && icon.EmojiID != "" {
@@ -312,7 +312,7 @@ func (b *Bot) header(p board.Post, url, subject string, skipped []board.File) *r
 	if p.Author != "" {
 		r.span("bold", "", p.Author)
 	} else {
-		r.write("Аноним")
+		r.write("Anonymous")
 	}
 	if p.Tripcode != "" {
 		r.write(" ")
@@ -535,7 +535,7 @@ func (p part) sendLink(ctx context.Context, b *Bot) ([]int64, error) {
 }
 
 func (b *Bot) fileLink(to *rich, f board.File) {
-	to.span("text_link", b.SiteURL+"/media/"+f.SourceName(), "Файл "+f.Name)
+	to.span("text_link", b.SiteURL+"/media/"+f.SourceName(), "File "+f.Name)
 }
 
 // Telegram leaves some uploaded videos without a preview, so each video brings its own.

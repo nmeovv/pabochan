@@ -10,7 +10,7 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
-const wrongCaptcha = board.Invalid("Капча введена неверно.")
+const wrongCaptcha = board.Invalid("Incorrect captcha.")
 
 type admission struct {
 	store   *store.Store
@@ -84,7 +84,7 @@ func (d *admission) release(a *attempt) { d.risk.forget(a) }
 
 func (d *admission) checkHoneypot(r *http.Request) error {
 	if honeypotFilled(r) && !d.store.Settings().Adaptive() {
-		return board.Invalid("Не удалось отправить пост.")
+		return board.Invalid("Could not send the post.")
 	}
 	return nil
 }

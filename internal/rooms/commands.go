@@ -79,10 +79,10 @@ func (s *Service) Update(ctx context.Context, id int64, by store.RoomActor, name
 		return err
 	}
 	if name == "" {
-		return board.Invalid("Напишите название комнаты.")
+		return board.Invalid("Enter a room name.")
 	}
 	if utf8.RuneCountInString(name) > board.MaxSubject {
-		return board.Invalid("Название длиннее 100 символов.")
+		return board.Invalid("The name is longer than 100 characters.")
 	}
 	return s.changeAndNotify(id, func() error { return s.store.UpdateRoom(ctx, id, by, name, options) })
 }
@@ -93,10 +93,10 @@ func (s *Service) Archive(ctx context.Context, id int64, by store.RoomActor) err
 
 func CheckOptions(options store.NewRoom) error {
 	if !slices.Contains(board.RoomLengths, options.MaxSeconds) {
-		return board.Invalid("Выберите длину видео из списка.")
+		return board.Invalid("Pick a video length from the list.")
 	}
 	if !slices.Contains(board.RoomRepeats, options.RepeatSeconds) {
-		return board.Invalid("Выберите повтор видео из списка.")
+		return board.Invalid("Choose how often a video may repeat from the list.")
 	}
 	return nil
 }

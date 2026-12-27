@@ -55,12 +55,12 @@ func (s *Store) CreateBoard(ctx context.Context, by *board.Staff, b board.Board)
 		_, err := tx.Exec(ctx, `INSERT INTO boards (`+boardColumns+`)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, boardValues(b)...)
 		if isUnique(err) {
-			return board.Invalid("Доска с таким адресом уже есть.")
+			return board.Invalid("A board with this address already exists.")
 		}
 		if err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Создание доски", &b.Slug, nil, b.Title)
+		return logAction(ctx, tx, by, "Board created", &b.Slug, nil, b.Title)
 	})
 }
 
@@ -80,7 +80,7 @@ func (s *Store) UpdateBoard(ctx context.Context, by *board.Staff, b board.Board)
 				return err
 			}
 		}
-		return logAction(ctx, tx, by, "Настройка доски", &b.Slug, nil, "")
+		return logAction(ctx, tx, by, "Board settings", &b.Slug, nil, "")
 	})
 }
 

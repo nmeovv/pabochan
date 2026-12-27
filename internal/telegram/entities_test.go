@@ -36,7 +36,7 @@ func TestRichCountsUTF16(t *testing.T) {
 	r := &rich{}
 	r.write("🎤 ")
 	r.nodes(board.Post{Rolls: []int32{4}}, markup.Parse(">**цитата**\n/roll 1-6"), nil)
-	if got := r.text.String(); got != "🎤 >цитата\n🎲 1-6: 4" {
+	if got := r.text.String(); got != "🎤 >цитата\n[dice] 1-6: 4" {
 		t.Errorf("text %q", got)
 	}
 	want := []entity{{Type: "blockquote", Offset: 3, Length: 7}, {Type: "bold", Offset: 4, Length: 6}}
@@ -83,7 +83,7 @@ func TestAnswers(t *testing.T) {
 func TestQuoteLimit(t *testing.T) {
 	r := &rich{}
 	r.sections(board.Post{}, []section{{to: []int64{2, 3, 4, 5, 6, 7, 8}}}, func(board.Link) string { return "https://a.b/" })
-	if got := r.text.String(); got != "\n>>2 >>3 >>4 >>5 >>6 и ещё 2" {
+	if got := r.text.String(); got != "\n>>2 >>3 >>4 >>5 >>6 and 2 more" {
 		t.Errorf("text %q", got)
 	}
 	if len(r.entities) != 5 || r.entities[0] != (entity{Type: "text_link", Offset: 1, Length: 3, URL: "https://a.b/"}) {

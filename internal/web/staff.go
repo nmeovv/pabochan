@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	return s.show(w, r, http.StatusOK, view.Login(s.page(v, "Вход"), "", ""))
+	return s.show(w, r, http.StatusOK, view.Login(s.page(v, "Sign in"), "", ""))
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -25,7 +25,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, v *visitor) error
 	name := r.PostFormValue("name")
 	token, err := s.Store.Login(r.Context(), name, r.PostFormValue("password"))
 	if errors.Is(err, board.ErrForbidden) {
-		return s.show(w, r, http.StatusForbidden, view.Login(s.page(v, "Вход"), name, "Неверное имя или пароль."))
+		return s.show(w, r, http.StatusForbidden, view.Login(s.page(v, "Sign in"), name, "Wrong name or password."))
 	}
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (s *Server) dismiss(w http.ResponseWriter, r *http.Request, v *visitor) err
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, map[string]string{"message": "Жалобы отклонены"})
+		writeJSON(w, r, http.StatusOK, map[string]string{"message": "Reports dismissed"})
 		return nil
 	}
 	return seeOther(w, r, "/staff")
@@ -101,7 +101,7 @@ func (s *Server) threadTopic(w http.ResponseWriter, r *http.Request, v *visitor)
 		return board.ErrForbidden
 	}
 	if s.Topics == nil {
-		return board.Invalid("Бот Telegram не подключён.")
+		return board.Invalid("The Telegram bot is not connected.")
 	}
 	if err = s.Topics.SetTopic(r.Context(), v.staff, id, r.PostFormValue("topic") == "1"); err != nil {
 		return err
@@ -140,7 +140,7 @@ func (s *Server) reports(w http.ResponseWriter, r *http.Request, v *visitor) err
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.Reports(s.page(v, "Жалобы"), reports))
+	return s.show(w, r, http.StatusOK, view.Reports(s.page(v, "Reports"), reports))
 }
 
 func (s *Server) bans(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -148,7 +148,7 @@ func (s *Server) bans(w http.ResponseWriter, r *http.Request, v *visitor) error 
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.Bans(s.page(v, "Баны"), bans))
+	return s.show(w, r, http.StatusOK, view.Bans(s.page(v, "Bans"), bans))
 }
 
 func (s *Server) unban(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -167,12 +167,12 @@ func (s *Server) modLog(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.ModLog(s.page(v, "Журнал"), entries))
+	return s.show(w, r, http.StatusOK, view.ModLog(s.page(v, "Log"), entries))
 }
 
 func (s *Server) staffBoards(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	blank := board.Board{Accent: board.Accents[0], BumpLimit: 500, ThreadLimit: 100, MaxFiles: board.MaxFiles}
-	return s.show(w, r, http.StatusOK, view.StaffBoards(s.page(v, "Доски"), blank))
+	return s.show(w, r, http.StatusOK, view.StaffBoards(s.page(v, "Boards"), blank))
 }
 
 func boardFromForm(slug string, f url.Values) board.Board {
@@ -307,7 +307,7 @@ func (s *Server) telegramOptions(w http.ResponseWriter, r *http.Request, v *visi
 			return err
 		}
 		if b.ChatID == nil || b.TopicID != 0 || s.Topics == nil {
-			return board.Invalid("Подключите бота к общей теме группы Telegram.")
+			return board.Invalid("Link the bot to the General topic of the Telegram group.")
 		}
 		if (threads && !b.ThreadTopics) || (rooms && !b.RoomTopics) {
 			if err = s.Topics.CheckForum(r.Context(), *b.ChatID); err != nil {
@@ -372,7 +372,7 @@ func (s *Server) telegramRetry(w http.ResponseWriter, r *http.Request, _ *visito
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	return s.show(w, r, http.StatusOK, view.Settings(s.page(v, "Настройки"), s.Store.Settings(), ""))
+	return s.show(w, r, http.StatusOK, view.Settings(s.page(v, "Settings"), s.Store.Settings(), ""))
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -383,12 +383,12 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 	board.ReadForm(r.PostForm.Get, &next)
 	var err error
 	if next.Rooms && !s.Rooms.Ready() {
-		err = board.Invalid("Комнатам нужен ключ YouTube Data API. Укажите его в YOUTUBE_API_KEY и перезапустите сайт.")
+		err = board.Invalid("Rooms need a YouTube Data API key. Set YOUTUBE_API_KEY and restart the site.")
 	} else {
 		err = s.Store.SaveSettings(r.Context(), v.staff, next)
 	}
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
-		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), next, invalid.Error()))
+		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Settings"), next, invalid.Error()))
 	}
 	if err != nil {
 		return err
@@ -399,14 +399,14 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 func (s *Server) syncStickers(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	settings := s.Store.Settings()
 	if s.SyncStickers == nil || settings.StickerPack == "" {
-		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), settings, "Бот не подключён или не указано имя стикерпака."))
+		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Settings"), settings, "The bot is not connected, or the sticker pack name is empty."))
 	}
 	// The first sync of a pack downloads every sticker.
 	if err := keepOpen(w, processTimeout); err != nil {
 		return err
 	}
 	if _, err := s.SyncStickers(r.Context(), settings.StickerPack); err != nil {
-		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), settings, "Не удалось загрузить стикерпак: "+err.Error()))
+		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Settings"), settings, "Could not load the sticker pack: "+err.Error()))
 	}
 	return seeOther(w, r, "/staff/settings")
 }
@@ -424,7 +424,7 @@ func (s *Server) showAccounts(w http.ResponseWriter, r *http.Request, v *visitor
 	if message != "" {
 		status = http.StatusUnprocessableEntity
 	}
-	return s.show(w, r, status, view.Accounts(s.page(v, "Команда"), staff, message))
+	return s.show(w, r, status, view.Accounts(s.page(v, "Team"), staff, message))
 }
 
 func (s *Server) createAccount(w http.ResponseWriter, r *http.Request, v *visitor) error {

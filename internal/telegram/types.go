@@ -178,7 +178,7 @@ func (r reactionType) symbol() string {
 	case "paid":
 		return "⭐"
 	case "custom_emoji":
-		return "Кастомные"
+		return "Custom"
 	}
 	return ""
 }

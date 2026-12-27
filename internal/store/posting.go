@@ -143,15 +143,15 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 	case !n.Staff.CanView(b):
 		return board.ErrNotFound
 	case !n.Staff.CanPost(b):
-		return board.Invalid("На этой доске пишут только модераторы.")
+		return board.Invalid("Only moderators can post on this board.")
 	case len(n.Files) > b.MaxFiles:
-		return board.Invalid("Слишком много файлов.")
+		return board.Invalid("Too many files.")
 	case n.Staff.RoleOn(b.Slug) >= board.Janitor:
 		return nil
 	}
 	settings := s.Settings()
 	if !settings.Posting {
-		return board.Invalid("Постинг временно закрыт.")
+		return board.Invalid("Posting is temporarily closed.")
 	}
 	cost := replyCost
 	if n.ThreadID == 0 {
@@ -205,10 +205,10 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	case err != nil:
 		return err
 	case t.Archived:
-		return board.Invalid("Тред в архиве, ответить нельзя.")
+		return board.Invalid("This thread is archived. You cannot reply.")
 	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
 	case t.Locked && (n.Telegram == nil || n.Telegram.Dedicated) && n.Staff.RoleOn(b.Slug) < board.Moderator:
-		return board.Invalid("Тред закрыт.")
+		return board.Invalid("This thread is locked.")
 	}
 	return nil
 }

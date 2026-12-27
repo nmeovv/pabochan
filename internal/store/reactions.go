@@ -26,7 +26,7 @@ func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string
 		return board.ErrForbidden
 	}
 	if !board.CanReact(emoji) {
-		return board.Invalid("Нет такой реакции.")
+		return board.Invalid("This reaction does not exist.")
 	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if err := mustAffect(tx.Exec(ctx, `SELECT p.id FROM posts p JOIN threads t ON t.id=p.thread_id

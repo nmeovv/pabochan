@@ -12,26 +12,26 @@ import (
 )
 
 const (
-	nickHelp = "Поставить ник: /nick Имя\nУбрать: /nick -\n" +
-		"С трипкодом: /nick Имя#пароль, только в личке с ботом. Тот же пароль на сайте даст тот же трипкод."
-	iconHelp = "Поставить иконку: /icon название (или эмодзи из пака)\nУбрать: /icon -"
+	nickHelp = "Set a nickname: /nick Name\nRemove it: /nick -\n" +
+		"With a tripcode: /nick Name#password, only in a private chat with the bot. The same password on the site gives the same tripcode."
+	iconHelp = "Set an icon: /icon name (or an emoji from the pack)\nRemove it: /icon -"
 )
 
 // link connects the chat when one of its admins sends the code from the board settings.
 func (b *Bot) link(ctx context.Context, chatID int64, m *message, code string) error {
 	if m.Chat.Type == "private" {
-		return b.say(ctx, chatID, m, "Отправьте эту команду в группу, которую хотите подключить.")
+		return b.say(ctx, chatID, m, "Send this command to the group you want to link.")
 	}
 	admin, err := b.isChatAdmin(ctx, chatID, m)
 	if err != nil {
 		return err
 	}
 	if !admin {
-		return b.say(ctx, chatID, m, "Подключить чат может только его админ.")
+		return b.say(ctx, chatID, m, "Only an admin of the chat can link it.")
 	}
 	linked, err := b.Store.LinkChat(ctx, code, chatID, m.topic(), m.Chat.Title)
 	if errors.Is(err, board.ErrNotFound) {
-		return b.say(ctx, chatID, m, "Код не подходит или устарел. Получите новый в настройках доски.")
+		return b.say(ctx, chatID, m, "The code is wrong or has expired. Get a new one in the board settings.")
 	}
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return b.say(ctx, chatID, m, invalid.Error())
@@ -39,11 +39,11 @@ func (b *Bot) link(ctx context.Context, chatID int64, m *message, code string) e
 	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("Чат подключён к доске /%s/: %s/%s/\n\nСообщения и файлы отсюда публикуются на открытой доске, "+
-		"в закреплённом треде чата. Посты из него приходят сюда. "+
-		"Другой тред создаёт команда /thread Тема, текст пишите с новой строки.", linked.Slug, b.SiteURL, linked.Slug)
+	text := fmt.Sprintf("The chat is linked to the board /%s/: %s/%s/\n\nMessages and files from here are published on the public board, "+
+		"in the sticky thread of the chat. Posts from that thread arrive here. "+
+		"To create another thread, send /thread Subject and write the text on a new line.", linked.Slug, b.SiteURL, linked.Slug)
 	if !b.me.Load().ReadsGroup {
-		text += "\n\nУ бота включён privacy mode. Выключите его у @BotFather или сделайте бота админом, иначе он не увидит сообщения."
+		text += "\n\nThe bot's privacy mode is on. Turn it off in @BotFather or make the bot an admin, or it will not see messages."
 	}
 	return b.say(ctx, chatID, m, text)
 }
@@ -79,25 +79,25 @@ func (b *Bot) say(ctx context.Context, chatID int64, m *message, text string) er
 func (b *Bot) nick(ctx context.Context, chatID int64, m *message, argument string) error {
 	switch {
 	case !b.Store.Settings().Names:
-		return b.say(ctx, chatID, m, "Имена на доске выключены.")
+		return b.say(ctx, chatID, m, "Names are off on the board.")
 	case m.SenderChat != nil:
-		return b.say(ctx, chatID, m, "Ник можно поставить только себе, а не каналу или группе.")
+		return b.say(ctx, chatID, m, "You can set a nickname only for yourself, not for a channel or a group.")
 	}
 	actor := b.Hasher.Telegram(m.From.ID)
 	if argument == "-" {
 		if err := b.Store.DropNick(ctx, actor); err != nil {
 			return err
 		}
-		return b.say(ctx, chatID, m, "Ник убран.")
+		return b.say(ctx, chatID, m, "Nickname removed.")
 	}
 	name, password, err := board.SplitName(argument)
 	if password != "" {
 		// Even a refused command must not leave the password in the chat.
 		hidden := b.hide(ctx, chatID, m)
 		if m.Chat.Type != "private" {
-			text := "Пароль увидел весь чат, поэтому ник не изменён. Возьмите другой пароль и отправьте команду мне в личку: @" + b.Name()
+			text := "The whole chat saw the password, so the nickname has not changed. Pick another password and send me the command in a private chat: @" + b.Name()
 			if !hidden {
-				text += "\nСообщение с паролем удалите сами, у меня нет таких прав."
+				text += "\nDelete the message with the password yourself. I am not allowed to."
 			}
 			return b.say(ctx, chatID, m, text)
 		}
@@ -112,18 +112,18 @@ func (b *Bot) nick(ctx context.Context, chatID int64, m *message, argument strin
 	if err := b.Store.SetNick(ctx, actor, nick); err != nil {
 		return err
 	}
-	return b.say(ctx, chatID, m, "Теперь ваши посты на доске подписаны так: "+signature(nick))
+	return b.say(ctx, chatID, m, "Your posts on the board are now signed: "+signature(nick))
 }
 
 func (b *Bot) showNick(ctx context.Context, chatID int64, m *message, actor []byte) error {
 	nick, err := b.Store.Nick(ctx, actor)
 	if errors.Is(err, board.ErrNotFound) || (err == nil && nick.Name == "" && nick.Tripcode == "") {
-		return b.say(ctx, chatID, m, "Ника на доске у вас нет.\n\n"+nickHelp)
+		return b.say(ctx, chatID, m, "You have no nickname on the board.\n\n"+nickHelp)
 	}
 	if err != nil {
 		return err
 	}
-	return b.say(ctx, chatID, m, "Ваш ник на доске: "+signature(nick)+"\n\n"+nickHelp)
+	return b.say(ctx, chatID, m, "Your nickname on the board: "+signature(nick)+"\n\n"+nickHelp)
 }
 
 func iconList() string {
@@ -138,28 +138,28 @@ func iconList() string {
 func (b *Bot) icon(ctx context.Context, chatID int64, m *message, argument string) error {
 	switch {
 	case !b.Store.Settings().Icons:
-		return b.say(ctx, chatID, m, "Иконки на доске выключены.")
+		return b.say(ctx, chatID, m, "Icons are off on the board.")
 	case m.SenderChat != nil:
-		return b.say(ctx, chatID, m, "Иконку можно поставить только себе, а не каналу или группе.")
+		return b.say(ctx, chatID, m, "You can set an icon only for yourself, not for a channel or a group.")
 	}
 	actor := b.Hasher.Telegram(m.From.ID)
 	if argument == "-" {
 		if err := b.Store.SetIcon(ctx, actor, ""); err != nil {
 			return err
 		}
-		return b.say(ctx, chatID, m, "Иконка убрана.")
+		return b.say(ctx, chatID, m, "Icon removed.")
 	}
 	if argument == "" {
 		return b.showIcon(ctx, chatID, m, actor)
 	}
 	ic, ok := iconFromMessage(m, argument)
 	if !ok {
-		return b.say(ctx, chatID, m, "Такой иконки нет.\n\nДоступные: "+iconList())
+		return b.say(ctx, chatID, m, "There is no such icon.\n\nAvailable: "+iconList())
 	}
 	if err := b.Store.SetIcon(ctx, actor, ic.Slug); err != nil {
 		return err
 	}
-	return b.say(ctx, chatID, m, "Иконка на доске: "+ic.Label)
+	return b.say(ctx, chatID, m, "Icon on the board: "+ic.Label)
 }
 
 func (b *Bot) showIcon(ctx context.Context, chatID int64, m *message, actor []byte) error {
@@ -168,9 +168,9 @@ func (b *Bot) showIcon(ctx context.Context, chatID int64, m *message, actor []by
 		return err
 	}
 	if ic, ok := board.FindIcon(nick.Icon); ok {
-		return b.say(ctx, chatID, m, "Ваша иконка на доске: "+ic.Label+"\n\n"+iconHelp+"\nДоступные: "+iconList())
+		return b.say(ctx, chatID, m, "Your icon on the board: "+ic.Label+"\n\n"+iconHelp+"\nAvailable: "+iconList())
 	}
-	return b.say(ctx, chatID, m, "Иконки на доске у вас нет.\n\n"+iconHelp+"\nДоступные: "+iconList())
+	return b.say(ctx, chatID, m, "You have no icon on the board.\n\n"+iconHelp+"\nAvailable: "+iconList())
 }
 
 func iconFromMessage(m *message, argument string) (board.Icon, bool) {
@@ -186,7 +186,7 @@ func iconFromMessage(m *message, argument string) (board.Icon, bool) {
 
 func signature(n store.Nick) string {
 	if n.Name == "" {
-		return "Аноним " + n.Tripcode
+		return "Anonymous " + n.Tripcode
 	}
 	return strings.TrimSpace(n.Name + " " + n.Tripcode)
 }

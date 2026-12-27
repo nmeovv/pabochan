@@ -75,8 +75,8 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
-	p := s.page(v, view.Translate(v.lang, "Релизы"))
-	p.Description = view.Translate(v.lang, "Релизы k-pop по датам: альбомы, синглы и пре-релизы.")
+	p := s.page(v, view.Translate(v.lang, "Releases"))
+	p.Description = view.Translate(v.lang, "K-pop releases by date: albums, singles and pre-releases.")
 	p.Current = "releases"
 	return s.show(w, r, http.StatusOK, view.Releases(p, status, html))
 }
@@ -126,7 +126,7 @@ func (s *Server) showStaffReleases(w http.ResponseWriter, r *http.Request, v *vi
 	if message != "" {
 		code = http.StatusUnprocessableEntity
 	}
-	return s.show(w, r, code, view.StaffReleases(s.page(v, "Релизы"), settings, artists, status, s.Releases.Running(), message))
+	return s.show(w, r, code, view.StaffReleases(s.page(v, "Releases"), settings, artists, status, s.Releases.Running(), message))
 }
 
 func (s *Server) saveReleaseSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {

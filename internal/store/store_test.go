@@ -492,7 +492,7 @@ func TestReports(t *testing.T) {
 	if reports, _ = s.Reports(ctx, nil); len(reports) != 0 {
 		t.Error("reports are still there")
 	}
-	if entries, err := s.ModLog(ctx, nil); err != nil || entries[0].Action != "Жалобы отклонены" {
+	if entries, err := s.ModLog(ctx, nil); err != nil || entries[0].Action != "Reports dismissed" {
 		t.Errorf("log %+v, %v", entries, err)
 	}
 }

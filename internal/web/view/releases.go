@@ -50,7 +50,7 @@ func pastReleases(found []board.Release, f board.ReleaseFilter, today time.Time)
 }
 
 func koreanHour(ctx context.Context, at time.Time) string {
-	return at.In(board.Korea).Format("15:04") + " " + tr(ctx, "по Корее")
+	return at.In(board.Korea).Format("15:04") + " " + tr(ctx, "KST")
 }
 
 func filterTitle(ctx context.Context, f board.ReleaseFilter) string {
@@ -63,7 +63,7 @@ func filterTitle(ctx context.Context, f board.ReleaseFilter) string {
 	case f.Year != 0:
 		title = strconv.Itoa(f.Year)
 	default:
-		title = tr(ctx, "За всё время")
+		title = tr(ctx, "All time")
 	}
 	if f.Query != "" {
 		return title + " · " + f.Query

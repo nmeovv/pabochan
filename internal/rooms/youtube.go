@@ -34,14 +34,14 @@ const (
 	searchFields   = "items(id/videoId,snippet(title,channelTitle))"
 	playlistFields = "nextPageToken,items(contentDetails/videoId)"
 
-	videoMissing    = board.Invalid("Видео не найдено или закрыто автором.")
-	videoNoEmbed    = board.Invalid("Автор запретил показ этого видео на других сайтах.")
-	videoAgeLimited = board.Invalid("Видео с ограничением по возрасту не открывается в плеере.")
-	videoLive       = board.Invalid("Прямые эфиры и премьеры пока не поддерживаются.")
-	playlistMissing = board.Invalid("Плейлист не найден или закрыт автором.")
-	playlistEmpty   = board.Invalid("В плейлисте нет видео, которые можно показать в плеере.")
-	searchTooShort  = board.Invalid("Введите хотя бы 2 символа для поиска.")
-	ErrYouTubeDown  = board.Invalid("YouTube сейчас не отвечает. Попробуйте позже.")
+	videoMissing    = board.Invalid("This video was not found or is private.")
+	videoNoEmbed    = board.Invalid("The author does not allow this video on other sites.")
+	videoAgeLimited = board.Invalid("Age-restricted videos do not open in the player.")
+	videoLive       = board.Invalid("Live streams and premieres are not supported yet.")
+	playlistMissing = board.Invalid("This playlist was not found or is private.")
+	playlistEmpty   = board.Invalid("None of the videos in this playlist can play here.")
+	searchTooShort  = board.Invalid("Enter at least 2 characters to search.")
+	ErrYouTubeDown  = board.Invalid("YouTube is not responding. Try again later.")
 )
 
 type Lookup interface {

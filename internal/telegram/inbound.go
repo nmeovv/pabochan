@@ -18,7 +18,7 @@ import (
 
 const (
 	maxChatName = 64
-	errSkipped  = board.Invalid("Мост не передаёт такие файлы.")
+	errSkipped  = board.Invalid("The bridge does not send such files.")
 )
 
 func (b *Bot) receiveDue(ctx context.Context, l *lanes) error {
@@ -112,7 +112,7 @@ func (b *Bot) publish(ctx context.Context, group []store.Update, ids []int64) (b
 		return false, nil
 	}
 	if ownThread && bridge.DedicatedThreadID != 0 {
-		return false, b.say(ctx, chatID, first, "Создать тред можно в общем чате.")
+		return false, b.say(ctx, chatID, first, "You can create threads in the General chat.")
 	}
 	if ownThread {
 		return b.openThread(ctx, chatID, bridge, messages, ids, argument)
@@ -133,9 +133,9 @@ func (b *Bot) openThread(ctx context.Context, chatID int64, bridge store.Bridge,
 	subject := board.CutSubject(board.NormalizeLine(argument))
 	switch {
 	case !bridge.NewThreads:
-		return false, b.say(ctx, chatID, first, "Создание тредов из чата выключено.")
+		return false, b.say(ctx, chatID, first, "Creating threads from the chat is off.")
 	case subject == "":
-		return false, b.say(ctx, chatID, first, "Напишите тему: /thread Тема. Текст треда идёт с новой строки.")
+		return false, b.say(ctx, chatID, first, "Write a subject: /thread Subject. The thread text starts on a new line.")
 	}
 	messages = append([]*message{first.withoutFirstLine()}, messages[1:]...)
 	text, uploads, stickerID, err := b.content(ctx, messages, bridge.Media)
@@ -152,13 +152,13 @@ func (b *Bot) openThread(ctx context.Context, chatID int64, bridge store.Bridge,
 	post.Subject, post.StickerID, post.Telegram.OwnThread = subject, stickerID, true
 	created, err := b.save(ctx, post, text, "", uploads)
 	if fast, ok := errors.AsType[board.TooFast](err); ok {
-		return false, b.say(ctx, chatID, first, "Тред не создан. "+fast.Error())
+		return false, b.say(ctx, chatID, first, "The thread was not created. "+fast.Error())
 	}
 	if err != nil {
 		return false, err
 	}
 	url := b.postURL(created)
-	return true, b.say(ctx, chatID, first, "Тред создан: "+url+"\nЧтобы писать в него, отвечайте на сообщение с командой.")
+	return true, b.say(ctx, chatID, first, "Thread created: "+url+"\nTo write in it, reply to the message with the command.")
 }
 
 // isForeignCommand skips commands for other bots. The board has its own /roll and /flip.
@@ -304,11 +304,11 @@ func (c *content) add(formatted, plain string) {
 }
 
 func (c *content) note(name string, err error) {
-	reason := "Telegram не отдаёт такие большие файлы ботам."
+	reason := "Telegram does not give bots files this large."
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		reason = invalid.Error()
 	}
-	line := fmt.Sprintf("[Файл %s остался в чате. %s]", name, reason)
+	line := fmt.Sprintf("[File %s stayed in the chat. %s]", name, reason)
 	c.add(line, line)
 }
 
@@ -336,7 +336,7 @@ func (b *Bot) content(ctx context.Context, messages []*message, allowed store.Br
 		text.add(toMarkup(m.Text, m.Entities), m.Text)
 		text.add(toMarkup(m.Caption, m.CaptionEntities), m.Caption)
 		if m.Poll != nil {
-			line := "Опрос: " + m.Poll.Question
+			line := "Poll: " + m.Poll.Question
 			for _, o := range m.Poll.Options {
 				line += "\n• " + o.Text
 			}
@@ -395,7 +395,7 @@ func (b *Bot) content(ctx context.Context, messages []*message, allowed store.Br
 					return text, nil, "", err
 				}
 			}
-			fallback := cmp.Or(st.Emoji, "[Стикер]")
+			fallback := cmp.Or(st.Emoji, "[Sticker]")
 			text.add(fallback, fallback)
 			continue
 		}

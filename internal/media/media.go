@@ -36,10 +36,10 @@ const (
 )
 
 const (
-	errCorrupt     = board.Invalid("Файл повреждён или не читается.")
-	errOnlyImages  = board.Invalid("Видео и аудио выключены, можно приложить только картинки.")
-	errDimensions  = board.Invalid("Слишком большое разрешение.")
-	errUnsupported = board.Invalid("Можно приложить JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 и OGG.")
+	errCorrupt     = board.Invalid("The file is damaged or cannot be read.")
+	errOnlyImages  = board.Invalid("Video and audio are disabled. You can attach only pictures.")
+	errDimensions  = board.Invalid("The resolution is too high.")
+	errUnsupported = board.Invalid("You can attach JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 and OGG.")
 )
 
 // ErrBusy means that too many files are being processed and the same file may pass later.
@@ -144,7 +144,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		return err
 	}
 	if size > limit {
-		return board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
+		return board.Invalid(fmt.Sprintf("The file is larger than %d MB.", maxMB))
 	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
 	converted, err := s.convert(ctx, spec, settings, size, rotate)
@@ -362,7 +362,7 @@ func (l *Library) SaveSticker(id string, src io.Reader) error {
 	const limit = 2 << 20
 	n, copyErr := io.Copy(tmp, io.LimitReader(src, limit+1))
 	if n > limit {
-		copyErr = board.Invalid("Стикер больше 2 МБ.")
+		copyErr = board.Invalid("The sticker is larger than 2 MB.")
 	}
 	closeErr := tmp.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {

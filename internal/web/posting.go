@@ -41,10 +41,10 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		}
 	}
 	if !v.staff.CanPost(b) {
-		return board.Invalid("На этой доске пишут только модераторы.")
+		return board.Invalid("Only moderators can post on this board.")
 	}
 	if !s.Store.Settings().Posting && v.staff.RoleOn(b.Slug) < board.Janitor {
-		return board.Invalid("Постинг временно закрыт.")
+		return board.Invalid("Posting is temporarily closed.")
 	}
 	return s.receive(w, r, v, b, threadID, sentForm{
 		create: func() (board.Link, error) { return s.create(w, r, v, b, threadID) },
@@ -126,7 +126,7 @@ func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) error {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return err
 	}
-	return board.Invalid("Форма не читается. Обновите страницу.")
+	return board.Invalid("Could not read the form. Reload the page.")
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64) (board.Link, error) {
@@ -261,7 +261,7 @@ func (s *Server) votePoll(w http.ResponseWriter, r *http.Request, v *visitor) er
 	}
 	optionID, err := strconv.ParseInt(r.PostFormValue("option"), 10, 64)
 	if err != nil || optionID <= 0 {
-		return board.Invalid("Выберите вариант ответа.")
+		return board.Invalid("Choose a poll option.")
 	}
 	poll, err := s.Posting.VotePoll(ctx, p, optionID, v.actor)
 	if err != nil {
@@ -307,10 +307,10 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, map[string]string{"message": view.Translate(v.lang, "Жалоба отправлена")})
+		writeJSON(w, r, http.StatusOK, map[string]string{"message": view.Translate(v.lang, "Report sent")})
 		return nil
 	}
-	return s.show(w, r, http.StatusOK, view.Message(s.page(v, view.Translate(v.lang, "Жалоба")), "Жалоба отправлена", "Модераторы её посмотрят."))
+	return s.show(w, r, http.StatusOK, view.Message(s.page(v, view.Translate(v.lang, "Report")), "Report sent", "Moderators will review it."))
 }
 
 func (s *Server) deleteOwn(w http.ResponseWriter, r *http.Request, v *visitor) error {

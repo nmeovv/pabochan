@@ -121,7 +121,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	}
 	videoID := rooms.VideoID(link)
 	if videoID == "" {
-		return board.Link{}, board.Invalid("Вставьте ссылку на видео YouTube.")
+		return board.Link{}, board.Invalid("Paste a link to a YouTube video.")
 	}
 	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
 	if id == 0 {
@@ -162,10 +162,10 @@ func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 
 func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, playlistID string, notice *string) (board.Link, error) {
 	if !s.Store.Settings().RoomPlaylists {
-		return board.Link{}, board.Invalid("Загрузка плейлистов выключена.")
+		return board.Link{}, board.Invalid("Playlist import is disabled.")
 	}
 	if playlistID == "" {
-		return board.Link{}, board.Invalid("Вставьте ссылку на плейлист YouTube.")
+		return board.Link{}, board.Invalid("Paste a link to a YouTube playlist.")
 	}
 	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
 	if id == 0 {
@@ -186,7 +186,7 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 		return board.Link{}, err
 	}
 	if !room.IsHost {
-		return board.Link{}, board.Invalid("Загружать плейлисты может только ведущий комнаты.")
+		return board.Link{}, board.Invalid("Only the room host can load playlists.")
 	}
 	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
 		added, total, err := s.Rooms.AddPlaylist(r.Context(), n, playlistID)

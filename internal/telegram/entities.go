@@ -255,7 +255,7 @@ func (r *rich) sections(p board.Post, sections []section, link func(board.Link) 
 				r.span("text_link", link(p.Links[id]), fmt.Sprintf(">>%d", id))
 			}
 			if more := len(s.to) - maxQuotes; more > 0 {
-				r.write(fmt.Sprintf(" и ещё %d", more))
+				r.write(fmt.Sprintf(" and %d more", more))
 			}
 		}
 		if len(s.nodes) > 0 {
@@ -271,17 +271,17 @@ func dice(p board.Post, n markup.Node) string {
 	}
 	result := p.Rolls[n.ID]
 	if n.Kind == markup.Roll {
-		return fmt.Sprintf("🎲 %s: %d", n.Text, result)
+		return fmt.Sprintf("[dice] %s: %d", n.Text, result)
 	}
 	if result == 1 {
-		return "🎲 " + n.Text + ": выпало"
+		return "[dice] " + n.Text + ": hit"
 	}
-	return "🎲 " + n.Text + ": мимо"
+	return "[dice] " + n.Text + ": miss"
 }
 
 // cut shortens the text to limit units and adds a link to the rest.
 func (r *rich) cut(limit int, url string) {
-	const more = "\nЧитать на доске"
+	const more = "\nRead on the board"
 	if r.size <= limit {
 		return
 	}
