@@ -137,6 +137,21 @@ func (h *Hub) RoomViewers(id int64, n int) {
 	h.send(id, Event{Name: "viewers", Data: strconv.Itoa(n)})
 }
 
+func ActiveRoomsEvent(n int) Event {
+	return Event{Name: "active-rooms", Data: strconv.Itoa(n)}
+}
+
+func (h *Hub) ActiveRooms(n int) {
+	e := ActiveRoomsEvent(n)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, subs := range h.threads {
+		for sub := range subs {
+			h.offer(id, sub, e)
+		}
+	}
+}
+
 func (h *Hub) Viewers(threadID int64) int { return h.Audience(threadID, "").Viewers }
 
 // Audience counts a visitor with several tabs once.

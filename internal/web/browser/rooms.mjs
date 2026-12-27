@@ -20,7 +20,7 @@ let visitors = 0;
 async function visitor(options = {}) {
   const extraHTTPHeaders = { 'X-Address': `10.0.0.${++visitors}` };
   const context = await browser.newContext({ locale: 'ru-RU', extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
-  await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: player }));
+  await context.route(/^https:\/\/www\.youtube(?:-nocookie)?\.com\//, (route) => route.fulfill({ contentType: 'text/html', body: player }));
   await context.route('**/posts/player/youtube/*/cover', (route) => route.fulfill({
     contentType: 'image/svg+xml',
     body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="${route.request().url().includes('bbbbbbbbbbb') ? '#76418a' : '#226d78'}"/><path fill="white" d="M68 25v40l34-20z"/></svg>`,
@@ -31,7 +31,7 @@ async function visitor(options = {}) {
   page.on('console', (m) => { if (m.type() === 'error' && !/status of 4/.test(m.text())) page.errors.push(m.text()); });
   return page;
 }
-const frameOf = (page) => page.frames().find((f) => f.url().startsWith('https://www.youtube-nocookie.com'));
+const frameOf = (page) => page.frames().find((f) => /^https:\/\/www\.youtube(?:-nocookie)?\.com\//.test(f.url()));
 async function shot(page, name) {
   if (!shots) return;
   if (name.startsWith('queue')) {

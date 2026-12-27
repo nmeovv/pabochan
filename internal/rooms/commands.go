@@ -31,11 +31,15 @@ func (s *Service) AddVideo(ctx context.Context, n store.NewPost, videoID string)
 	return s.changeAndNotify(n.ThreadID, func() error { return s.store.AddVideo(ctx, n) })
 }
 
-func (s *Service) AddPlaylist(ctx context.Context, n store.NewPost, playlistID string) (added, total int, err error) {
+func (s *Service) Playlist(ctx context.Context, playlistID string) ([]board.Video, error) {
 	if s.lookup == nil {
-		return 0, 0, ErrYouTubeDown
+		return nil, ErrYouTubeDown
 	}
-	videos, err := s.lookup.Playlist(ctx, playlistID)
+	return s.lookup.Playlist(ctx, playlistID)
+}
+
+func (s *Service) AddPlaylist(ctx context.Context, n store.NewPost, playlistID string) (added, total int, err error) {
+	videos, err := s.Playlist(ctx, playlistID)
 	if err != nil {
 		return 0, 0, err
 	}

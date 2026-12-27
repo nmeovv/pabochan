@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	roomsPerPerson = 1
-
 	roomFull         = board.Invalid("В очереди уже три ваших видео. Подождите, пока одно из них начнётся.")
 	roomRepeat       = board.Invalid("Это видео уже в очереди или недавно играло. Ведущий комнаты ограничил повторы.")
 	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
@@ -20,7 +18,6 @@ const (
 	roomPlaylistHost = board.Invalid("Загружать плейлисты может только ведущий комнаты.")
 	roomPlaylistFull = board.Invalid("В очереди уже максимум видео из плейлиста.")
 	roomPlaylistNone = board.Invalid("Ни одно видео из плейлиста не подошло для очереди.")
-	roomTaken        = board.Invalid("У вас уже есть комната. Новую можно открыть, когда старая закроется.")
 	roomVideoEnded   = board.Invalid("Это видео уже не играет.")
 	roomOwnVideo     = board.Invalid("За своё видео голосовать нельзя.")
 	roomNotWatched   = board.Invalid("Голосовать могут только те, у кого открыта комната.")
@@ -140,15 +137,7 @@ func openRooms(ctx context.Context, tx pgx.Tx) error {
 }
 
 func createRoom(ctx context.Context, tx pgx.Tx, id int64, n NewPost) error {
-	open, err := value[int](ctx, tx, `SELECT count(*) FROM rooms r JOIN threads t ON t.id = r.id JOIN posts p ON p.id = r.id
-		WHERE t.archived_at IS NULL AND r.id <> $1 AND (p.actor = $2 OR r.host_poster = $3)`, id, n.Actor, n.Poster)
-	if err != nil {
-		return err
-	}
-	if open >= roomsPerPerson && n.Staff.RoleOn(board.RoomsSlug) < board.Moderator {
-		return roomTaken
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO rooms (id, host_poster, host_only, max_seconds, repeat_seconds) VALUES ($1, $2, $3, $4, $5)`,
+	_, err := tx.Exec(ctx, `INSERT INTO rooms (id, host_poster, host_only, max_seconds, repeat_seconds) VALUES ($1, $2, $3, $4, $5)`,
 		id, n.Poster, n.Room.HostOnly, n.Room.MaxSeconds, n.Room.RepeatSeconds)
 	return err
 }

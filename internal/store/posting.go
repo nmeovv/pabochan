@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	threadCost   = 10
-	replyCost    = 1
-	passLifetime = 12 * time.Hour
+	threadCost = 10
+	replyCost  = 1
 )
 
 // NewPost is a checked post with its files already saved. ThreadID 0 starts a thread.
@@ -37,6 +36,7 @@ type NewPost struct {
 	Telegram  *TelegramOrigin
 	Room      *NewRoom
 	Video     *board.Video
+	Videos    []board.Video
 	Poll      *board.NewPoll
 	// PassOptional spends captcha credits only if the poster has them.
 	PassOptional bool
@@ -75,7 +75,11 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 			if err := createRoom(ctx, tx, id, n); err != nil {
 				return err
 			}
-			if n.Video != nil {
+			if len(n.Videos) > 0 {
+				if _, err := enqueueVideos(ctx, tx, id, &id, n, n.Videos, true); err != nil {
+					return err
+				}
+			} else if n.Video != nil {
 				if err := enqueueVideo(ctx, tx, id, &id, n); err != nil {
 					return err
 				}
@@ -256,9 +260,10 @@ func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) error {
 
 // GrantPass refills the credits of a browser after a solved captcha.
 func (s *Store) GrantPass(ctx context.Context, poster []byte) error {
+	settings := s.Settings()
 	_, err := s.pool.Exec(ctx, `INSERT INTO passes (poster, credits, expires_at) VALUES ($1, $2, now() + $3::interval)
 		ON CONFLICT (poster) DO UPDATE SET credits = excluded.credits, expires_at = excluded.expires_at`,
-		poster, s.Settings().PassCredits, passLifetime)
+		poster, settings.PassCredits, time.Duration(settings.PassHours)*time.Hour)
 	return err
 }
 

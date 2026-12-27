@@ -55,7 +55,11 @@ func (s *Server) roomForm(ctx context.Context, v *visitor, b board.Board, id int
 	if err != nil {
 		return nil, err
 	}
-	return &view.RoomForm{Form: *f, MaxSeconds: defaultRoomTime}, nil
+	return &view.RoomForm{
+		Form:           *f,
+		MaxSeconds:     defaultRoomTime,
+		AllowPlaylists: id == 0 && s.Store.Settings().RoomPlaylists,
+	}, nil
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -90,13 +94,13 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 		path:   func(p board.Link) string { return fmt.Sprintf("/%s/%d", b.Slug, p.ThreadID) },
 		notice: func() string { return notice },
 		again: func(f view.Form) templ.Component {
-			wantPlaylist := id != 0 && checked(r.PostForm, "playlist")
+			wantPlaylist := checked(r.PostForm, "playlist")
 			room := view.RoomForm{
 				Form:           f,
 				Link:           r.PostFormValue("link"),
 				HostOnly:       checked(r.PostForm, "host_only"),
 				MaxSeconds:     defaultRoomTime,
-				AllowPlaylists: wantPlaylist && s.Store.Settings().RoomPlaylists,
+				AllowPlaylists: (id == 0 || wantPlaylist) && s.Store.Settings().RoomPlaylists,
 				Playlist:       wantPlaylist,
 			}
 			if n := number(r.PostForm, "max_seconds"); n > 0 {
@@ -110,11 +114,8 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, notice *string) (board.Link, error) {
 	link := r.PostFormValue("link")
-	wantPlaylist := id != 0 && checked(r.PostForm, "playlist")
-	playlistID := ""
-	if id != 0 {
-		playlistID = rooms.PlaylistID(link, !wantPlaylist)
-	}
+	wantPlaylist := checked(r.PostForm, "playlist")
+	playlistID := rooms.PlaylistID(link, !wantPlaylist)
 	if wantPlaylist || playlistID != "" {
 		return s.importPlaylist(w, r, v, b, id, playlistID, notice)
 	}
@@ -124,12 +125,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	}
 	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
 	if id == 0 {
-		n.Body = "https://www.youtube.com/watch?v=" + videoID
-		n.Subject, n.Room = roomOptions(r.PostForm)
-		if err := rooms.CheckOptions(*n.Room); err != nil {
-			return board.Link{}, err
-		}
-		if err := s.Posting.Check(r.Context(), n, nil); err != nil {
+		if err := s.prepareNewRoom(r, &n, "https://www.youtube.com/watch?v="+videoID); err != nil {
 			return board.Link{}, err
 		}
 	}
@@ -144,6 +140,15 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 		n.Video = &video
 		return s.Posting.Create(r.Context(), n, nil)
 	})
+}
+
+func (s *Server) prepareNewRoom(r *http.Request, n *store.NewPost, body string) error {
+	n.Body = body
+	n.Subject, n.Room = roomOptions(r.PostForm)
+	if err := rooms.CheckOptions(*n.Room); err != nil {
+		return err
+	}
+	return s.Posting.Check(r.Context(), *n, nil)
 }
 
 func (s *Server) signVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
@@ -162,6 +167,20 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 	if playlistID == "" {
 		return board.Link{}, board.Invalid("Вставьте ссылку на плейлист YouTube.")
 	}
+	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
+	if id == 0 {
+		if err := s.prepareNewRoom(r, &n, "https://www.youtube.com/playlist?list="+playlistID); err != nil {
+			return board.Link{}, err
+		}
+		return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
+			videos, err := s.Rooms.Playlist(r.Context(), playlistID)
+			if err != nil {
+				return board.Link{}, err
+			}
+			n.Videos = videos
+			return s.Posting.Create(r.Context(), n, nil)
+		})
+	}
 	room, err := s.Rooms.View(r.Context(), id, v.inRoom(), 0)
 	if err != nil {
 		return board.Link{}, err
@@ -169,7 +188,6 @@ func (s *Server) importPlaylist(w http.ResponseWriter, r *http.Request, v *visit
 	if !room.IsHost {
 		return board.Link{}, board.Invalid("Загружать плейлисты может только ведущий комнаты.")
 	}
-	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
 	return s.signVideo(w, r, v, b, &n, func() (board.Link, error) {
 		added, total, err := s.Rooms.AddPlaylist(r.Context(), n, playlistID)
 		if err != nil {

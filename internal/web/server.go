@@ -215,7 +215,7 @@ func (s *Server) findBoard(v *visitor, slug string) (board.Board, error) {
 }
 
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; " +
-	"connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self' https://lens.google.com https://www.google.com; base-uri 'none'; frame-ancestors 'self'; " +
+	"connect-src 'self'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self' https://lens.google.com https://www.google.com; base-uri 'none'; frame-ancestors 'self'; " +
 	"require-trusted-types-for 'script'; trusted-types board"
 
 func secure(next http.Handler) http.Handler {

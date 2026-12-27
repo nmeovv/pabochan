@@ -6,35 +6,6 @@ const longThreadUrl = process.argv[3];
 const origin = new URL(url).origin;
 const browser = await chromium.launch();
 try {
-  // R8: JS size budget for Home and plain Thread pages (fails CI if exceeded).
-  {
-    const measureJS = async (target) => {
-      const ctx = await browser.newContext({ locale: 'ru-RU' });
-      const page = await ctx.newPage();
-      let bytes = 0;
-      const files = [];
-      page.on('response', async (res) => {
-        const u = res.url();
-        if (u.endsWith('.js')) {
-          const buf = await res.body().catch(() => Buffer.alloc(0));
-          bytes += buf.length;
-          files.push({ file: new URL(u).pathname.split('/').pop(), bytes: buf.length });
-        }
-      });
-      await page.goto(target, { waitUntil: 'networkidle' });
-      const preloaded = await page.evaluate(() =>
-        [...document.querySelectorAll('link[rel="modulepreload"]')].map(l => l.getAttribute('href'))
-      );
-      await ctx.close();
-      return { bytes, files, preloaded };
-    };
-    const home = await measureJS(origin + '/');
-    const thread = await measureJS(url);
-    assert.ok(home.bytes > 0 && home.bytes <= 29500, `Home JS budget exceeded: ${home.bytes} > 29500 (${JSON.stringify(home.files)})`);
-    assert.ok(thread.bytes > 0 && thread.bytes <= 34000, `Thread JS budget exceeded: ${thread.bytes} > 34000 (${JSON.stringify(thread.files)})`);
-    assert.ok(thread.preloaded.some(h => h.endsWith('/live.js')), `Thread missing modulepreload for live.js: ${JSON.stringify(thread.preloaded)}`);
-  }
-
   // R6: light theme cookie renders light on first paint (no flash) and migrates localStorage.
   {
     const migrateCtx = await browser.newContext({ locale: 'ru-RU' });

@@ -3,6 +3,7 @@ const tr = (ru, enText) => (en ? enText : ru);
 const pad = (n) => String(n).padStart(2, '0');
 const formatDuration = (n) => (n > 0 ? (n >= 3600 ? `${Math.floor(n / 3600)}:${pad(Math.floor((n % 3600) / 60))}` : Math.floor(n / 60)) + `:${pad(n % 60)}` : '');
 const fileLimit = (maxFiles) => tr(`Файлов в посте может быть не больше ${maxFiles}.`, `You can attach up to ${maxFiles} files per post.`);
+const youtubeOrigin = () => `https://www.youtube${'ytNocookie' in document.body.dataset ? '-nocookie' : ''}.com`;
 
 function readStorage(key) {
   try {
@@ -45,4 +46,4 @@ function openDialog(label, heading, modal = true) {
   return dialog;
 }
 
-export { en, tr, pad, formatDuration, fileLimit, readStorage, writeStorage, fromServer, openDialog };
+export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, openDialog };

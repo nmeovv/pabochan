@@ -9,7 +9,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
 - Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
-- A captcha without third parties. In the adaptive mode, off by default, only suspicious visitors get it, and everybody does during a distributed attack.
+- A captcha without third parties. In the adaptive mode, on by default, only suspicious visitors get it, and everybody does during a distributed attack.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 
 ## Run
@@ -57,7 +57,7 @@ Addresses, cookies and Telegram accounts are stored only as hashes keyed with `S
 | Post author | address, cookie or Telegram account | 7 days |
 | Reporter | address | 7 days, or until the report is handled |
 | Posting pace | address or Telegram account | 1 day |
-| Solved captcha | cookie | 12 hours |
+| Solved captcha | cookie | 24 hours by default (configurable up to 7 days) |
 | Ban | address or Telegram account | until it expires or is lifted |
 | Room host | cookie | as long as the room |
 | Video added to a room | address and cookie | up to 7 days |

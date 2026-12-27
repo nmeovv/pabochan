@@ -173,7 +173,9 @@ func photo() []byte {
 }
 
 func TestVisitorPosts(t *testing.T) {
-	b := newSite(t, board.DefaultSettings()).browser()
+	settings := board.DefaultSettings()
+	settings.AdaptiveCaptcha = false
+	b := newSite(t, settings).browser()
 	status, a := b.post("/kpop/", nil, "subject", "Камбэк", "body", "привет")
 	if status != http.StatusUnprocessableEntity || a.Captcha == "" {
 		t.Fatalf("without a captcha: %d %+v", status, a)
@@ -490,7 +492,7 @@ func TestSettingsPage(t *testing.T) {
 		t.Error("a number has no range")
 	}
 	fields := []string{
-		"pass_credits", "20", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
+		"pass_credits", "20", "pass_hours", "24", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
 		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "48", "telegram", "off",
 	}
 	if p := admin.form("/staff/settings", fields...); p.url != "/staff/settings" || p.status != http.StatusOK {
