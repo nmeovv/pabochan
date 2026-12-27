@@ -812,11 +812,6 @@ function mountPage({ isInitial = false, backForward = false } = {}) {
       if (!signal.aborted) setupYouTubeSearch();
     });
   }
-  if (document.querySelector('[data-tripcode-gen]')) {
-    import('./tripcode.js').then(({ setupTripcode }) => {
-      if (!signal.aborted) setupTripcode(signal);
-    });
-  }
   if (thread && 'live' in thread.dataset) {
     const room = document.querySelector('[data-room]');
     Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {

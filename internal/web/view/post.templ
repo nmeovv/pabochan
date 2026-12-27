@@ -295,13 +295,10 @@ templ formCapcode(f Form) {
 }
 
 templ nameField(f Form) {
-	<div class="name-field">
-		<div class="name-label">
-			<label for={ "name-" + f.action() }>{ tr(ctx, "Имя, с трипкодом: имя#пароль") }</label>
-			<a href="/tripcode" target="_blank" rel="noopener">{ tr(ctx, "генератор") }</a>
-		</div>
-		<input id={ "name-" + f.action() } name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
-	</div>
+	<label>
+		{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
+		<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
+	</label>
 }
 
 templ formIdentity(f Form) {

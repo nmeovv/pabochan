@@ -8,7 +8,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
-- Optional names with classic 4chan/2ch tripcodes (`#password`) and site-salted secure tripcodes (`##password`, backed by `SECRET`), plus a local browser generator at `/tripcode`.
+- Optional names with classic 4chan/2ch tripcodes (`#password`) and site-salted secure tripcodes (`##password`, backed by `SECRET`).
 - A captcha without third parties. In the adaptive mode, on by default, only suspicious visitors get it, and everybody does during a distributed attack.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 

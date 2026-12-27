@@ -442,18 +442,6 @@
   .release-filter { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; max-width: 48rem; }
   form.inline, .tabs form { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   form label { display: grid; gap: 0.2rem; width: 100%; color: var(--muted); font-size: 0.9rem; }
-  .name-field { display: grid; gap: 0.2rem; width: 100%; }
-  .name-label { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
-  .name-label label { width: auto; }
-  .name-label a { font-size: 0.85em; }
-  .tripcode-gen { display: grid; gap: 0.75rem; }
-  .tripcode-gen label:not(.check) { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.9rem; }
-  .tripcode-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
-  .tripcode-controls input[type="number"] { width: 5rem; }
-  .tripcode-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
-  .tripcode-results { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; }
-  .tripcode-results li { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; padding: 0.35rem 0.5rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
-  .tripcode-results button { margin-inline-start: auto; }
   label.check { display: flex; align-items: center; gap: 0.45rem; cursor: pointer; }
   label:has(input[type="number"]) { grid-template-columns: 1fr 6rem; align-items: center; gap: 0.8rem; }
   input, textarea, select, button { font: inherit; font-size: 1rem; color: var(--text); }
