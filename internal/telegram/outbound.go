@@ -22,6 +22,7 @@ const (
 	maxRatio     = 20
 	maxUpload    = 49 << 20
 	maxAlbum     = 10
+	maxThumbSide = 320
 )
 
 var errUnlinked = errors.New("the board has no chat")
@@ -470,7 +471,7 @@ func (p part) sendFiles(ctx context.Context, b *Bot) ([]int64, error) {
 		return p.sendOne(ctx, b, method, kind, params)
 	}
 	media := make([]map[string]any, len(p.files))
-	inputs := make([]inputFile, len(p.files))
+	var inputs []inputFile
 	for i, f := range p.files {
 		_, kind, item := describe(f.File, p.originals)
 		field := fmt.Sprintf("file%d", i)
@@ -479,10 +480,11 @@ func (p part) sendFiles(ctx context.Context, b *Bot) ([]int64, error) {
 			p.caption(item)
 		}
 		media[i] = item
-		var err error
-		if inputs[i], err = b.input(field, f.File); err != nil {
+		files, err := b.inputs(ctx, field, f.File, item)
+		if err != nil {
 			return nil, err
 		}
+		inputs = append(inputs, files...)
 	}
 	var sent []sentMessage
 	if err := b.api.upload(ctx, "sendMediaGroup", p.params(map[string]any{"media": media}), inputs, &sent); err != nil {
@@ -496,13 +498,13 @@ func (p part) sendFiles(ctx context.Context, b *Bot) ([]int64, error) {
 }
 
 func (p part) sendOne(ctx context.Context, b *Bot, method, field string, params map[string]any) ([]int64, error) {
-	input, err := b.input(field, p.files[0].File)
+	inputs, err := b.inputs(ctx, field, p.files[0].File, params)
 	if err != nil {
 		return nil, err
 	}
 	p.caption(params)
 	var m sentMessage
-	err = b.api.upload(ctx, method, p.params(params), []inputFile{input}, &m)
+	err = b.api.upload(ctx, method, p.params(params), inputs, &m)
 	return []int64{m.ID}, err
 }
 
@@ -526,9 +528,24 @@ func (b *Bot) fileLink(to *rich, f board.File) {
 	to.span("text_link", b.SiteURL+"/media/"+f.SourceName(), "Файл "+f.Name)
 }
 
-func (b *Bot) input(field string, f board.File) (inputFile, error) {
+// Telegram leaves some uploaded videos without a preview, so each video brings its own.
+func (b *Bot) inputs(ctx context.Context, field string, f board.File, params map[string]any) ([]inputFile, error) {
 	path, err := b.Library.Source(f.SourceName())
-	return inputFile{field: field, name: filepath.Base(f.Name), path: path}, err
+	if err != nil {
+		return nil, err
+	}
+	out := []inputFile{{field: field, name: filepath.Base(f.Name), path: path}}
+	if f.Kind != board.KindVideo || f.ThumbName() == "" {
+		return out, nil
+	}
+	thumb, err := b.Library.ThumbJPEG(f.ThumbName(), maxThumbSide)
+	if err != nil {
+		slog.WarnContext(ctx, "telegram: video thumbnail", "file", f.ID, "err", err)
+		return out, nil
+	}
+	name := field + "_thumb"
+	params["thumbnail"] = "attach://" + name
+	return append(out, inputFile{field: name, name: "thumb.jpg", data: thumb}), nil
 }
 
 func (b *Bot) sendReaction(ctx context.Context, d store.Delivery) error {

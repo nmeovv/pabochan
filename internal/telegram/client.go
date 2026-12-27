@@ -50,6 +50,7 @@ type inputFile struct {
 	field string
 	name  string
 	path  string
+	data  []byte
 }
 
 // call sends JSON. A nil out ignores the result.
@@ -97,15 +98,19 @@ func writeForm(form *multipart.Writer, params map[string]any, files []inputFile)
 }
 
 func writeFile(form *multipart.Writer, f inputFile) error {
+	part, err := form.CreateFormFile(f.field, f.name)
+	if err != nil {
+		return err
+	}
+	if f.data != nil {
+		_, err = part.Write(f.data)
+		return err
+	}
 	src, err := os.Open(f.path)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	part, err := form.CreateFormFile(f.field, f.name)
-	if err != nil {
-		return err
-	}
 	_, err = io.Copy(part, src)
 	return err
 }
