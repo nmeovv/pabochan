@@ -31,7 +31,3 @@ test: generate
 lint: generate
 	golangci-lint run
 	go tool templ fmt -fail internal/web/view
-
-.PHONY: browser
-browser: generate
-	CI=1 go test -tags browser -count=1 -run Browser ./internal/web

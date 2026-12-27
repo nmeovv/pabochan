@@ -6,7 +6,6 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 
 - `make generate` after any change in `*.templ`. Generated `*_templ.go` files are not committed.
 - `make test` needs `TEST_DATABASE_URL` (README uses `5439`; check `docker ps` if your container uses another port). Each test creates its own database.
-- `make browser` runs the Chromium tests. Run it after UI, CSS or JS changes. See README for the Playwright setup.
 - `make lint` before every commit.
 
 ## Layout

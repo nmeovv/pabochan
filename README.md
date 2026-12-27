@@ -125,13 +125,6 @@ export TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:5439/postgres?sslmo
 make test lint
 ```
 
-The browser tests use Node.js 24 and Chromium. Run them with the same test database.
-
-```sh
-(cd internal/web/browser && npm ci && npx playwright install chromium --only-shell)
-make browser
-```
-
 `make run` needs `DATABASE_URL` in `.env`. The code layout and rules are in [AGENTS.md](AGENTS.md).
 
 The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](internal/web/static/google-sans-license.txt).

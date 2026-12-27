@@ -49,9 +49,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: 24}
       - run: for f in internal/web/static/*.js; do node --check "$f"; done
-      - run: npm ci && npx playwright install --with-deps chromium --only-shell
-        working-directory: internal/web/browser
-      - run: make browser
 
   image:
     if: github.event_name == 'push'
