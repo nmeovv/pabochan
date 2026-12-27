@@ -442,7 +442,6 @@ const (
 type Delivery struct {
 	ID            int64
 	TopicAction   TopicAction
-	VideoID       *int64
 	ChatID        int64
 	TopicID       int64
 	PostID        *int64
@@ -457,7 +456,7 @@ type Delivery struct {
 
 // DueDeliveries returns the oldest delivery of each chat, so messages keep their order.
 func (s *Store) DueDeliveries(ctx context.Context) ([]Delivery, error) {
-	return list[Delivery](ctx, s.pool, `SELECT id, coalesce(topic_action,'') AS topic_action, video_id, chat_id, topic_id, post_id, media, originals, delete_message, reaction, parts_sent, sent_keys, attempts FROM (
+	return list[Delivery](ctx, s.pool, `SELECT id, coalesce(topic_action,'') AS topic_action, chat_id, topic_id, post_id, media, originals, delete_message, reaction, parts_sent, sent_keys, attempts FROM (
 			SELECT DISTINCT ON (chat_id) * FROM telegram_outbox WHERE failed_at IS NULL ORDER BY chat_id, id
 		) head WHERE next_at <= now() ORDER BY id`)
 }

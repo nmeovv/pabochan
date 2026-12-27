@@ -1,6 +1,9 @@
 package board
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 const (
 	RoomsSlug = "rooms"
@@ -22,6 +25,14 @@ var RoomRepeats = []int{0, 30 * 60, 60 * 60, 3 * 60 * 60, 12 * 60 * 60, RoomHist
 var RoomsBoard = Board{
 	Slug: RoomsSlug, Title: "Комнаты", Description: "Общий просмотр YouTube с чатом",
 	Accent: "violet", BumpLimit: 5000, ThreadLimit: CatalogSize, MaxFiles: 5,
+}
+
+// Clock formats a length as 2:58 or 1:02:58.
+func Clock(seconds int) string {
+	if seconds >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
 type Video struct {

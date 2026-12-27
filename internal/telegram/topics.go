@@ -94,31 +94,11 @@ func (b *Bot) SetTopic(ctx context.Context, by *board.Staff, id int64, enabled b
 }
 
 func topicMissing(err error) bool {
-	api, ok := errors.AsType[*APIError](err)
-	if !ok || api.Code != 400 {
-		return false
-	}
-	msg := strings.ToLower(api.Description)
-	return strings.Contains(msg, "message thread not found") || strings.Contains(msg, "topic_deleted") || strings.Contains(msg, "topic_id_invalid")
+	return refusedWith(err, "message thread not found", "topic_deleted", "topic_id_invalid")
 }
 
 func (b *Bot) sendTopicEvent(ctx context.Context, d store.Delivery) error {
 	params := address(d, 0)
-	if d.VideoID != nil {
-		if !b.Store.Settings().Rooms {
-			return nil
-		}
-		r, err := b.Store.Watching(ctx, d)
-		if errors.Is(err, board.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		params["text"] = fmt.Sprintf("Now watching: %s\nJoin us: %s/rooms/%d", r.Title, b.SiteURL, r.RoomID)
-		params["link_preview_options"] = map[string]bool{"is_disabled": true}
-		return b.api.call(ctx, "sendMessage", params, nil)
-	}
 	var method string
 	switch d.TopicAction {
 	case store.TopicClose:

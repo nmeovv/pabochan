@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/rawizhere/pabochan/internal/board"
-	"github.com/rawizhere/pabochan/internal/live"
-	"github.com/rawizhere/pabochan/internal/rooms"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
@@ -97,33 +94,48 @@ func TestSharedRoomTopic(t *testing.T) {
 	if p := w.published(msg); p.ThreadID != id || p.Board != board.RoomsSlug {
 		t.Fatal(p)
 	}
-	hub := live.NewHub(func(board.Post, string) string { return "" })
-	_, stop := hub.Subscribe(id, "a", "ru")
-	defer stop()
-	service := rooms.New(w.store, hub, nil)
-	if err = service.Tick(ctx, time.Now()); err != nil {
+	// The widget and the outbox share the request log in any order.
+	waitCall := func(method, text string) request {
+		t.Helper()
+		var found request
+		w.wait(method+" "+text, func() bool {
+			for _, m := range w.api.requests() {
+				if m.method == method && strings.HasPrefix(m.text(), text) {
+					found = m
+				}
+			}
+			return found.method != ""
+		})
+		return found
+	}
+	if m := waitCall("sendMessage", "Nothing is playing"); m.params["message_thread_id"] != float64(topic.TopicID) || m.params["disable_notification"] != true {
+		t.Fatal(m)
+	}
+	pinned := waitCall("pinChatMessage", "").params["message_id"]
+	if err = w.store.WakeRoom(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 2 {
-		if err = service.Tick(ctx, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		m := w.sent(2 + i)[1+i]
-		if !strings.Contains(m.text(), fmt.Sprintf("Now watching: %s\nJoin us: https://chan.test/rooms/%d", []string{"First", "Second"}[i], id)) || m.params["message_thread_id"] != float64(topic.TopicID) {
-			t.Fatal(m)
-		}
-		service = rooms.New(w.store, hub, nil)
-		if err = service.Tick(ctx, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		all, err = w.store.Rooms(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = w.store.EndVideo(ctx, all[0]); err != nil {
-			t.Fatal(err)
-		}
+	m := waitCall("editMessageText", "Now watching: First\n10:00 · 1 more in queue")
+	if markup := fmt.Sprint(m.params["reply_markup"]); m.params["message_id"] != pinned || !strings.Contains(markup, fmt.Sprintf("https://chan.test/rooms/%d", id)) {
+		t.Fatal(m)
 	}
+	w.api.setRefuse(func(method string, params map[string]any) string {
+		if method == "editMessageText" && params["message_id"] == pinned {
+			return `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`
+		}
+		return ""
+	})
+	if all, err = w.store.Rooms(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.store.EndVideo(ctx, all[0]); err != nil {
+		t.Fatal(err)
+	}
+	waitCall("sendMessage", "Now watching: Second")
+	w.wait("new pin", func() bool {
+		s, err := w.store.Widget(ctx)
+		return err == nil && s.Pinned && float64(s.MessageID) != pinned
+	})
 	for i, on := range []bool{false, true} {
 		settings.Rooms = on
 		if err = w.store.SaveSettings(ctx, storetest.Admin, settings); err != nil {
@@ -133,8 +145,9 @@ func TestSharedRoomTopic(t *testing.T) {
 		if err != nil || (link.ThreadID == id) != on {
 			t.Fatal(link, err)
 		}
-		if m := w.sent(4 + i)[3+i]; m.method != []string{"closeForumTopic", "reopenForumTopic"}[i] {
-			t.Fatal(m)
+		waitCall([]string{"closeForumTopic", "reopenForumTopic"}[i], "")
+		if !on {
+			waitCall("editMessageText", "Nothing is playing")
 		}
 	}
 }

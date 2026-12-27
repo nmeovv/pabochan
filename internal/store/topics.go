@@ -57,12 +57,14 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 		if created && !enabled {
 			return board.ErrNotFound
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO telegram_topics(thread_id,board,chat_id,topic_id,enabled,last_video)
-			VALUES($1,$2,$3,$4,$5,(SELECT v.id FROM room_videos v JOIN rooms r ON r.id=v.room_id WHERE v.room_id=$1 AND v.state='playing' AND r.paused_at IS NULL))
+		_, err = tx.Exec(ctx, `INSERT INTO telegram_topics(thread_id,board,chat_id,topic_id,enabled)
+			VALUES($1,$2,$3,$4,$5)
 			ON CONFLICT(thread_id) DO UPDATE SET enabled=excluded.enabled,
 			broken=telegram_topics.broken AND telegram_topics.topic_id=excluded.topic_id AND telegram_topics.chat_id=excluded.chat_id,
 			board=excluded.board,chat_id=excluded.chat_id,
-			topic_id=excluded.topic_id,last_video=coalesce(excluded.last_video,telegram_topics.last_video)`, topic.ThreadID, slug, topic.ChatID, topic.TopicID, enabled)
+			topic_id=excluded.topic_id,
+			widget_message=CASE WHEN telegram_topics.topic_id=excluded.topic_id AND telegram_topics.chat_id=excluded.chat_id THEN telegram_topics.widget_message END,
+			widget_pinned=telegram_topics.widget_pinned AND telegram_topics.topic_id=excluded.topic_id AND telegram_topics.chat_id=excluded.chat_id`, topic.ThreadID, slug, topic.ChatID, topic.TopicID, enabled)
 		if err != nil {
 			return err
 		}
@@ -102,30 +104,33 @@ func (s *Store) BreakTopic(ctx context.Context, d Delivery) (bool, error) {
 	return found, err
 }
 
-func (s *Store) QueueWatching(ctx context.Context, roomID, videoID int64) error {
-	if s.Settings().Telegram == board.TelegramOff {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `WITH changed AS (
-		UPDATE telegram_topics x SET last_video=$2 FROM telegram_routes a JOIN telegram_bridges b ON b.board=a.board,threads t,room_videos v
-		WHERE x.thread_id=$1 AND a.thread_id=x.thread_id AND a.dedicated AND b.now_watching
-		AND b.to_chat<>'none' AND t.id=x.thread_id AND t.board='`+board.RoomsSlug+`' AND t.sticky AND t.archived_at IS NULL
-		AND v.id=$2 AND v.room_id=t.id AND v.state='playing' AND x.last_video IS DISTINCT FROM $2
-		RETURNING x.board,x.chat_id,x.topic_id)
-		INSERT INTO telegram_outbox(board,chat_id,topic_id,video_id) SELECT board,chat_id,topic_id,$2 FROM changed`, roomID, videoID)
+// Widget is the pinned message about the shared room. Video is empty while nothing plays.
+type Widget struct {
+	RoomID, ChatID, TopicID, MessageID int64
+	Pinned, Active                     bool
+	Video, Title                       string
+	Seconds, Queued                    int
+}
+
+// Widget also returns a message whose topic or option is off, so it does not keep showing an old video.
+func (s *Store) Widget(ctx context.Context) (Widget, error) {
+	return one[Widget](ctx, s.pool, `SELECT x.thread_id AS room_id,x.chat_id,x.topic_id,coalesce(x.widget_message,0) AS message_id,
+		x.widget_pinned AS pinned,a.active,coalesce(v.video,'') AS video,coalesce(v.title,'') AS title,coalesce(v.seconds,0) AS seconds,
+		CASE WHEN v.id IS NULL THEN 0 ELSE (SELECT count(*) FROM room_videos q WHERE q.room_id=r.id AND q.state='queued'
+			AND (NOT q.requires_post OR q.post_id IS NOT NULL)) END AS queued
+		FROM telegram_topics x JOIN telegram_bridges b ON b.board=x.board AND b.chat_id=x.chat_id
+		JOIN threads t ON t.id=x.thread_id AND t.sticky JOIN rooms r ON r.id=t.id
+		CROSS JOIN LATERAL (SELECT $1 AND x.enabled AND b.room_topics AND b.now_watching AND b.to_chat<>'none'
+			AND NOT t.locked AND t.archived_at IS NULL AS active) a
+		LEFT JOIN room_videos v ON v.room_id=r.id AND v.state='playing' AND r.paused_at IS NULL AND a.active
+			AND (NOT v.requires_post OR v.post_id IS NOT NULL)
+		WHERE NOT x.broken AND (a.active OR x.widget_message IS NOT NULL) ORDER BY a.active DESC,x.thread_id LIMIT 1`, s.Settings().Rooms)
+}
+
+func (s *Store) SaveWidget(ctx context.Context, w Widget) error {
+	_, err := s.pool.Exec(ctx, `UPDATE telegram_topics SET widget_message=$4,widget_pinned=$5
+		WHERE thread_id=$1 AND chat_id=$2 AND topic_id=$3`, w.RoomID, w.ChatID, w.TopicID, w.MessageID, w.Pinned)
 	return err
-}
-
-type PlayingVideo struct {
-	RoomID int64
-	Title  string
-}
-
-func (s *Store) Watching(ctx context.Context, d Delivery) (PlayingVideo, error) {
-	return one[PlayingVideo](ctx, s.pool, `SELECT v.room_id,v.title FROM room_videos v JOIN rooms r ON r.id=v.room_id
-		JOIN telegram_routes x ON x.thread_id=r.id JOIN telegram_bridges b ON b.board=x.board
-		WHERE v.id=$1 AND v.state='playing' AND r.paused_at IS NULL AND x.dedicated AND x.chat_id=$2 AND x.topic_id=$3
-		AND b.now_watching AND b.to_chat<>'none'`, d.VideoID, d.ChatID, d.TopicID)
 }
 
 func (s *Store) MatchDeliveryDestination(ctx context.Context, d Delivery, threadID int64) (threadOnly bool, err error) {
@@ -138,7 +143,7 @@ func toggleRoomTopics(ctx context.Context, tx pgx.Tx, enabled bool) error {
  SELECT x.board,x.chat_id,x.topic_id FROM telegram_routes x JOIN rooms r ON r.id=x.thread_id WHERE x.dedicated
  ), discarded AS (
  DELETE FROM telegram_outbox o USING targets t WHERE o.chat_id=t.chat_id AND o.topic_id=t.topic_id
- AND (o.video_id IS NOT NULL OR (o.topic_action IS NOT NULL AND o.failed_at IS NOT NULL))
+ AND o.topic_action IS NOT NULL AND o.failed_at IS NOT NULL
  )
  INSERT INTO telegram_outbox(board,chat_id,topic_id,topic_action)
  SELECT board,chat_id,topic_id,CASE WHEN $1 THEN 'reopen' ELSE 'close' END FROM targets`, enabled)

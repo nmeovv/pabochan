@@ -96,7 +96,7 @@ An open room where nothing plays and nobody writes moves to the archive after 7 
 
 Turning off a topic closes it and keeps its history. Turning it back on reopens it. Locking, archiving or deleting the thread closes the topic. The board settings list linked topics and flag delivery failures. Pin topics manually in Telegram.
 
-Enable “Now watching” to announce each new queue entry in the shared room’s topic when a viewer starts watching. Pausing and resuming keeps the same queue entry. The bot skips notifications for videos that have already ended.
+Enable “Now watching” to pin one message in the shared room’s topic. The bot edits it to show the current video, its length and the queue, and sends no message for each video. Pinning needs the right to pin messages. If someone deletes the message, the bot sends a new one at the next change.
 
 **Reactions.** Telegram allows one reaction per bot per message. The bot uses the most popular supported board emoji on the first linked message and clears it when the last eligible vote is removed. Telegram votes stay out of this choice. The skull emoji stays on the board. Turn off outgoing reactions in the site settings to keep receiving reactions from Telegram only.
 

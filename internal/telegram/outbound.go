@@ -73,7 +73,7 @@ func (b *Bot) deliver(ctx context.Context, d store.Delivery) {
 
 // send skips the parts that the chat already has.
 func (b *Bot) send(ctx context.Context, d store.Delivery) error {
-	if d.TopicAction != "" || d.VideoID != nil {
+	if d.TopicAction != "" {
 		return b.sendTopicEvent(ctx, d)
 	}
 	if d.Reaction != nil {
