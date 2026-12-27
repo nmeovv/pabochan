@@ -163,13 +163,6 @@ func watchLink(video string) templ.SafeURL {
 	return templ.SafeURL("https://www.youtube.com/watch?v=" + video)
 }
 
-func clock(seconds int) string {
-	if seconds >= 3600 {
-		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
-	}
-	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
-}
-
 func roomLength(ctx context.Context, seconds int) string {
 	if seconds < 3600 {
 		return plural(ctx, seconds/60, "минута", "минуты", "минут")

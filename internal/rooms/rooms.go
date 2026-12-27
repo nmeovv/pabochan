@@ -147,12 +147,6 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 		seen[r.ID] = *r
 		if r.Active() && !r.Paused {
 			playing = append(playing, r.ID)
-			old := s.seen[r.ID]
-			if r.Shared && !r.Gone && (old.PlayingID != r.PlayingID || old.Paused || old.Viewers == 0) {
-				if err := s.store.QueueWatching(ctx, r.ID, r.PlayingID); err != nil {
-					return err
-				}
-			}
 		}
 		if s.announce(*r) {
 			changed[r.ID] = true

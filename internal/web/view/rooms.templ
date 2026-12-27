@@ -204,7 +204,7 @@ templ roomHistory(videos []board.Video) {
 					<img src={ videoCover(v.Video) } width="96" height="54" alt="" loading="lazy"/>
 					<span>
 						<b><a href={ watchLink(v.Video) } target="_blank" rel="noopener noreferrer">{ v.Title }</a></b>
-						<small>{ clock(v.Seconds) }</small>
+						<small>{ board.Clock(v.Seconds) }</small>
 					</span>
 				</li>
 			}
@@ -384,7 +384,7 @@ templ roomPlayer(r board.RoomView) {
 				<div>
 					<strong>{ r.Title }</strong>
 					<small>
-						{ clock(r.Seconds) } · { tr(ctx, "поставил") } { signature(ctx, r.Author, r.Tripcode) }
+						{ board.Clock(r.Seconds) } · { tr(ctx, "поставил") } { signature(ctx, r.Author, r.Tripcode) }
 						if r.Paused && !r.Idle {
 							· { tr(ctx, "пауза") }
 						}
@@ -422,7 +422,7 @@ templ roomPlayer(r board.RoomView) {
 				<span class="up-next-info">
 					<small>{ tr(ctx, "Дальше") }</small>
 					<b>{ next.Title }</b>
-					<small>{ clock(next.Seconds) } · { signature(ctx, next.Author, next.Tripcode) }</small>
+					<small>{ board.Clock(next.Seconds) } · { signature(ctx, next.Author, next.Tripcode) }</small>
 				</span>
 				if r.Queued > 1 {
 					<span class="tag">+{ fmt.Sprint(r.Queued - 1) }</span>
@@ -454,7 +454,7 @@ templ roomQueue(r board.RoomView) {
 						<span>
 							<b>{ q.Title }</b>
 							<small>
-								{ clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }
+								{ board.Clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }
 								if q.Mine {
 									<em>{ tr(ctx, "Вы") }</em>
 								}

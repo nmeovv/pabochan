@@ -75,6 +75,7 @@ func (b *Bot) Run(ctx context.Context) {
 	wg.Go(func() { b.work(ctx, "inbox", b.inbox, b.receiveDue) })
 	wg.Go(func() { b.work(ctx, "outbox", b.outbox, b.sendDue) })
 	wg.Go(func() { b.syncInitialStickers(ctx) })
+	wg.Go(func() { b.watchWidget(ctx) })
 	wg.Wait()
 }
 

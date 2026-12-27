@@ -327,7 +327,7 @@ templ bridgeForm(slug string, o store.BridgeOptions, pinned []board.Thread) {
 		@check("to_board", "Сообщения из чата публиковать на доске", o.ToBoard)
 		@check("thread_topics", "Разрешить отдельные темы Telegram для тредов", o.ThreadTopics)
 		@check("room_topics", "Разрешить отдельные темы Telegram для комнат", o.RoomTopics)
-		@check("now_watching", "Писать «Now watching» в тему общей комнаты при начале видео", o.NowWatching)
+		@check("now_watching", "Закрепить в теме общей комнаты сообщение «Now watching» с текущим видео", o.NowWatching)
 		<p class="hint">Включите темы в группе и дайте боту право управлять ими. Выберите треды и комнаты в меню модерации. При отключении темы закроются, история останется.</p>
 		@check("new_threads", "Разрешить создавать треды командой /thread", o.NewThreads)
 		@check("show_names", "Показывать имена из чата тем, кто не поставил ник", o.ShowNames)
