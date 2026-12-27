@@ -117,6 +117,14 @@ func Watched(rooms []board.Room) []board.Room {
 	return slices.DeleteFunc(slices.Clone(rooms), func(r board.Room) bool { return !r.Active() })
 }
 
+func totalViewers(rooms []board.Room) int {
+	n := 0
+	for _, r := range rooms {
+		n += r.Viewers
+	}
+	return n
+}
+
 func splitRooms(rooms []board.Room) (busy, quiet []board.Room) {
 	for _, r := range rooms {
 		if r.Viewers > 0 {

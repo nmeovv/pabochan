@@ -8,7 +8,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
-- Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
+- Optional names with classic 4chan/2ch tripcodes (`#password`) and site-salted secure tripcodes (`##password`, backed by `SECRET`), plus a local browser generator at `/tripcode`.
 - A captcha without third parties. In the adaptive mode, on by default, only suspicious visitors get it, and everybody does during a distributed attack.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 
@@ -98,7 +98,7 @@ An open room where nothing plays and nobody writes moves to the archive after 7 
 
 **Replies.** A reply in the chat becomes `>>123` on the board. A board post can answer several posts at once, and it still becomes one chat message. That message replies to the first answered post that the chat has and quotes the others above their answers, up to five in a row. Posts that the chat has not seen are quoted too. Quotes link to the chat message in supergroups and to the board otherwise. Numbers inside a sentence stay and become links. Telegram refuses links to `localhost`, so without a domain in `BASE_URL` quotes and numbers stay plain text.
 
-**Names.** `/nick Name` signs the later posts of a chat member on the board, in every linked chat. `/nick Name#password` adds a tripcode and works only in a private chat with the bot, because a group would see the password. The same password gives the same tripcode on the site. `/nick -` removes the nick. Board posts carry their name and tripcode to the chat.
+**Names.** `/nick Name` signs the later posts of a chat member on the board, in every linked chat. `/nick Name#password` (or `Name##password` for a site-salted secure tripcode) adds a tripcode and works only in a private chat with the bot, because a group would see the password. The same password gives the same tripcode on the site. `/nick -` removes the nick. Board posts carry their name and tripcode to the chat.
 
 **What goes to the chat.** By default, posts from the shared thread and from threads opened in the chat. The board settings can limit this to answers to chat messages, or extend it to all threads.
 

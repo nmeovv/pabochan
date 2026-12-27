@@ -71,12 +71,20 @@ func (h Hasher) Telegram(userID int64) []byte {
 	return h.sum("tg", strconv.FormatInt(userID, 10))
 }
 
-// Tripcode proves that posts share a password. The secret keeps outsiders from guessing passwords offline.
+// Tripcode turns "#pass" into a classic DES tripcode and "##secret" into a site-salted one.
 func (h Hasher) Tripcode(password string) string {
 	if password == "" {
 		return ""
 	}
-	return "!" + base64.RawURLEncoding.EncodeToString(h.sum("trip", password))[:10]
+	classic, secure, _ := strings.Cut(password, "#")
+	var out string
+	if classic != "" {
+		out = classicTripcode(classic)
+	}
+	if secure != "" {
+		out += "!!" + base64.RawURLEncoding.EncodeToString(h.sum("trip", secure))[:10]
+	}
+	return out
 }
 
 // NewToken returns a random secret for a cookie.

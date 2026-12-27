@@ -21,7 +21,15 @@ function writeStorage(key, value) {
   }
 }
 
-const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
+const policy = globalThis.trustedTypes?.createPolicy('board', {
+  createHTML: (html) => html,
+  createScriptURL: (url) => {
+    if (typeof url === 'string' && url.startsWith('/static/')) return url;
+    throw new TypeError(`Blocked worker URL: ${url}`);
+  },
+});
+
+const scriptURL = (url) => (policy ? policy.createScriptURL(url) : url);
 
 function fromServer(html) {
   const template = document.createElement('template');
@@ -50,4 +58,4 @@ function parseDocument(html) {
   return new DOMParser().parseFromString(policy ? policy.createHTML(html) : html, 'text/html');
 }
 
-export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, parseDocument, openDialog };
+export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, parseDocument, openDialog, scriptURL };

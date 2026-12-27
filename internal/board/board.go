@@ -34,7 +34,7 @@ var Accents = []string{"rose", "coral", "amber", "lime", "mint", "sky", "violet"
 
 var (
 	slugPattern   = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
-	reservedSlugs = []string{All, "static", "media", "thumb", "sticker", "stickers", "posts", "threads", "staff", "events", "captcha", "healthz", "rules", "releases", RoomsSlug}
+	reservedSlugs = []string{All, "static", "media", "thumb", "sticker", "stickers", "posts", "threads", "staff", "events", "captcha", "healthz", "rules", "releases", "tripcode", RoomsSlug}
 )
 
 type Board struct {

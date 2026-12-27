@@ -62,9 +62,9 @@ templ Layout(p Page) {
 							aria-current="page"
 						}
 					>
-						if len(p.Watched) > 0 {
+						if viewers := totalViewers(p.Watched); viewers > 0 {
 							@glyph("M3 5h18v12H3zM8 21h8M9 6v10l8-5z")
-							<b title={ tr(ctx, "Активные комнаты") }>{ fmt.Sprint(len(p.Watched)) }</b>
+							<b title={ tr(ctx, "Зрителей сейчас") }>{ fmt.Sprint(viewers) }</b>
 						} else {
 							@glyph("M3 5h18v12H3zM8 21h8M10 8.5v5l4-2.5z")
 						}

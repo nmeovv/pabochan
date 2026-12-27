@@ -244,7 +244,7 @@ func TestNames(t *testing.T) {
 	b := s.browser()
 	_, first := b.post("/kpop/", nil, "subject", "s", "body", "b", "name", " Mina #secret")
 	p, err := s.store.Post(context.Background(), first.ID)
-	if err != nil || p.Author != "Mina" || !regexp.MustCompile(`^![\w-]{10}$`).MatchString(p.Tripcode) {
+	if err != nil || p.Author != "Mina" || !regexp.MustCompile(`^![./0-9A-Za-z]{10}$`).MatchString(p.Tripcode) {
 		t.Fatalf("post %+v, %v", p, err)
 	}
 	if page := b.get(fmt.Sprintf("/kpop/%d", first.ID)); !strings.Contains(page.body, p.Tripcode) || strings.Contains(page.body, "secret") {

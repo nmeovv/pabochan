@@ -1,0 +1,46 @@
+package view
+
+templ Tripcode(p Page) {
+	@Layout(p) {
+		<main id="content">
+			<section class="narrow">
+				<h1>{ tr(ctx, "Генератор трипкодов") }</h1>
+				<p class="hint">
+					{ tr(ctx, "Классический трипкод ") }<code>имя#пароль</code>{ tr(ctx, " даёт ") }<span class="tripcode">!xxxxxxxxxx</span>{ tr(ctx, " (совместим с 4chan и 2ch, учитывает только первые 8 байт — для кириллицы это 4 буквы). Секьюрный ") }<code>имя##пароль</code>{ tr(ctx, " даёт ") }<span class="tripcode">!!xxxxxxxxxx</span>{ tr(ctx, " (только на этом сайте, подходит для защиты от подбора).") }
+				</p>
+				<noscript>
+					<p class="hint">{ tr(ctx, "Подбор трипкодов работает локально в браузере на вашем процессоре и требует JavaScript.") }</p>
+				</noscript>
+				<div class="panel tripcode-gen" data-tripcode-gen data-worker={ p.moduleURL("tripworker.js") } hidden>
+					<label>
+						{ tr(ctx, "Комбинации (по одной на строку, латиница/цифры/./)") }
+						<textarea name="patterns" rows="4" placeholder="mina&#10;sana&#10;kpop"></textarea>
+					</label>
+					<div class="tripcode-controls">
+						<label>
+							{ tr(ctx, "Позиция") }
+							<select name="position">
+								<option value="start">{ tr(ctx, "В начале") }</option>
+								<option value="any">{ tr(ctx, "В любом месте") }</option>
+								<option value="end">{ tr(ctx, "В конце") }</option>
+							</select>
+						</label>
+						<label>
+							{ tr(ctx, "Потоки") }
+							<input type="number" name="threads" min="1" max="32" value="4"/>
+						</label>
+						<label class="check">
+							<input type="checkbox" name="case"/>
+							{ tr(ctx, "Учитывать регистр") }
+						</label>
+					</div>
+					<div class="tripcode-actions">
+						<button type="button" data-trip-toggle>{ tr(ctx, "Запустить") }</button>
+						<span class="hint" data-trip-status>{ tr(ctx, "3–4 символа находятся за секунды, 5 — за минуты.") }</span>
+					</div>
+					<ul class="tripcode-results" data-trip-results></ul>
+				</div>
+			</section>
+		</main>
+	}
+}
