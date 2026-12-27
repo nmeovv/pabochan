@@ -94,7 +94,6 @@ func TestSharedRoomTopic(t *testing.T) {
 	if p := w.published(msg); p.ThreadID != id || p.Board != board.RoomsSlug {
 		t.Fatal(p)
 	}
-	// The widget and the outbox share the request log in any order.
 	waitCall := func(method, text string) request {
 		t.Helper()
 		var found request

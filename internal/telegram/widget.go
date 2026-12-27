@@ -34,8 +34,7 @@ func (b *Bot) syncWidget(ctx context.Context, shown *store.Widget) error {
 	if err != nil || w == *shown {
 		return err
 	}
-	saved := w
-	err = b.showWidget(ctx, &w)
+	updated, err := b.showWidget(ctx, w)
 	if topicMissing(err) {
 		_, err = b.Store.BreakTopic(ctx, store.Delivery{ChatID: w.ChatID, TopicID: w.TopicID})
 		return err
@@ -45,51 +44,50 @@ func (b *Bot) syncWidget(ctx context.Context, shown *store.Widget) error {
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "telegram: room widget", "room", w.RoomID, "err", err)
-		// Remember the row as it is stored, or every round would repeat the refused request.
-		w = saved
+		*shown = w
+		return nil
 	}
-	*shown = w
+	*shown = updated
 	return nil
 }
 
-func (b *Bot) showWidget(ctx context.Context, w *store.Widget) error {
-	params := b.widgetParams(*w)
+func (b *Bot) showWidget(ctx context.Context, w store.Widget) (store.Widget, error) {
+	params := b.widgetParams(w)
 	if w.MessageID != 0 {
 		params["message_id"] = w.MessageID
 		err := b.api.call(ctx, "editMessageText", params, nil)
 		switch {
 		case refusedWith(err, "message to edit not found", "message_id_invalid"):
 			if !w.Active {
-				return nil
+				return w, nil
 			}
 			w.MessageID, w.Pinned = 0, false
 			delete(params, "message_id")
 		case err != nil && !refusedWith(err, "message is not modified"):
-			return err
+			return w, err
 		}
 	}
 	if w.MessageID == 0 {
 		var m sentMessage
 		params["disable_notification"] = true
 		if err := b.api.call(ctx, "sendMessage", params, &m); err != nil {
-			return err
+			return w, err
 		}
 		w.MessageID = m.ID
-		if err := b.Store.SaveWidget(ctx, *w); err != nil {
-			// Without a saved id the next attempt would leave a second copy.
+		if err := b.Store.SaveWidget(ctx, w); err != nil {
 			_ = b.api.call(context.WithoutCancel(ctx), "deleteMessage", map[string]any{"chat_id": w.ChatID, "message_id": m.ID}, nil)
-			return err
+			return w, err
 		}
 	}
 	if w.Pinned || !w.Active {
-		return nil
+		return w, nil
 	}
 	err := b.api.call(ctx, "pinChatMessage", map[string]any{"chat_id": w.ChatID, "message_id": w.MessageID, "disable_notification": true}, nil)
 	if err != nil {
-		return err
+		return w, err
 	}
 	w.Pinned = true
-	return b.Store.SaveWidget(ctx, *w)
+	return w, b.Store.SaveWidget(ctx, w)
 }
 
 func (b *Bot) widgetParams(w store.Widget) map[string]any {
