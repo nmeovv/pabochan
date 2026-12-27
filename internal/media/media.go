@@ -3,12 +3,14 @@ package media
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net"
@@ -308,6 +310,25 @@ func (l *Library) Source(name string) (string, error) { return l.lookup("media",
 
 // Thumb is Source for thumbnails.
 func (l *Library) Thumb(name string) (string, error) { return l.lookup("thumb", name) }
+
+func (l *Library) ThumbJPEG(name string, side int) ([]byte, error) {
+	path, err := l.Thumb(name)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	img, _, err := image.Decode(file)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	err = jpeg.Encode(&out, shrink(img, side), &jpeg.Options{Quality: 82})
+	return out.Bytes(), err
+}
 
 // Sticker returns the path of a synced WebP sticker by its Telegram file_unique_id.
 func (l *Library) Sticker(id string) (string, error) {
