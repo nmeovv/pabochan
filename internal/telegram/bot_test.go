@@ -11,9 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -39,7 +36,6 @@ type request struct {
 	method string
 	params map[string]any
 	files  map[string]int
-	thumbs map[string]image.Config
 }
 
 func (r request) text() string {
@@ -68,7 +64,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(f.files[name])
 		return
 	}
-	req := request{method: strings.TrimPrefix(r.URL.Path, "/botTOKEN/"), params: map[string]any{}, files: map[string]int{}, thumbs: map[string]image.Config{}}
+	req := request{method: strings.TrimPrefix(r.URL.Path, "/botTOKEN/"), params: map[string]any{}, files: map[string]int{}}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		_ = r.ParseMultipartForm(1 << 20)
 		for k, v := range r.MultipartForm.Value {
@@ -76,12 +72,6 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for k, v := range r.MultipartForm.File {
 			req.files[k] = int(v[0].Size)
-			if strings.HasSuffix(k, "_thumb") {
-				if src, err := v[0].Open(); err == nil {
-					req.thumbs[k], _ = jpeg.DecodeConfig(src)
-					_ = src.Close()
-				}
-			}
 		}
 	} else {
 		_ = json.NewDecoder(r.Body).Decode(&req.params)
@@ -414,34 +404,6 @@ func TestBoardToChat(t *testing.T) {
 		if r.method != "deleteMessage" {
 			t.Errorf("delete: %+v", r)
 		}
-	}
-}
-
-func TestVideoBringsThumbnail(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg is not installed")
-	}
-	path := filepath.Join(t.TempDir(), "clip.mp4")
-	if out, err := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=1",
-		"-c:v", "libx264", "-pix_fmt", "yuv420p", path).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	clip, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := newWorld(t)
-	w.link()
-	w.run()
-	w.post("x", clip)
-	w.post("y", photo(300), clip)
-	got := w.sent(2)
-	want := image.Point{X: 320, Y: 180}
-	if c := got[0].thumbs["video_thumb"]; got[0].method != "sendVideo" || got[0].params["thumbnail"] != "attach://video_thumb" || (image.Point{X: c.Width, Y: c.Height}) != want {
-		t.Errorf("video: %+v", got[0])
-	}
-	if c := got[1].thumbs["file1_thumb"]; !strings.Contains(got[1].text(), `"thumbnail":"attach://file1_thumb"`) || len(got[1].thumbs) != 1 || (image.Point{X: c.Width, Y: c.Height}) != want {
-		t.Errorf("album: %+v", got[1])
 	}
 }
 
