@@ -26,7 +26,6 @@ func LangOf(ctx context.Context) string {
 	return "en"
 }
 
-// tr returns the Russian translation when the visitor chose Russian, otherwise the English text itself.
 func tr(ctx context.Context, en string) string {
 	if LangOf(ctx) == "ru" {
 		if ru, ok := ruStrings[en]; ok {
