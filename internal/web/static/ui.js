@@ -46,4 +46,8 @@ function openDialog(label, heading, modal = true) {
   return dialog;
 }
 
-export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, openDialog };
+function parseDocument(html) {
+  return new DOMParser().parseFromString(policy ? policy.createHTML(html) : html, 'text/html');
+}
+
+export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, parseDocument, openDialog };

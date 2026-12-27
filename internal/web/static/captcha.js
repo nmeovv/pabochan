@@ -11,28 +11,38 @@ export function setCaptcha(form, id) {
   form.elements.captcha.value = '';
 }
 
+const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
+
+async function renew(box, reason) {
+  if (box.ariaBusy) return;
+  box.ariaBusy = 'true';
+  box.dataset.renewed = reason;
+  const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
+  box.ariaBusy = null;
+  if (box.hidden) return;
+  const field = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]');
+  if (field) setCaptcha(box.closest('form'), field.value);
+  else giveUp(box);
+}
+
+function giveUp(box) {
+  if (box.dataset.renewed !== 'asked') return;
+  const error = box.closest('form').querySelector('.error');
+  error.textContent = failed;
+  error.hidden = false;
+}
+
+export function initCaptchas() {
+  for (const box of document.querySelectorAll('[data-captcha]')) {
+    box.querySelector('button').hidden = false;
+    const img = box.querySelector('img');
+    // The picture can fail before this module runs.
+    if (!box.hidden && img.complete && img.currentSrc && !img.naturalWidth) renew(box, 'expired');
+  }
+}
+
 export function setupCaptcha() {
-  const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
   const boxOf = (event) => event.target.closest?.('[data-captcha]');
-
-  function giveUp(box) {
-    if (box.dataset.renewed !== 'asked') return;
-    const error = box.closest('form').querySelector('.error');
-    error.textContent = failed;
-    error.hidden = false;
-  }
-
-  async function renew(box, reason) {
-    if (box.ariaBusy) return;
-    box.ariaBusy = 'true';
-    box.dataset.renewed = reason;
-    const page = await fetch(location.href, { cache: 'reload' }).then((r) => r.text()).catch(() => '');
-    box.ariaBusy = null;
-    if (box.hidden) return;
-    const field = fromServer(page).querySelector('[data-captcha] [name="captcha_id"]');
-    if (field) setCaptcha(box.closest('form'), field.value);
-    else giveUp(box);
-  }
 
   function listen(box, link) {
     let audio = box.querySelector('audio');
@@ -73,10 +83,5 @@ export function setupCaptcha() {
     }
   });
 
-  for (const box of document.querySelectorAll('[data-captcha]')) {
-    box.querySelector('button').hidden = false;
-    const img = box.querySelector('img');
-    // The picture can fail before this module runs.
-    if (!box.hidden && img.complete && img.currentSrc && !img.naturalWidth) renew(box, 'expired');
-  }
+  initCaptchas();
 }

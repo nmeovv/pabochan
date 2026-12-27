@@ -110,4 +110,5 @@ export function setupPreviews({ postFor, enhancePost }) {
   // The pointer may have moved on while this module was loading.
   const current = document.querySelector('a[data-ref]:hover, a[data-ref]:focus');
   if (current) showPreview(current);
+  return () => closeFrom(0);
 }
