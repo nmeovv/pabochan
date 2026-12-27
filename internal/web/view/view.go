@@ -146,7 +146,7 @@ func roomName(ctx context.Context, r board.Room) string {
 func roomNow(ctx context.Context, r board.Room) string {
 	switch {
 	case r.PlayingID == 0:
-		return tr(ctx, "Ничего не играет")
+		return tr(ctx, "Nothing is playing")
 	case r.Paused:
 		return "❚❚ " + r.Title
 	}
@@ -165,9 +165,9 @@ func watchLink(video string) templ.SafeURL {
 
 func roomLength(ctx context.Context, seconds int) string {
 	if seconds < 3600 {
-		return plural(ctx, seconds/60, "минута", "минуты", "минут")
+		return plural(ctx, seconds/60, "minute")
 	}
-	return plural(ctx, seconds/3600, "час", "часа", "часов")
+	return plural(ctx, seconds/3600, "hour")
 }
 
 func (f Form) action() templ.SafeURL {
@@ -312,7 +312,7 @@ func RenderPost(zone *time.Location, origin string) func(board.Post, string) str
 
 func signature(ctx context.Context, author, tripcode string) string {
 	if author == "" && tripcode == "" {
-		return tr(ctx, "Аноним")
+		return tr(ctx, "Anonymous")
 	}
 	return author + tripcode
 }

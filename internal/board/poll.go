@@ -51,7 +51,7 @@ func ParsePoll(body string) (string, *NewPoll, error) {
 			continue
 		}
 		if poll != nil {
-			return "", nil, Invalid("В посте может быть только один опрос.")
+			return "", nil, Invalid("A post can have only one poll.")
 		}
 		parsed, err := parsePollSpec(rest)
 		if err != nil {
@@ -82,22 +82,22 @@ func parsePollSpec(spec string) (*NewPoll, error) {
 	question := NormalizeLine(parts[0])
 	switch {
 	case question == "":
-		return nil, Invalid("Укажите вопрос опроса.")
+		return nil, Invalid("Enter a poll question.")
 	case utf8.RuneCountInString(question) > MaxPollQuestion:
-		return nil, Invalid(fmt.Sprintf("Вопрос опроса длиннее %d символов.", MaxPollQuestion))
+		return nil, Invalid(fmt.Sprintf("The poll question is longer than %d characters.", MaxPollQuestion))
 	}
 	rawOptions := parts[1:]
 	if len(rawOptions) < MinPollOptions || len(rawOptions) > MaxPollOptions {
-		return nil, Invalid(fmt.Sprintf("В опросе должно быть от %d до %d вариантов.", MinPollOptions, MaxPollOptions))
+		return nil, Invalid(fmt.Sprintf("A poll must have between %d and %d options.", MinPollOptions, MaxPollOptions))
 	}
 	options := make([]string, len(rawOptions))
 	for i, raw := range rawOptions {
 		label := NormalizeLine(raw)
 		switch {
 		case label == "":
-			return nil, Invalid("Вариант опроса не может быть пустым.")
+			return nil, Invalid("A poll option cannot be empty.")
 		case utf8.RuneCountInString(label) > MaxPollOption:
-			return nil, Invalid(fmt.Sprintf("Вариант опроса длиннее %d символов.", MaxPollOption))
+			return nil, Invalid(fmt.Sprintf("A poll option is longer than %d characters.", MaxPollOption))
 		}
 		options[i] = label
 	}

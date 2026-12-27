@@ -360,6 +360,6 @@ func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string
 				return err
 			}
 		}
-		return logAction(ctx, tx, by, "Оформление треда чата", &slug, &threadID, subject)
+		return logAction(ctx, tx, by, "Chat thread appearance", &slug, &threadID, subject)
 	})
 }

@@ -132,11 +132,11 @@ func (s *Service) prepare(ctx context.Context, n *store.NewPost, uploads []Uploa
 	}
 	if n.StickerID != "" {
 		if n.Telegram == nil && !settings.Stickers {
-			return board.Invalid("Стикеры выключены.")
+			return board.Invalid("Stickers are disabled.")
 		}
 		if _, err := s.store.ActiveSticker(ctx, n.StickerID); err != nil {
 			if errors.Is(err, board.ErrNotFound) {
-				return board.Invalid("Такого стикера нет.")
+				return board.Invalid("This sticker does not exist.")
 			}
 			return err
 		}
@@ -145,7 +145,7 @@ func (s *Service) prepare(ctx context.Context, n *store.NewPost, uploads []Uploa
 		return nil
 	}
 	if !settings.Posting && n.Staff.RoleOn(n.Board) < board.Janitor {
-		return board.Invalid("Постинг временно закрыт.")
+		return board.Invalid("Posting is temporarily closed.")
 	}
 	return s.checkUploads(ctx, n.Board, uploads, settings)
 }
@@ -155,20 +155,20 @@ func (s *Service) checkUploads(ctx context.Context, slug string, uploads []Uploa
 		return nil
 	}
 	if !settings.Uploads {
-		return board.Invalid("Загрузка файлов выключена.")
+		return board.Invalid("File uploads are disabled.")
 	}
 	if b, err := s.store.Board(ctx, slug); err == nil && len(uploads) > b.MaxFiles {
-		return board.Invalid(fmt.Sprintf("Файлов в посте может быть не больше %d.", b.MaxFiles))
+		return board.Invalid(fmt.Sprintf("You can attach up to %d files per post.", b.MaxFiles))
 	}
 	for _, u := range uploads {
 		if u.URL == "" {
 			continue
 		}
 		if !settings.URLUploads {
-			return board.Invalid("Загрузка видео по ссылке выключена.")
+			return board.Invalid("Video uploads by link are disabled.")
 		}
 		if !settings.AudioVideo {
-			return board.Invalid("Видео и аудио выключены, можно приложить только картинки.")
+			return board.Invalid("Video and audio are disabled. You can attach only pictures.")
 		}
 		if err := media.CheckVideoURL(u.URL, u.Rotate); err != nil {
 			return err
@@ -259,7 +259,7 @@ func (s *Service) UpdateThreadOP(ctx context.Context, by *board.Staff, slug stri
 func (s *Service) saveFile(ctx context.Context, u Upload, fromTelegram bool) (int64, string, error) {
 	id, name, err := s.stageFile(ctx, u, fromTelegram)
 	if !fromTelegram && (errors.Is(err, media.ErrBusy) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
-		return 0, "", board.Invalid("Обработка файлов занята. Попробуйте позже.")
+		return 0, "", board.Invalid("File processing is busy. Try again later.")
 	}
 	return id, name, err
 }
@@ -267,7 +267,7 @@ func (s *Service) saveFile(ctx context.Context, u Upload, fromTelegram bool) (in
 func (s *Service) stageFile(ctx context.Context, u Upload, fromTelegram bool) (int64, string, error) {
 	settings := s.store.Settings()
 	if !settings.Uploads {
-		return 0, "", board.Invalid("Загрузка файлов выключена.")
+		return 0, "", board.Invalid("File uploads are disabled.")
 	}
 	if fromTelegram && settings.TelegramMaxFileMB > 0 {
 		settings.MaxFileMB = settings.TelegramMaxFileMB

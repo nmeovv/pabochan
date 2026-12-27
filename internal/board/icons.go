@@ -112,7 +112,7 @@ func CheckIcon(slug string) error {
 		return nil
 	}
 	if _, ok := FindIcon(slug); !ok {
-		return Invalid("Нет такой иконки.")
+		return Invalid("Unknown icon.")
 	}
 	return nil
 }

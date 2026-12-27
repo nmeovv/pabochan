@@ -11,16 +11,16 @@ import (
 )
 
 const (
-	roomFull         = board.Invalid("В очереди уже три ваших видео. Подождите, пока одно из них начнётся.")
-	roomRepeat       = board.Invalid("Это видео уже в очереди или недавно играло. Ведущий комнаты ограничил повторы.")
-	roomTooLong      = board.Invalid("Видео длиннее, чем разрешено в этой комнате.")
-	roomHostOnly     = board.Invalid("В этой комнате видео ставит только ведущий.")
-	roomPlaylistHost = board.Invalid("Загружать плейлисты может только ведущий комнаты.")
-	roomPlaylistFull = board.Invalid("В очереди уже максимум видео из плейлиста.")
-	roomPlaylistNone = board.Invalid("Ни одно видео из плейлиста не подошло для очереди.")
-	roomVideoEnded   = board.Invalid("Это видео уже не играет.")
-	roomOwnVideo     = board.Invalid("За своё видео голосовать нельзя.")
-	roomNotWatched   = board.Invalid("Голосовать могут только те, у кого открыта комната.")
+	roomFull         = board.Invalid("You already have three videos in the queue. Wait until one of them starts.")
+	roomRepeat       = board.Invalid("This video is already in the queue or played recently. The host limits repeats in this room.")
+	roomTooLong      = board.Invalid("This video is longer than the room allows.")
+	roomHostOnly     = board.Invalid("Only the host adds videos in this room.")
+	roomPlaylistHost = board.Invalid("Only the room host can load playlists.")
+	roomPlaylistFull = board.Invalid("The queue already has the maximum number of playlist videos.")
+	roomPlaylistNone = board.Invalid("No videos from the playlist could be added to the queue.")
+	roomVideoEnded   = board.Invalid("This video is no longer playing.")
+	roomOwnVideo     = board.Invalid("You cannot vote for your own video.")
+	roomNotWatched   = board.Invalid("Only people who have the room open can vote.")
 
 	playedState  = "played"
 	skippedState = "skipped"
@@ -386,7 +386,7 @@ func (s *Store) MoveVideo(ctx context.Context, roomID, videoID int64, by RoomAct
 			to = len(ids) - 1
 		}
 		if to < 0 || to >= len(ids) || to == from {
-			return board.Invalid("Видео нельзя переместить в эту сторону.")
+			return board.Invalid("The video cannot move in that direction.")
 		}
 		if whole && dir == "bottom" {
 			_, err = tx.Exec(ctx, `UPDATE room_videos SET rank = (SELECT greatest(max(rank), 0) + 1 FROM room_videos
@@ -447,7 +447,7 @@ func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomAct
 		allowed := owner || by.moderates()
 		if allowed && !owner {
 			slug := board.RoomsSlug
-			if err := logAction(ctx, tx, by.Staff, "Пропуск видео", &slug, &roomID, v.Title); err != nil {
+			if err := logAction(ctx, tx, by.Staff, "Video skipped", &slug, &roomID, v.Title); err != nil {
 				return err
 			}
 		}

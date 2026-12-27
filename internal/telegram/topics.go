@@ -14,7 +14,7 @@ import (
 
 func forumError(err error) error {
 	if api, ok := errors.AsType[*APIError](err); ok && (api.Code == 400 || api.Code == 403) {
-		return board.Invalid("Проверьте доступ бота к группе Telegram.")
+		return board.Invalid("Check the bot's access to the Telegram group.")
 	}
 	return err
 }
@@ -22,7 +22,7 @@ func forumError(err error) error {
 func (b *Bot) CheckForum(ctx context.Context, chatID int64) error {
 	me := b.me.Load()
 	if me == nil || !b.mayDeliver() {
-		return board.Invalid("Сначала включите бота Telegram.")
+		return board.Invalid("Turn on the Telegram bot first.")
 	}
 	var chat struct {
 		Forum bool `json:"is_forum"`
@@ -31,7 +31,7 @@ func (b *Bot) CheckForum(ctx context.Context, chatID int64) error {
 		return forumError(err)
 	}
 	if !chat.Forum {
-		return board.Invalid("Проверьте доступ бота и включите темы в группе Telegram.")
+		return board.Invalid("Check the bot's access and enable topics in the Telegram group.")
 	}
 	var member struct {
 		Manage bool `json:"can_manage_topics"`
@@ -40,7 +40,7 @@ func (b *Bot) CheckForum(ctx context.Context, chatID int64) error {
 		return forumError(err)
 	}
 	if !member.Manage {
-		return board.Invalid("Дайте боту право управлять темами Telegram.")
+		return board.Invalid("Give the bot the right to manage Telegram topics.")
 	}
 	return nil
 }
@@ -60,10 +60,10 @@ func (b *Bot) SetTopic(ctx context.Context, by *board.Staff, id int64, enabled b
 	}
 	if enabled {
 		if t.Board == board.RoomsSlug && !b.Store.Settings().Rooms {
-			return board.Invalid("Сначала включите комнаты.")
+			return board.Invalid("Turn on rooms first.")
 		}
 		if t.Closed {
-			return board.Invalid("Сначала откройте тред или комнату.")
+			return board.Invalid("Reopen the thread or room first.")
 		}
 		if err = b.CheckForum(ctx, t.ChatID); err != nil {
 			return err
@@ -71,7 +71,7 @@ func (b *Bot) SetTopic(ctx context.Context, by *board.Staff, id int64, enabled b
 		if t.TopicID == 0 || t.Broken {
 			name := t.Subject
 			if name == "" {
-				name = fmt.Sprintf("/%s/ №%d", t.Board, id)
+				name = fmt.Sprintf("/%s/ #%d", t.Board, id)
 			}
 			var result struct {
 				ID int64 `json:"message_thread_id"`
@@ -81,7 +81,7 @@ func (b *Bot) SetTopic(ctx context.Context, by *board.Staff, id int64, enabled b
 			err = b.api.call(ctx, "createForumTopic", map[string]any{"chat_id": t.ChatID, "name": name}, &result)
 			if err != nil || result.ID == 0 {
 				slog.WarnContext(ctx, "telegram: create forum topic", "thread", id, "err", err)
-				return board.Invalid("Не удалось создать тему Telegram. Проверьте список тем перед повторной попыткой.")
+				return board.Invalid("Could not create the Telegram topic. Check the topic list before you try again.")
 			}
 			t.TopicID, t.Broken = result.ID, false
 			if err = b.Store.SetTopic(ctx, by, t, true); err != nil {

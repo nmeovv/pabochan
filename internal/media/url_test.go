@@ -134,7 +134,7 @@ func TestStageURLErrors(t *testing.T) {
 			l.runYTDLP = func(context.Context, string, string, []string) (string, error) { return "", errors.New("exit 1") }
 		}, want: errDownloadFail},
 		"empty file":  {want: errDownloadFail},
-		"too large":   {video: make([]byte, 2<<20), want: board.Invalid("Файл больше 1 МБ.")},
+		"too large":   {video: make([]byte, 2<<20), want: board.Invalid("The file is larger than 1 MB.")},
 		"not a video": {video: []byte("fake-mp4-data"), want: errUnsupported},
 	} {
 		t.Run(name, func(t *testing.T) {

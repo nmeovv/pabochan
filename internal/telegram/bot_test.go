@@ -311,12 +311,12 @@ func TestLinkCommand(t *testing.T) {
 	}
 	w.run()
 	w.api.say(99, map[string]any{"text": "/link@board_bot " + code})
-	if got := w.sent(1)[0].text(); !strings.Contains(got, "только его админ") {
+	if got := w.sent(1)[0].text(); !strings.Contains(got, "Only an admin") {
 		t.Errorf("a member linked the chat: %s", got)
 	}
 	w.api.say(adminID, map[string]any{"text": "/link@other_bot " + code})
 	w.api.say(adminID, map[string]any{"text": "/link@board_bot nope"})
-	if got := w.sent(2)[1].text(); !strings.Contains(got, "Код не подходит") {
+	if got := w.sent(2)[1].text(); !strings.Contains(got, "The code is wrong") {
 		t.Errorf("wrong code: %s", got)
 	}
 	w.api.say(adminID, map[string]any{"text": "/link@board_bot " + code})
@@ -361,7 +361,7 @@ func TestChatToBoard(t *testing.T) {
 	}
 
 	mixed := w.api.say(5, map[string]any{"document": map[string]any{"file_id": "doc", "file_name": "text.pdf"}, "caption": "документ"})
-	if p := w.published(mixed); len(p.Files) != 0 || !strings.HasPrefix(p.Body, "документ\n[Файл text.pdf остался в чате.") {
+	if p := w.published(mixed); len(p.Files) != 0 || !strings.HasPrefix(p.Body, "документ\n[File text.pdf stayed in the chat.") {
 		t.Errorf("unsupported file: %+v", p)
 	}
 	if got := w.api.requests(); len(got) != 0 {
@@ -380,7 +380,7 @@ func TestTooBigForBots(t *testing.T) {
 	})
 	w.run()
 	p := w.published(w.api.say(5, map[string]any{"video": map[string]any{"file_id": "v"}}))
-	if !strings.Contains(p.Body, "video.mp4 остался в чате") {
+	if !strings.Contains(p.Body, "video.mp4 stayed in the chat") {
 		t.Errorf("body %q", p.Body)
 	}
 }
@@ -391,7 +391,7 @@ func TestBoardToChat(t *testing.T) {
 	w.run()
 	first := w.post("**жирный** текст", photo(300))
 	got := w.sent(1)[0]
-	if got.method != "sendPhoto" || got.files["photo"] == 0 || got.text() != fmt.Sprintf("Пост №%d · Аноним\nжирный текст", first.ID) {
+	if got.method != "sendPhoto" || got.files["photo"] == 0 || got.text() != fmt.Sprintf("Post #%d · Anonymous\nжирный текст", first.ID) {
 		t.Errorf("photo: %+v", got)
 	}
 	w.post("ещё", photo(301), photo(302), photo(303))
@@ -539,7 +539,7 @@ func TestSharedThread(t *testing.T) {
 	w.run()
 	ctx := context.Background()
 	th, err := w.store.ThreadInfo(ctx, w.shared)
-	if err != nil || !th.Sticky || !th.Chat || th.Subject != "Чат: Фанаты" {
+	if err != nil || !th.Sticky || !th.Chat || th.Subject != "Chat: Фанаты" {
 		t.Fatalf("thread %+v, %v", th, err)
 	}
 	if err := w.store.SetThreadFlags(ctx, storetest.Admin, w.shared, true, true); err != nil {
@@ -653,7 +653,7 @@ func TestRepliesBothWays(t *testing.T) {
 		files int
 	}{
 		{question + 1, "\nборде", 0},
-		{0, fmt.Sprintf("Пост №%d · Аноним\n>>%d\nодин\n\n>>%d\nдва\n\n>>%d\nтри", both.ID, answer.ID, plain.ID, asked.ID), 1},
+		{0, fmt.Sprintf("Post #%d · Anonymous\n>>%d\nодин\n\n>>%d\nдва\n\n>>%d\nтри", both.ID, answer.ID, plain.ID, asked.ID), 1},
 	} {
 		var to struct {
 			ID int64 `json:"message_id"`
@@ -722,11 +722,11 @@ func TestThreadCommand(t *testing.T) {
 		t.Errorf("a thread from the chat is not forwarded: %+v", got)
 	}
 	w.api.say(5, map[string]any{"text": "/thread Ещё один"})
-	if got := w.sent(3)[2]; !strings.Contains(got.text(), "Слишком часто") {
+	if got := w.sent(3)[2]; !strings.Contains(got.text(), "Too fast") {
 		t.Errorf("second thread: %+v", got)
 	}
 	w.api.say(5, map[string]any{"text": "/thread"})
-	if got := w.sent(4)[3]; !strings.Contains(got.text(), "Напишите тему") {
+	if got := w.sent(4)[3]; !strings.Contains(got.text(), "Write a subject") {
 		t.Errorf("no subject: %+v", got)
 	}
 }
@@ -771,11 +771,11 @@ func TestBridgeOptions(t *testing.T) {
 	w.options(func(o *store.BridgeOptions) { o.Media, o.ShowNames = store.MediaNone, true })
 	w.run()
 	p := w.published(w.api.say(5, map[string]any{"photo": []any{map[string]any{"file_id": "p"}}, "caption": "фото"}))
-	if len(p.Files) != 0 || p.Author != "Mina" || !strings.Contains(p.Body, "photo.jpg остался в чате") {
+	if len(p.Files) != 0 || p.Author != "Mina" || !strings.Contains(p.Body, "photo.jpg stayed in the chat") {
 		t.Errorf("post %+v", p)
 	}
 	w.post("x", photo(300))
-	if got := w.sent(1)[0]; got.method != "sendMessage" || !strings.Contains(got.text(), "Файл 0.jpg") {
+	if got := w.sent(1)[0]; got.method != "sendMessage" || !strings.Contains(got.text(), "File 0.jpg") {
 		t.Errorf("no media: %+v", got)
 	}
 	w.options(func(o *store.BridgeOptions) { o.Media, o.Originals = store.MediaImages, true })
@@ -822,21 +822,21 @@ func TestNick(t *testing.T) {
 	command(1, map[string]any{"text": "/nick@board_bot Мина"}, "Мина")
 	signed("Мина", "")
 	// The group has seen the password, so the bot removes the message and keeps the old nick.
-	command(3, map[string]any{"text": "/nick Мина#пароль"}, "в личку")
+	command(3, map[string]any{"text": "/nick Мина#пароль"}, "private chat")
 	if got := w.api.requests()[1]; got.method != "deleteMessage" {
 		t.Errorf("the password stays in the chat: %+v", got)
 	}
 	signed("Мина", "")
 	command(5, map[string]any{"text": "/nick Мина#пароль", "chat": private}, trip)
 	signed("Мина", trip)
-	command(6, map[string]any{"text": "/nick " + strings.Repeat("я", 33)}, "длиннее")
+	command(6, map[string]any{"text": "/nick " + strings.Repeat("я", 33)}, "longer")
 	command(7, map[string]any{"text": "/nick"}, trip)
 	if p := w.published(w.api.say(6, map[string]any{"text": "чужой"})); p.Author != "" {
 		t.Errorf("somebody else got the nick: %+v", p)
 	}
-	command(8, map[string]any{"text": "/nick -"}, "убран")
+	command(8, map[string]any{"text": "/nick -"}, "removed")
 	signed("", "")
-	command(9, map[string]any{"text": "/start", "chat": private}, "/nick Имя#пароль")
+	command(9, map[string]any{"text": "/start", "chat": private}, "/nick Name#password")
 
 	n := store.NewPost{Board: "kpop", ThreadID: w.shared, Body: "с доски", Author: "Саня", Tripcode: trip, Actor: []byte("a"), Poster: []byte("a")}
 	if err := w.store.GrantPass(context.Background(), n.Poster); err != nil {
@@ -846,7 +846,7 @@ func TestNick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := w.sent(10)[9].text(), fmt.Sprintf("Пост №%d · Саня %s\nс доски", p.PostID, trip); got != want {
+	if got, want := w.sent(10)[9].text(), fmt.Sprintf("Post #%d · Саня %s\nс доски", p.PostID, trip); got != want {
 		t.Errorf("sent %q, want %q", got, want)
 	}
 }
@@ -999,7 +999,7 @@ func TestMixedAlbumOpensEachFileOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := w.readPost(link)
-	if opens != 3 || len(p.Files) != 1 || strings.Count(p.Body, "остался в чате") != 2 {
+	if opens != 3 || len(p.Files) != 1 || strings.Count(p.Body, "stayed in the chat") != 2 {
 		t.Fatalf("opens %d, post %+v", opens, p)
 	}
 	n.Telegram.MessageIDs = []int64{103}
@@ -1074,7 +1074,7 @@ func TestStickerAdmissionAndHistory(t *testing.T) {
 		t.Fatalf("history lost: %+v", got)
 	}
 	send()
-	if got := w.api.requests(); len(got) != 2 || got[1].method != "sendMessage" || !strings.Contains(got[1].text(), "Стикер") {
+	if got := w.api.requests(); len(got) != 2 || got[1].method != "sendMessage" || !strings.Contains(got[1].text(), "Sticker") {
 		t.Fatalf("media disabled: %+v", got)
 	}
 }

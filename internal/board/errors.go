@@ -22,12 +22,12 @@ func (e Invalid) Error() string { return string(e) }
 type TooFast struct{ Wait time.Duration }
 
 func (e TooFast) Error() string {
-	return fmt.Sprintf("Слишком часто. Подождите %d с.", int(e.Wait.Seconds())+1)
+	return fmt.Sprintf("Too fast. Wait %d s.", int(e.Wait.Seconds())+1)
 }
 
 // Banned carries the active ban of the author.
 type Banned struct{ Ban Ban }
 
 func (e Banned) Error() string {
-	return fmt.Sprintf("Вы забанены до %s UTC. Причина: %s", e.Ban.ExpiresAt.UTC().Format("02.01.2006 15:04"), e.Ban.Reason)
+	return fmt.Sprintf("You are banned until %s UTC. Reason: %s", e.Ban.ExpiresAt.UTC().Format("02.01.2006 15:04"), e.Ban.Reason)
 }

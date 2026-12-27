@@ -22,16 +22,16 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 				if p.Author != "" {
 					<b class="author">{ p.Author }</b>
 				} else {
-					<span class="author">{ tr(ctx, "Аноним") }</span>
+					<span class="author">{ tr(ctx, "Anonymous") }</span>
 				}
 				if p.Tripcode != "" {
 					<span class="tripcode">{ p.Tripcode }</span>
 				}
 				if p.ByOP {
-					<span class="tag">{ tr(ctx, "ОП") }</span>
+					<span class="tag">{ tr(ctx, "OP") }</span>
 				}
 				if p.Capcode != "" {
-					<span class="tag capcode">{ p.Capcode }</span>
+					<span class="tag capcode">{ tr(ctx, p.Capcode) }</span>
 				}
 				if p.Source == board.SourceTelegram {
 					<span class="chat" role="img" aria-label="Telegram" title="Telegram">@glyph("M21 4 3 11l6 2 2 6 3-4 5 4zM9 13l7-5")</span>
@@ -40,12 +40,12 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 					<span class="tag">sage</span>
 				}
 				@stamp(p.CreatedAt, zone)
-				<a class="number" href={ templ.SafeURL(postPath(p)) }>№{ num(p.ID) }</a>
-				<a class="answer" href={ answerPath(p) } rel="nofollow" data-quote={ num(p.ID) } aria-label={ tr(ctx, "Ответить") + " " + num(p.ID) }>@glyph("M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")<span>{ tr(ctx, "Ответить") }</span></a>
+				<a class="number" href={ templ.SafeURL(postPath(p)) }>#{ num(p.ID) }</a>
+				<a class="answer" href={ answerPath(p) } rel="nofollow" data-quote={ num(p.ID) } aria-label={ tr(ctx, "Reply") + " " + num(p.ID) }>@glyph("M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")<span>{ tr(ctx, "Reply") }</span></a>
 				if p.ReactionsEnabled {
-					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Выбрать реакцию") } title={ tr(ctx, "Повторный выбор снимает реакцию") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
+					<a class="react" href={ templ.SafeURL("/posts/" + num(p.ID) + "#react") } rel="nofollow" aria-label={ tr(ctx, "Add reaction") } title={ tr(ctx, "Click again to remove") }>@glyph("M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")</a>
 				}
-				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M7 5l12 7-12 7z")</a>
+				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Post actions") + " " + num(p.ID) }>@glyph("M7 5l12 7-12 7z")</a>
 			</header>
 			if len(p.Files) > 0 {
 				<div class="files">
@@ -78,10 +78,10 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 				}
 			</footer>
 			if p.ReactionsEnabled {
-				<form class="reactions" action={ templ.SafeURL("/posts/" + num(p.ID) + "/react") } method="post" aria-label={ tr(ctx, "Реакции") }>
+				<form class="reactions" action={ templ.SafeURL("/posts/" + num(p.ID) + "/react") } method="post" aria-label={ tr(ctx, "Reactions") }>
 					<div class="totals" aria-live="polite">
 						for _, c := range p.Reactions {
-							<button name="emoji" value={ c.Emoji } disabled?={ !board.CanReact(c.Emoji) } title={ fmt.Sprintf("%s %d · Telegram %d", tr(ctx, "Сайт"), c.Total-c.Telegram, c.Telegram) }>{ c.Emoji } { fmt.Sprint(c.Total) }</button>
+							<button name="emoji" value={ c.Emoji } disabled?={ !board.CanReact(c.Emoji) } title={ fmt.Sprintf("%s %d · Telegram %d", tr(ctx, "Web"), c.Total-c.Telegram, c.Telegram) }>{ c.Emoji } { fmt.Sprint(c.Total) }</button>
 						}
 					</div>
 					<small role="alert" hidden></small>
@@ -97,7 +97,7 @@ templ reactionPicker(postID int64) {
 		class="choices"
 		id="react"
 		method="post"
-		aria-label={ tr(ctx, "Выбрать реакцию") }
+		aria-label={ tr(ctx, "Add reaction") }
 		if postID != 0 {
 			action={ templ.SafeURL("/posts/" + num(postID) + "/react") }
 		} else {
@@ -107,12 +107,12 @@ templ reactionPicker(postID int64) {
 		for _, emoji := range board.ReactionChoices {
 			<button name="emoji" value={ emoji }>{ emoji }</button>
 		}
-		<small>{ tr(ctx, "Нажмите ещё раз, чтобы снять реакцию.") }</small>
+		<small>{ tr(ctx, "Click again to remove.") }</small>
 	</form>
 }
 
 templ pollBlock(postID int64, poll board.Poll) {
-	<form class="poll" action={ templ.SafeURL("/posts/" + num(postID) + "/poll") } method="post" aria-label={ tr(ctx, "Опрос") }>
+	<form class="poll" action={ templ.SafeURL("/posts/" + num(postID) + "/poll") } method="post" aria-label={ tr(ctx, "Poll") }>
 		<p class="poll-question">{ poll.Question }</p>
 		<div class="poll-options" aria-live="polite">
 			for _, o := range poll.Options {
@@ -125,7 +125,7 @@ templ pollBlock(postID int64, poll board.Poll) {
 				</button>
 			}
 		</div>
-		<p class="poll-total">{ plural(ctx, poll.Total, "голос", "голоса", "голосов") }</p>
+		<p class="poll-total">{ plural(ctx, poll.Total, "vote") }</p>
 		<small role="alert" hidden></small>
 	</form>
 }
@@ -144,7 +144,7 @@ templ file(f board.File, priority bool) {
 			}
 			<span class="facts">
 				if f.HasAudio || f.Kind == board.KindAudio {
-					<span role="img" aria-label={ tr(ctx, "Есть звук") } title={ tr(ctx, "Есть звук") }>@glyph("M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0")</span>
+					<span role="img" aria-label={ tr(ctx, "Has sound") } title={ tr(ctx, "Has sound") }>@glyph("M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0")</span>
 				}
 				if f.DurationMS > 0 {
 					<span>
@@ -164,7 +164,7 @@ templ file(f board.File, priority bool) {
 						{ fmt.Sprintf("%d×%d", f.Width, f.Height) }
 					</span>
 				}
-				<span title={ tr(ctx, "Формат") }>
+				<span title={ tr(ctx, "Format") }>
 					@glyph("M12 2l9 5v10l-9 5-9-5V7zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7")
 					{ fileFormat(f) }
 				</span>
@@ -173,7 +173,7 @@ templ file(f board.File, priority bool) {
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>
 		} else {
-			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ tr(ctx, "Открыть") + " " + f.Name } target="_blank" data-expand={ string(f.Kind) } data-width={ fmt.Sprint(f.Width) } data-height={ fmt.Sprint(f.Height) }>
+			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ tr(ctx, "Open") + " " + f.Name } target="_blank" data-expand={ string(f.Kind) } data-width={ fmt.Sprint(f.Width) } data-height={ fmt.Sprint(f.Height) }>
 				@thumb(f, priority, priority)
 			</a>
 		}
@@ -202,7 +202,7 @@ templ thumb(f board.File, eager, priority bool) {
 		/>
 	}
 	if f.Kind == board.KindVideo {
-		<span class="play" role="img" aria-label={ tr(ctx, "Видео") }>@glyph("M7 4l13 8-13 8z")</span>
+		<span class="play" role="img" aria-label={ tr(ctx, "Video") }>@glyph("M7 4l13 8-13 8z")</span>
 	}
 }
 
@@ -221,9 +221,9 @@ func thumbSize(f board.File) (int, int) {
 
 func coverText(ctx context.Context, f board.File) string {
 	if f.Kind == board.KindAudio {
-		return tr(ctx, "Аудио")
+		return tr(ctx, "Audio")
 	}
-	return tr(ctx, "Спойлер")
+	return tr(ctx, "Spoiler")
 }
 
 templ PostForm(f Form) {
@@ -242,20 +242,20 @@ templ botChecks(f Form) {
 templ formFields(f Form) {
 	if f.ThreadID == 0 {
 		<label>
-			{ tr(ctx, "Тема") }
+			{ tr(ctx, "Subject") }
 			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
 		</label>
 	}
 	<label class="message">
-		<span>{ tr(ctx, "Текст") }</span>
-		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) } placeholder={ tr(ctx, "Сообщение") }>{ f.Body }</textarea>
+		<span>{ tr(ctx, "Comment") }</span>
+		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) } placeholder={ tr(ctx, "Message") }>{ f.Body }</textarea>
 	</label>
 	@formAttach(f)
 	if !f.IsStaff {
 		@captcha(f)
 	}
 	<details class="extras">
-		<summary>{ tr(ctx, "Имя, оформление") } <span data-identity></span></summary>
+		<summary>{ tr(ctx, "Name, formatting") } <span data-identity></span></summary>
 		@formMarkup(f)
 		@formIdentity(f)
 		@formFileOptions(f)
@@ -263,9 +263,9 @@ templ formFields(f Form) {
 	</details>
 	<button>
 		if f.ThreadID == 0 {
-			{ tr(ctx, "Создать тред") }
+			{ tr(ctx, "New thread") }
 		} else {
-			<span>{ tr(ctx, "Ответить") }</span>
+			<span>{ tr(ctx, "Reply") }</span>
 			@glyph("M12 20V4m-7 7 7-7 7 7")
 		}
 	</button>
@@ -276,13 +276,13 @@ templ formMarkup(f Form) {
 		<input type="hidden" name="sticker" value={ f.Sticker }/>
 	}
 	<details class="hint">
-		<summary>{ tr(ctx, "Разметка") }</summary>
+		<summary>{ tr(ctx, "Markup") }</summary>
 		<p>
-			<code>{ tr(ctx, ">цитата") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**жирный**") }</code> <code>{ tr(ctx, "*курсив*") }</code>
-			<code>{ tr(ctx, "~~зачёркнутый~~") }</code> <code>{ tr(ctx, "||спойлер||") }</code> <code>{ tr(ctx, "`код`") }</code>
+			<code>{ tr(ctx, ">quote") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**bold**") }</code> <code>{ tr(ctx, "*italic*") }</code>
+			<code>{ tr(ctx, "~~strike~~") }</code> <code>{ tr(ctx, "||spoiler||") }</code> <code>{ tr(ctx, "`code`") }</code>
 			<code>/roll 1-100</code> <code>/flip 50%</code>
 			if f.Polls {
-				<code>{ tr(ctx, "#poll Вопрос | Вариант 1 | Вариант 2") }</code>
+				<code>{ tr(ctx, "#poll Question | Option 1 | Option 2") }</code>
 			}
 		</p>
 	</details>
@@ -290,14 +290,14 @@ templ formMarkup(f Form) {
 
 templ formCapcode(f Form) {
 	if f.IsStaff {
-		<label class="check"><input type="checkbox" name="capcode" value="1"/> { tr(ctx, "Показать должность") }</label>
+		<label class="check"><input type="checkbox" name="capcode" value="1"/> { tr(ctx, "Show capcode") }</label>
 	}
 }
 
 templ nameField(f Form) {
 	<label>
-		{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
-		<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
+		{ tr(ctx, "Name, with tripcode: name#password") }
+		<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Anonymous") } autocomplete="off"/>
 	</label>
 }
 
@@ -307,9 +307,9 @@ templ formIdentity(f Form) {
 	}
 	if f.Icons {
 		<label>
-			{ tr(ctx, "Иконка") }
+			{ tr(ctx, "Icon") }
 			<select name="icon">
-				<option value="">{ tr(ctx, "Без иконки") }</option>
+				<option value="">{ tr(ctx, "No icon") }</option>
 				for _, ic := range board.Icons {
 					<option value={ ic.Slug } selected?={ ic.Slug == f.Icon }>{ ic.Label }</option>
 				}
@@ -336,16 +336,16 @@ templ formAttach(f Form) {
 
 templ formFileOptions(f Form) {
 	if f.Files {
-		<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Скрыть под спойлер") }</label>
+		<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Hide under spoiler") }</label>
 	}
 	if f.URLUploads {
 		<div class="url-upload">
 			<label>
-				{ tr(ctx, "Видео по ссылке (TikTok, Shorts, X)") }
+				{ tr(ctx, "Video from a link (TikTok, Shorts, X)") }
 				<input type="url" name="video_url" maxlength="500" value={ f.VideoURL } placeholder="https://..." autocomplete="off"/>
 			</label>
 			<label>
-				{ tr(ctx, "Поворот") }
+				{ tr(ctx, "Rotation") }
 				<select name="video_rotate">
 					<option value="0" selected?={ f.VideoRotate == 0 }>0°</option>
 					<option value="90" selected?={ f.VideoRotate == 90 }>90°</option>
@@ -356,31 +356,31 @@ templ formFileOptions(f Form) {
 		</div>
 	}
 	if f.ThreadID != 0 && f.Board.Slug != board.RoomsSlug {
-		<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Не поднимать тред (sage)") }</label>
+		<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Don't bump the thread (sage)") }</label>
 	}
 }
 
 templ captcha(f Form) {
 	<fieldset class="captcha" data-captcha hidden?={ !f.NeedCaptcha } disabled?={ !f.NeedCaptcha }>
-		<legend>{ tr(ctx, "Капча") }</legend>
+		<legend>{ tr(ctx, "Captcha") }</legend>
 		<img
 			if f.CaptchaID != "" {
 				src={ "/captcha/" + f.CaptchaID + ".png" }
 			}
 			width="220"
 			height="80"
-			alt={ tr(ctx, "Цифры с картинки") }
+			alt={ tr(ctx, "Digits from image") }
 			loading="lazy"
 		/>
 		<a
 			if f.CaptchaID != "" {
 				href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
 			}
-		>{ tr(ctx, "Прослушать") }</a>
-		<button type="button" class="link" hidden>{ tr(ctx, "Другая картинка") }</button>
+		>{ tr(ctx, "Listen") }</a>
+		<button type="button" class="link" hidden>{ tr(ctx, "New picture") }</button>
 		<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
 		<label>
-			{ tr(ctx, "Цифры") }
+			{ tr(ctx, "Digits") }
 			<input name="captcha" inputmode="numeric" autocomplete="off" maxlength="6" required/>
 		</label>
 	</fieldset>
@@ -391,9 +391,9 @@ templ PostError(p Page, f Form) {
 	@Layout(p) {
 		<main id="content">
 			<section class="narrow">
-				<h1>{ tr(ctx, "Пост не отправлен") }</h1>
+				<h1>{ tr(ctx, "Post not sent") }</h1>
 				@PostForm(f)
-				<p>{ tr(ctx, "Файлы нужно выбрать заново.") }</p>
+				<p>{ tr(ctx, "Choose your files again.") }</p>
 			</section>
 		</main>
 	}
@@ -403,7 +403,7 @@ templ PostActions(p Page, post board.Post, thread board.Thread, canDelete bool) 
 	@Layout(p) {
 		<main id="content">
 			<section class="narrow">
-				<nav class="links"><a href={ templ.SafeURL(postPath(post)) }>{ tr(ctx, "Вернуться в тред") }</a></nav>
+				<nav class="links"><a href={ templ.SafeURL(postPath(post)) }>{ tr(ctx, "Back to thread") }</a></nav>
 				@Post(post, p.Location)
 				if post.ReactionsEnabled {
 					@reactionPicker(post.ID)
@@ -416,18 +416,18 @@ templ PostActions(p Page, post board.Post, thread board.Thread, canDelete bool) 
 
 templ PostActionForms(p Page, post board.Post, thread board.Thread, canDelete bool) {
 	<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/report") }>
-		<h2>{ tr(ctx, "Пожаловаться") }</h2>
+		<h2>{ tr(ctx, "Report") }</h2>
 		<label>
-			{ tr(ctx, "Причина") }
+			{ tr(ctx, "Reason") }
 			<input name="reason" required maxlength={ fmt.Sprint(board.MaxReason) }/>
 		</label>
-		<button>{ tr(ctx, "Отправить жалобу") }</button>
+		<button>{ tr(ctx, "Send report") }</button>
 	</form>
 	if canDelete {
 		<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/delete") }>
-			<h2>{ tr(ctx, "Удалить свой пост") }</h2>
-			<p>{ tr(ctx, "Можно в течение часа из того же браузера.") }</p>
-			<button class="danger">{ tr(ctx, "Удалить") }</button>
+			<h2>{ tr(ctx, "Delete my post") }</h2>
+			<p>{ tr(ctx, "Works for 1 hour from the same browser.") }</p>
+			<button class="danger">{ tr(ctx, "Delete") }</button>
 		</form>
 	}
 	if p.Staff.RoleOn(post.Board) >= board.Janitor {
@@ -438,12 +438,12 @@ templ PostActionForms(p Page, post board.Post, thread board.Thread, canDelete bo
 			@topicForm(thread)
 		}
 		<form method="post" action={ templ.SafeURL("/threads/" + num(post.ThreadID) + "/flags") }>
-			<h2>Тред</h2>
+			<h2>Thread</h2>
 			if post.Board != board.RoomsSlug {
-				<label class="check"><input type="checkbox" name="sticky" value="1" checked?={ thread.Sticky }/> Закрепить</label>
+				<label class="check"><input type="checkbox" name="sticky" value="1" checked?={ thread.Sticky }/> Sticky</label>
 			}
-			<label class="check"><input type="checkbox" name="locked" value="1" checked?={ thread.Locked }/> Закрыть для ответов</label>
-			<button>Сохранить</button>
+			<label class="check"><input type="checkbox" name="locked" value="1" checked?={ thread.Locked }/> Locked</label>
+			<button>Save</button>
 		</form>
 	}
 }
@@ -454,41 +454,41 @@ func canToggleTopic(t board.Thread) bool {
 
 templ topicForm(t board.Thread) {
 	<form method="post" action={ templ.SafeURL("/threads/" + num(t.ID) + "/topic") }>
-		<h2>Тема Telegram</h2>
-		@check("topic", "Синхронизировать с темой Telegram", t.Topic)
-		<button>Сохранить</button>
+		<h2>Telegram topic</h2>
+		@check("topic", "Sync with a Telegram topic", t.Topic)
+		<button>Save</button>
 	</form>
 }
 
 templ moderation(post board.Post, role board.Role) {
 	<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/moderate") }>
-		<h2>Модерация</h2>
-		<label class="check"><input type="checkbox" name="delete" value="1" checked/> Удалить пост</label>
+		<h2>Moderation</h2>
+		<label class="check"><input type="checkbox" name="delete" value="1" checked/> Delete the post</label>
 		if role >= board.Moderator {
-			<label class="check"><input type="checkbox" name="delete_all" value="1"/> Удалить всё от этого автора на доске</label>
+			<label class="check"><input type="checkbox" name="delete_all" value="1"/> Delete everything by this author on the board</label>
 			<label>
-				Бан
+				Ban
 				<select name="ban_hours">
-					<option value="0">Без бана</option>
-					<option value="1">1 час</option>
-					<option value="24">1 день</option>
-					<option value="168">1 неделя</option>
-					<option value="720">30 дней</option>
-					<option value="8760">1 год</option>
+					<option value="0">No ban</option>
+					<option value="1">1 hour</option>
+					<option value="24">1 day</option>
+					<option value="168">1 week</option>
+					<option value="720">30 days</option>
+					<option value="8760">1 year</option>
 				</select>
 			</label>
 			<label>
-				Причина, её увидит автор
+				Reason, shown to the author
 				<input name="reason" maxlength={ fmt.Sprint(board.MaxReason) }/>
 			</label>
 		}
 		if role == board.Admin {
-			<label class="check"><input type="checkbox" name="global" value="1"/> На всех досках</label>
-			<label class="check"><input type="checkbox" name="ban_files" value="1"/> Запретить файлы поста и убрать их со всего сайта</label>
+			<label class="check"><input type="checkbox" name="global" value="1"/> On all boards</label>
+			<label class="check"><input type="checkbox" name="ban_files" value="1"/> Ban the post's files and remove them from the whole site</label>
 		}
-		<button class="danger">Применить</button>
+		<button class="danger">Apply</button>
 	</form>
 	<form method="post" action={ templ.SafeURL("/posts/" + num(post.ID) + "/dismiss") }>
-		<button>Отклонить жалобы на пост</button>
+		<button>Dismiss reports about the post</button>
 	</form>
 }

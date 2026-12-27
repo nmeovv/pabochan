@@ -65,7 +65,7 @@ func (s *Store) VotePoll(ctx context.Context, postID, optionID int64, actor []by
 		pollID, err := value[int64](ctx, tx, `SELECT pl.id FROM polls pl JOIN poll_options o ON o.poll_id = pl.id
 			WHERE pl.post_id = $1 AND o.id = $2`, postID, optionID)
 		if errors.Is(err, board.ErrNotFound) {
-			return board.Invalid("Вариант опроса не найден.")
+			return board.Invalid("This poll option does not exist.")
 		}
 		if err != nil {
 			return err

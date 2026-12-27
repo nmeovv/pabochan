@@ -81,7 +81,7 @@ func (s *Store) SetReleaseArtists(ctx context.Context, by *board.Staff, shown, e
 				on++
 			}
 		}
-		return logAction(ctx, tx, by, "Артисты релизов", nil, nil, fmt.Sprintf("включено: %d, выключено: %d", on, len(changed)-on))
+		return logAction(ctx, tx, by, "Release artists", nil, nil, fmt.Sprintf("on: %d, off: %d", on, len(changed)-on))
 	})
 }
 

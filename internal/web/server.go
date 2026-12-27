@@ -249,7 +249,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 					panic(p)
 				}
 				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", p, "stack", string(debug.Stack()))
-				http.Error(w, "Ошибка сервера", http.StatusInternalServerError)
+				http.Error(w, "Server error", http.StatusInternalServerError)
 			}
 			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path, "took", time.Since(start))
 		}()

@@ -19,14 +19,14 @@ const (
 	maxBan            = 10 * 365 * 24 * time.Hour
 	modLogPageSize    = 200
 	reportsPageSize   = 100
-	noAuthorOnPost    = board.Invalid("Данные автора уже стёрты, забанить нельзя.")
-	tooLateToDelete   = board.Invalid("Удалить свой пост можно в течение часа.")
-	notYourPost       = board.Invalid("Это не ваш пост или cookie уже другой.")
-	threadHasReplies  = board.Invalid("В треде уже есть ответы, удалить его может только модератор.")
-	tooManyReports    = board.Invalid("Слишком много жалоб. Попробуйте через час.")
-	reportReasonRule  = board.Invalid("Причина: от 1 до 200 символов.")
-	banDurationRule   = board.Invalid("Выберите срок бана.")
-	nothingToModerate = board.Invalid("Выберите действие.")
+	noAuthorOnPost    = board.Invalid("The author's data is already erased, so you cannot ban them.")
+	tooLateToDelete   = board.Invalid("You can delete your post only within an hour.")
+	notYourPost       = board.Invalid("This is not your post, or your cookie has changed.")
+	threadHasReplies  = board.Invalid("The thread already has replies. Only a moderator can delete it.")
+	tooManyReports    = board.Invalid("Too many reports. Try again in an hour.")
+	reportReasonRule  = board.Invalid("The reason must have 1 to 200 characters.")
+	banDurationRule   = board.Invalid("Choose the ban length.")
+	nothingToModerate = board.Invalid("Choose an action.")
 )
 
 // Verdict is what staff decided about a post. A zero BanFor means no ban.
@@ -118,8 +118,8 @@ func ban(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, postID int64
 	if err != nil {
 		return err
 	}
-	detail := fmt.Sprintf("до %s UTC: %s", expires.UTC().Format("02.01.2006 15:04"), v.Reason)
-	return logAction(ctx, tx, by, "Бан", scope, &postID, detail)
+	detail := fmt.Sprintf("until %s UTC: %s", expires.UTC().Format("02.01.2006 15:04"), v.Reason)
+	return logAction(ctx, tx, by, "Ban", scope, &postID, detail)
 }
 
 // banFiles forbids the files of a post and takes them out of every other post.
@@ -137,7 +137,7 @@ func banFiles(ctx context.Context, tx pgx.Tx, by *board.Staff, slug string, post
 	if err := detachFiles(ctx, tx, ids); err != nil {
 		return err
 	}
-	return logAction(ctx, tx, by, "Запрет файлов", &slug, &postID, fmt.Sprintf("файлов: %d", len(ids)))
+	return logAction(ctx, tx, by, "Files banned", &slug, &postID, fmt.Sprintf("files: %d", len(ids)))
 }
 
 func detachFiles(ctx context.Context, tx pgx.Tx, ids []int64) error {
@@ -162,7 +162,7 @@ func applyDelete(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, post
 	case !v.Delete:
 		return nil, nil
 	}
-	if err := logAction(ctx, tx, by, "Удаление", &t.Board, &postID, fmt.Sprintf("постов: %d", len(ids))); err != nil {
+	if err := logAction(ctx, tx, by, "Deletion", &t.Board, &postID, fmt.Sprintf("posts: %d", len(ids))); err != nil {
 		return nil, err
 	}
 	return deletePosts(ctx, tx, ids)
@@ -278,16 +278,16 @@ func (s *Store) SetThreadFlags(ctx context.Context, by *board.Staff, threadID in
 		if err != nil {
 			return err
 		}
-		detail := fmt.Sprintf("закреплён: %s, закрыт: %s", yesNo(sticky), yesNo(locked))
-		return logAction(ctx, tx, by, "Настройка треда", &slug, &threadID, detail)
+		detail := fmt.Sprintf("sticky: %s, locked: %s", yesNo(sticky), yesNo(locked))
+		return logAction(ctx, tx, by, "Thread settings", &slug, &threadID, detail)
 	})
 }
 
 func yesNo(v bool) string {
 	if v {
-		return "да"
+		return "yes"
 	}
-	return "нет"
+	return "no"
 }
 
 // Report files a complaint. A second one from the same author replaces the first.
@@ -336,7 +336,7 @@ func (s *Store) DismissReports(ctx context.Context, by *board.Staff, postID int6
 		if _, err := tx.Exec(ctx, `DELETE FROM reports WHERE post_id = $1`, postID); err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Жалобы отклонены", &slug, &postID, "")
+		return logAction(ctx, tx, by, "Reports dismissed", &slug, &postID, "")
 	})
 }
 
@@ -359,7 +359,7 @@ func (s *Store) Unban(ctx context.Context, by *board.Staff, id int64) error {
 		if !allowed {
 			return board.ErrForbidden
 		}
-		return logAction(ctx, tx, by, "Разбан", b.Board, b.PostID, b.Reason)
+		return logAction(ctx, tx, by, "Ban lifted", b.Board, b.PostID, b.Reason)
 	})
 }
 

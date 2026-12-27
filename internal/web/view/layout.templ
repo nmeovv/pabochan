@@ -37,10 +37,10 @@ templ Layout(p Page) {
 			<script type="module" src={ p.JS }></script>
 		</head>
 		<body data-players?={ p.Players } data-yt-nocookie?={ p.YouTubeNoCookie } data-framed?={ p.Framed } id="top" class={ p.accentClass() }>
-			<a class="skip" href="#content">{ tr(ctx, "К содержанию") }</a>
+			<a class="skip" href="#content">{ tr(ctx, "Skip to content") }</a>
 			<header class="top">
 				<a class="home" href="/" aria-label={ p.Name }><img src={ p.Icon } width="24" height="24" alt=""/></a>
-				<nav class="boards" aria-label={ tr(ctx, "Доски") }>
+				<nav class="boards" aria-label={ tr(ctx, "Boards") }>
 					<span>
 						@boardLink(allBoardsFor(ctx), p.Current)
 					</span>
@@ -56,7 +56,7 @@ templ Layout(p Page) {
 					<a
 						class={ "rooms-link", templ.KV("playing-now", len(p.Watched) > 0) }
 						href="/rooms/"
-						title={ tr(ctx, "Комнаты") }
+						title={ tr(ctx, "Rooms") }
 						aria-label={ roomsLabel(ctx, p) }
 						if p.Current == board.RoomsSlug {
 							aria-current="page"
@@ -64,7 +64,7 @@ templ Layout(p Page) {
 					>
 						if viewers := totalViewers(p.Watched); viewers > 0 {
 							@glyph("M3 5h18v12H3zM8 21h8M9 6v10l8-5z")
-							<b title={ tr(ctx, "Зрителей сейчас") }>{ fmt.Sprint(viewers) }</b>
+							<b title={ tr(ctx, "Viewers now") }>{ fmt.Sprint(viewers) }</b>
 						} else {
 							@glyph("M3 5h18v12H3zM8 21h8M10 8.5v5l4-2.5z")
 						}
@@ -74,8 +74,8 @@ templ Layout(p Page) {
 					<a
 						class="releases-link"
 						href="/releases/"
-						title={ tr(ctx, "Релизы") }
-						aria-label={ tr(ctx, "Релизы") }
+						title={ tr(ctx, "Releases") }
+						aria-label={ tr(ctx, "Releases") }
 						if p.Current == "releases" {
 							aria-current="page"
 						}
@@ -84,13 +84,13 @@ templ Layout(p Page) {
 					</a>
 				}
 				if p.SearchEnabled {
-					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Поиск") } title={ tr(ctx, "Поиск") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
+					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Search") } title={ tr(ctx, "Search") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
 				}
 				if p.Staff != nil {
 					<a class="staff-link" href="/staff" aria-label={ p.Staff.Name } title={ p.Staff.Name }>@glyph("M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6")</a>
 				}
 				<details class="lang-switch">
-					<summary aria-label={ tr(ctx, "Язык") }>
+					<summary aria-label={ tr(ctx, "Language") }>
 						if LangOf(ctx) == "en" {
 							EN
 						} else {
@@ -103,8 +103,8 @@ templ Layout(p Page) {
 						<button name="lang" value="en" aria-current?={ LangOf(ctx) == "en" }>English</button>
 					</form>
 				</details>
-				<button type="button" class="work-mode" hidden title={ tr(ctx, "Рабочий режим") } aria-label={ tr(ctx, "Рабочий режим") }>@glyph("M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q6 10 15 6M9 9a4 4 0 0 0 6 6")</button>
-				<label class="theme" title={ tr(ctx, "Сменить тему") }><input type="checkbox" checked?={ p.Theme == "light" } aria-label={ tr(ctx, "Сменить тему") }/><span class="moon">@glyph("M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")</span><span class="sun">@glyph("M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")</span></label>
+				<button type="button" class="work-mode" hidden title={ tr(ctx, "Work mode") } aria-label={ tr(ctx, "Work mode") }>@glyph("M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q6 10 15 6M9 9a4 4 0 0 0 6 6")</button>
+				<label class="theme" title={ tr(ctx, "Toggle theme") }><input type="checkbox" checked?={ p.Theme == "light" } aria-label={ tr(ctx, "Toggle theme") }/><span class="moon">@glyph("M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")</span><span class="sun">@glyph("M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")</span></label>
 			</header>
 			{ children... }
 			if p.Reactions {
@@ -115,14 +115,14 @@ templ Layout(p Page) {
 }
 
 func allBoardsFor(ctx context.Context) board.Board {
-	return board.Board{Slug: board.All, Title: tr(ctx, "Все доски")}
+	return board.Board{Slug: board.All, Title: tr(ctx, "All boards")}
 }
 
 func roomsLabel(ctx context.Context, p Page) string {
 	if len(p.Watched) > 0 {
-		return tr(ctx, "Комнаты, сейчас смотрят")
+		return tr(ctx, "Rooms, people are watching now")
 	}
-	return tr(ctx, "Комнаты")
+	return tr(ctx, "Rooms")
 }
 
 templ boardLink(b board.Board, current string) {
@@ -140,12 +140,12 @@ templ Home(p Page, latest, upcoming templ.Component) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ p.Name }</h1>
-			<p>{ tr(ctx, "Анонимная имиджборда про кейпоп и всё остальное") }</p>
+			<p>{ tr(ctx, "Anonymous imageboard about K-pop and everything else") }</p>
 		</div>
 		<main id="content">
 			if boards := p.visibleBoards(); len(boards) > 0 {
 				<section class="panel directory">
-					<h2>{ tr(ctx, "Доски") }</h2>
+					<h2>{ tr(ctx, "Boards") }</h2>
 					<ul>
 						for _, b := range boards {
 							<li class={ "accent-" + b.Accent }>
@@ -162,26 +162,26 @@ templ Home(p Page, latest, upcoming templ.Component) {
 				</section>
 			}
 			if len(p.Boards) == 0 {
-				<p class="empty">{ tr(ctx, "Досок пока нет. Админ создаёт их в ") }<a href="/staff/boards">{ tr(ctx, "панели") }</a>.</p>
+				<p class="empty">{ tr(ctx, "No boards yet. An admin creates them in the ") }<a href="/staff/boards">{ tr(ctx, "panel") }</a>.</p>
 			}
 			if len(p.Watched) > 0 {
 				<section class="panel">
-					<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
+					<h2>{ tr(ctx, "Watching now") }</h2>
 					@roomCards(p.Watched[:min(len(p.Watched), 3)])
-					<p class="links"><a href="/rooms/">{ tr(ctx, "Все комнаты") }</a></p>
+					<p class="links"><a href="/rooms/">{ tr(ctx, "All rooms") }</a></p>
 				</section>
 			}
 			if upcoming != nil {
 				<section class="panel">
-					<h2>{ tr(ctx, "Ближайшие релизы") }</h2>
+					<h2>{ tr(ctx, "Upcoming releases") }</h2>
 					@upcoming
-					<p class="links"><a href="/releases/">{ tr(ctx, "Все релизы") }</a></p>
+					<p class="links"><a href="/releases/">{ tr(ctx, "All releases") }</a></p>
 				</section>
 			}
 			<section class="panel">
-				<h2>{ tr(ctx, "Сейчас пишут") }</h2>
+				<h2>{ tr(ctx, "Active threads") }</h2>
 				@latest
-				<p class="links"><a href="/all/">{ tr(ctx, "Лента всех досок") }</a> <a href="/all/catalog">{ tr(ctx, "Общий каталог") }</a></p>
+				<p class="links"><a href="/all/">{ tr(ctx, "All boards feed") }</a> <a href="/all/catalog">{ tr(ctx, "Global catalog") }</a></p>
 			</section>
 		</main>
 	}
@@ -193,7 +193,7 @@ templ Message(p Page, heading, text string) {
 			<section class="narrow">
 				<h1>{ tr(ctx, heading) }</h1>
 				<p>{ tr(ctx, text) }</p>
-				<p class="links"><a href="/">{ tr(ctx, "На главную") }</a></p>
+				<p class="links"><a href="/">{ tr(ctx, "Home") }</a></p>
 			</section>
 		</main>
 	}

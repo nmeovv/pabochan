@@ -116,9 +116,9 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return board.Invalid("Сначала отключите прежний чат.")
+			return board.Invalid("Unlink the previous chat first.")
 		}
-		return logAction(ctx, tx, by, "Код для Telegram", &slug, nil, "")
+		return logAction(ctx, tx, by, "Telegram code", &slug, nil, "")
 	})
 	return code, err
 }
@@ -133,14 +133,14 @@ func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64
 				return err
 			}
 			if taken {
-				return board.Invalid("Эта тема уже связана с тредом.")
+				return board.Invalid("This topic is already linked to a thread.")
 			}
 		}
 		slug, err := value[string](ctx, tx, `UPDATE telegram_bridges SET chat_id = $2, topic_id = $3, chat_title = $4,
 			link_code = NULL, code_expires_at = NULL
 			WHERE link_code = $1 AND chat_id IS NULL AND code_expires_at > now() RETURNING board`, identity.TokenHash(code), chatID, topicID, title)
 		if isUnique(err) {
-			return board.Invalid("Этот чат уже подключён к другой доске.")
+			return board.Invalid("This chat is already linked to another board.")
 		}
 		if err != nil {
 			return err
@@ -190,8 +190,8 @@ func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
 	}
 	title := cmp.Or(board.NormalizeLine(bridge.ChatTitle), "Telegram")
 	err = insertPost(ctx, tx, b, id, NewPost{
-		Subject: board.CutSubject("Чат: " + title), Sticky: true,
-		Body: "Этот тред связан с чатом «" + title + "» в Telegram.",
+		Subject: board.CutSubject("Chat: " + title), Sticky: true,
+		Body: "This thread is linked to the Telegram chat “" + title + "”.",
 	}, false)
 	if err != nil {
 		return 0, err
@@ -207,7 +207,7 @@ func pinChatThread(ctx context.Context, tx pgx.Tx, slug string, threadID *int64)
 	}
 	err := mustAffect(tx.Exec(ctx, `UPDATE threads SET sticky = true WHERE id = $1 AND board = $2 AND archived_at IS NULL AND NOT EXISTS(SELECT FROM telegram_topics WHERE thread_id=$1 AND enabled)`, *threadID, slug))
 	if errors.Is(err, board.ErrNotFound) {
-		return board.Invalid("Такого открытого треда на этой доске нет.")
+		return board.Invalid("This board has no such open thread.")
 	}
 	return err
 }
@@ -220,10 +220,10 @@ func (s *Store) PinnedThreads(ctx context.Context, slug string) ([]board.Thread,
 
 func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug string, o BridgeOptions) error {
 	if !slices.Contains([]BridgeMedia{MediaAll, MediaImages, MediaNone}, o.Media) {
-		return board.Invalid("Выберите, какие файлы передавать.")
+		return board.Invalid("Choose which files to send.")
 	}
 	if !slices.Contains([]BridgeScope{ScopeCommon, ScopeReplies, ScopeAll, ScopeNone}, o.ToChat) {
-		return board.Invalid("Выберите, какие посты отправлять в чат.")
+		return board.Invalid("Choose which posts to send to the chat.")
 	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if err := pinChatThread(ctx, tx, slug, o.ThreadID); err != nil {
@@ -235,10 +235,10 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 			slug, o.ToChat, o.ToBoard, o.NewThreads, o.ShowNames, o.Media, o.Originals, o.ThreadID,
 			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics))
 		if errors.Is(err, board.ErrNotFound) && (o.ThreadTopics || o.RoomTopics) {
-			return board.Invalid("Подключите бота к общей теме группы Telegram.")
+			return board.Invalid("Link the bot to the General topic of the Telegram group.")
 		}
 		if isUnique(err) {
-			return board.Invalid("Комнаты уже подключены к другой группе.")
+			return board.Invalid("Rooms are already linked to another group.")
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx, `UPDATE telegram_topics x SET enabled=false FROM threads t
@@ -252,7 +252,7 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 		if err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Настройка моста", &slug, &thread, fmt.Sprintf("в чат: %s, на доску: %s, треды из чата: %s, имена: %s, файлы: %s, без сжатия: %s, темы тредов: %s, темы комнат: %s, Now watching: %s",
+		return logAction(ctx, tx, by, "Bridge settings", &slug, &thread, fmt.Sprintf("to chat: %s, to board: %s, threads from chat: %s, names: %s, files: %s, originals: %s, thread topics: %s, room topics: %s, Now watching: %s",
 			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals), yesNo(o.ThreadTopics), yesNo(o.RoomTopics), yesNo(o.RoomTopics && o.NowWatching)))
 	})
 }
@@ -263,7 +263,7 @@ func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error 
 		if err := unlink(ctx, tx, slug); err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Отключение Telegram", &slug, nil, "")
+		return logAction(ctx, tx, by, "Telegram unlinked", &slug, nil, "")
 	})
 }
 
