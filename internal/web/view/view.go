@@ -29,16 +29,17 @@ type Site struct {
 
 // Page is the frame around the content.
 type Page struct {
-	Players       bool
-	SearchEnabled bool
-	ChatFeed      bool
-	Releases      bool
-	Live          bool
-	Reactions     bool
-	Rooms         bool
-	Framed        bool
-	Watched       []board.Room
-	ThreadID      int64
+	Players         bool
+	YouTubeNoCookie bool
+	SearchEnabled   bool
+	ChatFeed        bool
+	Releases        bool
+	Live            bool
+	Reactions       bool
+	Rooms           bool
+	Framed          bool
+	Watched         []board.Room
+	ThreadID        int64
 	Site
 	Title       string
 	Theme       string
@@ -113,7 +114,7 @@ type RoomForm struct {
 }
 
 func Watched(rooms []board.Room) []board.Room {
-	return slices.DeleteFunc(slices.Clone(rooms), func(r board.Room) bool { return r.Viewers == 0 || r.PlayingID == 0 })
+	return slices.DeleteFunc(slices.Clone(rooms), func(r board.Room) bool { return !r.Active() })
 }
 
 func splitRooms(rooms []board.Room) (busy, quiet []board.Room) {

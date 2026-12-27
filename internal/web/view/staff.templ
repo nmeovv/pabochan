@@ -363,6 +363,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("captcha", "Капча", s.Captcha)
 			@check("adaptive_captcha", "Показывать капчу только подозрительным посетителям, а при массовой атаке всем. Нужна включённая капча", s.AdaptiveCaptcha)
 			@setting("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits)
+			@setting("pass_hours", "Часов действует капча", s.PassHours)
 			@setting("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval)
 			@check("reply_limit", "Не больше трёх ответов в секунду от одного человека", s.ReplyLimit)
 			@check("telegram_previews", "Превью ссылок при отправке в Telegram", s.TelegramPreviews)
@@ -375,6 +376,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("live", "Показывать новые посты в треде без обновления страницы", s.Live)
 			@check("rooms", "Комнаты для общего просмотра YouTube. Нужен YOUTUBE_API_KEY", s.Rooms)
 			@check("room_playlists", "Ведущий комнаты может загружать плейлисты YouTube", s.RoomPlaylists)
+			@check("youtube_nocookie", "Открывать плеер YouTube через youtube-nocookie.com (без кук)", s.YouTubeNoCookie)
 			@setting("room_hours", "Через сколько часов архивировать комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours)
 			@setting("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail)
 			<h2>Файлы</h2>

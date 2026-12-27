@@ -1,4 +1,4 @@
-import { tr, pad, formatDuration } from './ui.js';
+import { tr, pad, formatDuration, youtubeOrigin } from './ui.js';
 
 function mediaLink(link) {
   if (!link.dataset.media) return;
@@ -11,7 +11,7 @@ function mediaLink(link) {
   const time = url.searchParams.get('t') || url.searchParams.get('start') || new URLSearchParams(url.hash.slice(1)).get('t') || '';
   const match = time.match(/^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s?)?$/);
   const start = match ? Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0) : 0;
-  return { kind: 'youtube', id, provider: 'YouTube', start, src: 'https://www.youtube-nocookie.com/embed/' + id + (start ? '?start=' + start : '') };
+  return { kind: 'youtube', id, provider: 'YouTube', start, src: youtubeOrigin() + '/embed/' + id + (start ? '?start=' + start : '') };
 }
 
 export function removePlayers(post) {

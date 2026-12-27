@@ -337,6 +337,16 @@
     .answer span::after { content: "]"; }
     .post .answer svg { display: none; }
   }
+  @media (hover: hover) and (width >= 46rem) {
+    .in-room .post:not(.op) > .post-content > header { position: relative; padding-inline-end: 22px; }
+    .in-room .post:not(.op) > .post-content > header .actions { position: absolute; top: 0; inset-inline-end: 0; }
+    .in-room .post .answer span { display: none; }
+    .in-room .post .answer svg { display: block; }
+    .in-room .post:not(.op, :hover, :focus-within) > .post-content > header :is(.answer, .react) { pointer-events: none; }
+    .in-room .post:not(.op) > .post-content > header :is(.answer, .react) { position: absolute; top: 0; inset-inline-end: 20px; background: var(--post); }
+    .in-room .post:not(.op) > .post-content > header .answer { inset-inline-end: 40px; }
+    .in-room .post:not(.op):not(:has(.react)) > .post-content > header .answer { inset-inline-end: 20px; }
+  }
   .top :is(.home,.rooms-link,.releases-link,.search-link,.theme,.work-mode,.staff-link) { width: var(--control); height: var(--control); color: var(--muted); }
   .top :is(.home,.rooms-link,.releases-link,.search-link,.theme,.work-mode,.staff-link):hover { color: var(--text); }
   .lang-switch { position: relative; flex: none; }

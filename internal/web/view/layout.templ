@@ -36,7 +36,7 @@ templ Layout(p Page) {
 			}
 			<script type="module" src={ p.JS }></script>
 		</head>
-		<body data-players?={ p.Players } data-framed?={ p.Framed } id="top" class={ p.accentClass() }>
+		<body data-players?={ p.Players } data-yt-nocookie?={ p.YouTubeNoCookie } data-framed?={ p.Framed } id="top" class={ p.accentClass() }>
 			<a class="skip" href="#content">{ tr(ctx, "К содержанию") }</a>
 			<header class="top">
 				<a class="home" href="/" aria-label={ p.Name }><img src={ p.Icon } width="24" height="24" alt=""/></a>

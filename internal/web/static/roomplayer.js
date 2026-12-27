@@ -1,6 +1,6 @@
-import { tr } from './ui.js';
+import { tr, youtubeOrigin } from './ui.js';
 
-const origin = 'https://www.youtube-nocookie.com';
+const origin = youtubeOrigin();
 const drift = 3;
 const seekCooldown = 5000;
 const maxBufferLead = 15;

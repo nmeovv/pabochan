@@ -105,11 +105,23 @@ templ roomCreateForm(f RoomForm) {
 	<form class="post-form" method="post" action="/rooms/" enctype="multipart/form-data" data-form data-yt-search="pick">
 		@roomFormStart(f)
 		@roomNameField(f.Subject)
-		<label for="room-first-link">{ tr(ctx, "Первое видео") }</label>
+		<label for="room-first-link">
+			if f.AllowPlaylists {
+				{ tr(ctx, "Первое видео или плейлист") }
+			} else {
+				{ tr(ctx, "Первое видео") }
+			}
+		</label>
 		<div class="yt-row">
 			<input id="room-first-link" name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
 			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
 		</div>
+		if f.AllowPlaylists {
+			<label class="playlist-toggle">
+				<input type="checkbox" name="playlist" value="1" checked?={ f.Playlist }/>
+				{ tr(ctx, "Загрузить весь плейлист YouTube") }
+			</label>
+		}
 		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
 			<label>

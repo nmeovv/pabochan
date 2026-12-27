@@ -34,6 +34,7 @@ type Service struct {
 	seen    map[int64]board.Room
 	empty   map[int64]time.Time
 	touched time.Time
+	watched int
 }
 
 func New(db *store.Store, hub *live.Hub, lookup Lookup) *Service {
@@ -65,6 +66,16 @@ func (s *Service) All() []board.Room {
 		return *rooms
 	}
 	return nil
+}
+
+func (s *Service) Watched() int {
+	n := 0
+	for _, r := range s.All() {
+		if r.Active() {
+			n++
+		}
+	}
+	return n
 }
 
 // List returns the open and the archived rooms. The memory can still hold a room that was archived a moment ago.
@@ -128,12 +139,16 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 	}()
 	seen := make(map[int64]board.Room, len(rooms))
 	var playing []int64
+	watched := 0
 	for i := range rooms {
 		r := &rooms[i]
 		r.Viewers = s.hub.Viewers(r.ID)
 		seen[r.ID] = *r
-		if r.Viewers > 0 && r.PlayingID != 0 && !r.Paused {
-			playing = append(playing, r.ID)
+		if r.Active() {
+			watched++
+			if !r.Paused {
+				playing = append(playing, r.ID)
+			}
 		}
 		if s.announce(*r) {
 			changed[r.ID] = true
@@ -141,6 +156,10 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 		if err := s.move(ctx, *r, now); err != nil {
 			return err
 		}
+	}
+	if watched != s.watched {
+		s.watched = watched
+		s.hub.ActiveRooms(watched)
 	}
 	s.seen = seen
 	for id := range s.empty {

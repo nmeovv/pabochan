@@ -105,7 +105,7 @@ func TestStaffReleases(t *testing.T) {
 		t.Errorf("release settings: %+v", got)
 	}
 	admin.form("/staff/settings",
-		"pass_credits", "20", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
+		"pass_credits", "20", "pass_hours", "24", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
 		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "24", "telegram", "off")
 	if got := s.store.Settings(); got.MaxFileMB != 5 || !got.Releases || got.ReleaseHours != 12 {
 		t.Errorf("the common form lost the release settings: %+v", got)

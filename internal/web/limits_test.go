@@ -111,7 +111,9 @@ func TestCaptchaAudioAnswersByteRanges(t *testing.T) {
 }
 
 func TestSolvedCaptchaIsNotAskedAgain(t *testing.T) {
-	b := newSite(t, board.DefaultSettings()).browser()
+	settings := board.DefaultSettings()
+	settings.AdaptiveCaptcha = false
+	b := newSite(t, settings).browser()
 	req := func(answer string) string {
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)

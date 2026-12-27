@@ -48,6 +48,9 @@ func TestTickMovesTheRoom(t *testing.T) {
 	if e := <-events; e.Name != "viewers" || e.Data != "1" {
 		t.Errorf("no viewer count: %+v", e)
 	}
+	if e := <-events; e.Name != "active-rooms" || e.Data != "1" {
+		t.Errorf("no active room count: %+v", e)
+	}
 	if e := <-events; e.Name != "room" {
 		t.Errorf("no news about the video: %+v", e)
 	}

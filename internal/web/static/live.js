@@ -1,5 +1,14 @@
 import { tr, readStorage, writeStorage } from './ui.js';
 
+function showActiveRooms(n) {
+  const a = document.querySelector('.rooms-link');
+  if (!a) return;
+  a.classList.toggle('playing-now', n > 0);
+  a.querySelector('path')?.setAttribute('d', `M3 5h18v12H3zM8 21h8M${n > 0 ? '9 6v10l8-5z' : '10 8.5v5l4-2.5z'}`);
+  if (n > 0) (a.querySelector('b') || a.appendChild(document.createElement('b'))).textContent = n;
+  else a.querySelector('b')?.remove();
+}
+
 export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRoom, onViewers }) {
   let stream;
   let liveWanted = !!onRoom || readStorage('live') === '1';
@@ -24,6 +33,7 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
       onPoll?.(id, poll);
     });
     stream.addEventListener('removed', (event) => onRemoved(event.data));
+    stream.addEventListener('active-rooms', (event) => showActiveRooms(Number(event.data)));
     if (onRoom) {
       stream.addEventListener('open', onRoom);
       stream.addEventListener('room', onRoom);

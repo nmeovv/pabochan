@@ -64,6 +64,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	// Without this the server drops the stream when the usual read deadline passes.
 	_ = out.rc.SetReadDeadline(time.Time{})
 	out.write(": ok\n\n")
+	if s.Store.Settings().Rooms {
+		out.send(live.ActiveRoomsEvent(s.Rooms.Watched()))
+	}
 	seen := make(map[int64]bool, len(missed))
 	for _, p := range missed {
 		seen[p.ID] = true

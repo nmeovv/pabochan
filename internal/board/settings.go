@@ -37,6 +37,7 @@ type Settings struct {
 	Captcha           bool         `json:"captcha"`
 	AdaptiveCaptcha   bool         `json:"adaptive_captcha"`
 	PassCredits       int          `json:"pass_credits"`
+	PassHours         int          `json:"pass_hours"`
 	ThreadInterval    int          `json:"thread_interval"`
 	ReplyLimit        bool         `json:"reply_limit"`
 	Uploads           bool         `json:"uploads"`
@@ -54,6 +55,7 @@ type Settings struct {
 	ThreadTail        int          `json:"thread_tail"`
 	Rooms             bool         `json:"rooms"`
 	RoomPlaylists     bool         `json:"room_playlists"`
+	YouTubeNoCookie   bool         `json:"youtube_nocookie"`
 	RoomHours         int          `json:"room_hours"`
 	Telegram          TelegramMode `json:"telegram"`
 	ReleaseSettings
@@ -69,7 +71,7 @@ type ReleaseSettings struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, PassCredits: 20, ThreadInterval: 60, ReplyLimit: true,
+		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, AdaptiveCaptcha: true, PassCredits: 100, PassHours: 24, ThreadInterval: 60, ReplyLimit: true,
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
 		Live: true, ThreadTail: 100, RoomHours: 7 * 24, Telegram: TelegramOn,
@@ -87,6 +89,7 @@ type Range struct {
 
 var settingRanges = map[string]Range{
 	"pass_credits":         {"Ответов на одну капчу", 10, 1000},
+	"pass_hours":           {"Часов действует капча", 1, 168},
 	"thread_interval":      {"Пауза между тредами", 0, 3600},
 	"thread_tail":          {"Ответов на странице треда", 10, 1000},
 	"room_hours":           {"Часов до архивации комнаты", 1, 720},

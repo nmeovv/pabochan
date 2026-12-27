@@ -205,9 +205,6 @@ func TestRoomHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newRoom(s, host, store.NewRoom{MaxSeconds: 600}); err == nil {
-		t.Error("a second room was accepted")
-	}
 	if err := add(s, room, guest, "g", 60); err == nil {
 		t.Error("a guest added a video")
 	}

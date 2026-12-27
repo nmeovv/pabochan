@@ -62,6 +62,8 @@ type Room struct {
 	Viewers int `db:"-"`
 }
 
+func (r Room) Active() bool { return r.Viewers > 0 && r.PlayingID != 0 }
+
 type QueuedVideo struct {
 	ID       int64
 	Video    string

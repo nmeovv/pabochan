@@ -114,7 +114,9 @@ func TestThreadWithLinks(t *testing.T) {
 }
 
 func TestRatesAndCredits(t *testing.T) {
-	s := storetest.New(t, board.DefaultSettings())
+	settings := board.DefaultSettings()
+	settings.PassCredits = 20
+	s := storetest.New(t, settings)
 	storetest.Board(t, s, "kpop", nil)
 	n := store.NewPost{Board: "kpop", Subject: "s", Body: "b", Actor: alice, Poster: alice}
 	if _, err := s.CreatePost(ctx, n); !errors.Is(err, board.ErrCaptchaNeeded) {
