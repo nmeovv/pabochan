@@ -100,15 +100,12 @@ func TestStaffReleases(t *testing.T) {
 	if p := admin.form("/staff/releases", "releases", "1", "release_hours", "0"); p.status != http.StatusUnprocessableEntity {
 		t.Errorf("zero hours: %d", p.status)
 	}
-	admin.form("/staff/releases", "releases", "1", "release_hours", "12")
-	if got := s.store.Settings(); !got.Releases || got.ReleaseHours != 12 || got.ReleaseCovers || got.MaxFileMB != 1 {
-		t.Errorf("release settings: %+v", got)
-	}
-	admin.form("/staff/settings",
-		"pass_credits", "20", "pass_hours", "24", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
-		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "24", "telegram", "off")
-	if got := s.store.Settings(); got.MaxFileMB != 5 || !got.Releases || got.ReleaseHours != 12 {
-		t.Errorf("the common form lost the release settings: %+v", got)
+	siteFields := admin.settingsFields("/staff/settings")
+	calendarFields := admin.settingsFields("/staff/releases")
+	admin.form("/staff/releases", append(calendarFields, "releases", "1", "release_hours", "47", "release_covers", "")...)
+	admin.form("/staff/settings", append(siteFields, "thread_tail", "222")...)
+	if got := s.store.Settings(); got.ThreadTail != 222 || got.ReleaseHours != 47 || !got.Releases || got.ReleaseCovers || got.MaxFileMB != 1 {
+		t.Fatal(got)
 	}
 	if p := admin.get("/staff/releases"); !strings.Contains(p.body, "Alpha") || !strings.Contains(p.body, "Beta") {
 		t.Error("the artist list is not complete")

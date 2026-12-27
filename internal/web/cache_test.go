@@ -41,9 +41,18 @@ func TestFragments(t *testing.T) {
 		read(2)
 		return build(ctx)
 	})
-	if err != nil || len(c.byKey) != 1 || c.version != 2 {
-		t.Errorf("cache %+v, %v", c.byKey, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	builds.Store(0)
+	read(2)
+	if builds.Load() != 0 {
+		t.Error("the late build evicted the new version")
+	}
+	if _, err := c.get(t.Context(), "slow", 2, build); err != nil || builds.Load() != 1 {
+		t.Fatal("the old result survived", err)
+	}
+	builds.Store(0)
 
 	failure = errors.New("database")
 	for range 2 {
@@ -51,8 +60,8 @@ func TestFragments(t *testing.T) {
 			t.Errorf("error %v", err)
 		}
 	}
-	if n := builds.Load(); n != 4 {
-		t.Errorf("%d builds, want 4: errors are not cached", n)
+	if n := builds.Load(); n != 2 {
+		t.Errorf("%d builds, want 2: errors are not cached", n)
 	}
 }
 

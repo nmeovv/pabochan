@@ -32,16 +32,39 @@ func (s *Store) loadSettings(ctx context.Context) error {
 
 // SaveSettings applies at once in this process.
 func (s *Store) SaveSettings(ctx context.Context, by *board.Staff, settings board.Settings) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	return s.saveSettings(ctx, by, settings)
+}
+
+// SaveSiteSettings preserves calendar changes submitted through the other form.
+func (s *Store) SaveSiteSettings(ctx context.Context, by *board.Staff, settings board.Settings) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	settings.ReleaseSettings = s.Settings().ReleaseSettings
+	return s.saveSettings(ctx, by, settings)
+}
+
+// SaveReleaseSettings reports whether the calendar needs its first refresh.
+func (s *Store) SaveReleaseSettings(ctx context.Context, by *board.Staff, release board.ReleaseSettings) (bool, error) {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	next := s.Settings()
+	started := release.Releases && !next.Releases
+	next.ReleaseSettings = release
+	err := s.saveSettings(ctx, by, next)
+	return started && err == nil, err
+}
+
+func (s *Store) saveSettings(ctx context.Context, by *board.Staff, settings board.Settings) error {
 	if err := settings.Validate(); err != nil {
 		return err
 	}
-	s.saving.Lock()
-	defer s.saving.Unlock()
 	changes := settings.Changes(s.Settings())
 	if changes == "" {
 		return nil
 	}
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
+	return s.publishTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO settings (data) VALUES ($1) ON CONFLICT (single) DO UPDATE SET data = excluded.data`, settings)
 		if err != nil {
 			return err
@@ -57,10 +80,5 @@ func (s *Store) SaveSettings(ctx context.Context, by *board.Staff, settings boar
 			}
 		}
 		return logAction(ctx, tx, by, "Site settings", nil, nil, changes)
-	})
-	if err == nil {
-		s.settings.Store(&settings)
-		s.changes.Add(1)
-	}
-	return err
+	}, func() { s.settings.Store(&settings) })
 }

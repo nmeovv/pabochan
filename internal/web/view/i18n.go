@@ -3,7 +3,6 @@ package view
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -35,7 +34,9 @@ func tr(ctx context.Context, en string) string {
 	return en
 }
 
-var digits = regexp.MustCompile(`\d+`)
+func Format(lang, format string, args ...any) string {
+	return fmt.Sprintf(Translate(lang, format), args...)
+}
 
 // Translate turns an English text made in Go code into Russian when lang is "ru".
 func Translate(lang, msg string) string {
@@ -47,11 +48,6 @@ func Translate(lang, msg string) string {
 	}
 	if until, reason, ok := strings.Cut(msg, " UTC. Reason: "); ok {
 		return strings.Replace(until, "You are banned until ", "Вы забанены до ", 1) + " UTC. Причина: " + reason
-	}
-	if ru, ok := ruStrings[digits.ReplaceAllString(msg, "%d")]; ok {
-		if numbers := digits.FindAllString(msg, -1); len(numbers) == 1 {
-			return strings.Replace(ru, "%d", numbers[0], 1)
-		}
 	}
 	return msg
 }
@@ -100,7 +96,8 @@ var plurals = map[string]struct {
 }
 
 var ruStrings = map[string]string{
-	"Rotate": "Повернуть",
+	"Added %d of %d videos.": "Добавлено видео: %d из %d.",
+	"Rotate":                 "Повернуть",
 	"YouTube is not responding. Try again later.":                  "YouTube сейчас не отвечает. Попробуйте позже.",
 	"The author does not allow this video on other sites.":         "Автор запретил показ этого видео на других сайтах.",
 	"This video was not found or is private.":                      "Видео не найдено или закрыто автором.",
@@ -387,10 +384,10 @@ var ruStrings = map[string]string{
 	"Rotation":                                                        "Поворот",
 	"A post can have only one poll.":                                  "В посте может быть только один опрос.",
 	"Enter a poll question.":                                          "Укажите вопрос опроса.",
-	"The poll question is longer than 200 characters.":                "Вопрос опроса длиннее 200 символов.",
-	"A poll must have between 2 and 10 options.":                      "В опросе должно быть от 2 до 10 вариантов.",
+	"The poll question is longer than %d characters.":                 "Вопрос опроса длиннее %d символов.",
+	"A poll must have between %d and %d options.":                     "В опросе должно быть от %d до %d вариантов.",
 	"A poll option cannot be empty.":                                  "Вариант опроса не может быть пустым.",
-	"A poll option is longer than 100 characters.":                    "Вариант опроса длиннее 100 символов.",
+	"A poll option is longer than %d characters.":                     "Вариант опроса длиннее %d символов.",
 	"Choose a poll option.":                                           "Выберите вариант ответа.",
 	"This poll option does not exist.":                                "Вариант опроса не найден.",
 	"Video uploads by link are disabled.":                             "Загрузка видео по ссылке выключена.",

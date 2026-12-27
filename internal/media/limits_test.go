@@ -40,8 +40,12 @@ func TestQueueFull(t *testing.T) {
 	}
 	busy := 0
 	for range cap(done) {
-		if err := <-done; err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		err := <-done
+		switch {
+		case errors.Is(err, ErrBusy):
 			busy++
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Errorf("unexpected result with all slots occupied: %v", err)
 		}
 	}
 	if busy == 0 {
@@ -88,17 +92,20 @@ func TestDownloadCapacity(t *testing.T) {
 func TestDisabledVideoStopsAfterSniff(t *testing.T) {
 	s := small
 	s.AudioVideo = false
-	src := bytes.NewReader(append([]byte("OggS"), make([]byte, 1<<20)...))
-	if _, err := open(t).Stage(t.Context(), src, "a.ogg", s); !errors.Is(err, errOnlyImages) || src.Len() == 0 {
-		t.Fatal(err, src.Len())
+	for _, extra := range []int{0, 1 << 20} {
+		src := bytes.NewReader(append([]byte("OggS"), make([]byte, extra)...))
+		if _, err := open(t).Stage(t.Context(), src, "a.ogg", s); !errors.Is(err, errOnlyImages) || extra > 0 && src.Len() == 0 {
+			t.Fatal(err, src.Len())
+		}
 	}
 }
 
 func TestToolTempDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
-	out, err := run(t.Context(), "printenv", "TMPDIR")
-	if err != nil || string(out) != dir+"\n" {
+	t.Setenv("UNRELATED_PARENT", "private")
+	out, err := run(t.Context(), "printenv")
+	if err != nil || !bytes.Contains(out, []byte("TMPDIR="+dir+"\n")) || bytes.Contains(out, []byte("UNRELATED_PARENT=")) {
 		t.Fatal(string(out), err)
 	}
 }

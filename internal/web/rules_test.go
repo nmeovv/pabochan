@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,10 +14,15 @@ import (
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/web"
 )
 
 // Routes with a parameter that names no board, thread or post.
 var publicRoutes = map[string]string{
+	"GET /releases/cover/{name}":                "calendar cover",
+	"GET /static/{name}":                        "public asset",
+	"GET /static/js/{version}/{name}":           "public script",
+	"GET /static/icons/{name}":                  "public icon",
 	"GET /posts/player/{kind}/{mediaID}":        "an outside service",
 	"GET /posts/player/youtube/{mediaID}/cover": "an outside service",
 	"GET /media/{name}":                         "the name is a hash that only the post shows",
@@ -51,18 +54,14 @@ func TestEveryRouteHidesStaffBoards(t *testing.T) {
 	visitor.http.Transport, stranger.http.Transport = &roaming{}, &roaming{}
 	stranger.form("/staff/login", "name", "mina", "password", password)
 
-	source, err := os.ReadFile("server.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := regexp.MustCompile(`\b(handle|upload|staff|admin)\("((GET|POST) ([^"]+))"`).FindAllStringSubmatch(string(source), -1)
-	if len(routes) < 40 {
-		t.Fatalf("found only %d routes", len(routes))
-	}
 	number := fmt.Sprint(id)
 	fill := strings.NewReplacer("{board}", "mods", "{slug}", "mods", "{thread}", number, "{id}", number, "{$}", "")
-	for _, route := range routes {
-		kind, pattern, method, path := route[1], route[2], route[3], fill.Replace(route[4])
+	for _, pattern := range web.RoutePatterns() {
+		method, raw, _ := strings.Cut(pattern, " ")
+		path := fill.Replace(raw)
+		if pattern == "GET /events/{thread}/state" {
+			path += "?ids=" + number
+		}
 		if publicRoutes[pattern] != "" || !strings.Contains(pattern, "{") || pattern == "GET /{$}" {
 			continue
 		}
@@ -73,10 +72,19 @@ func TestEveryRouteHidesStaffBoards(t *testing.T) {
 			} else {
 				p = b.form(path, "body", "x", "subject", "x", "reason", "x", "emoji", "👍", "delete", "1")
 			}
-			hidden := p.status == http.StatusNotFound || p.status == http.StatusForbidden || kind != "handle" && p.url == "/staff/login"
+			login := name == "visitor" && p.url == "/staff/login"
+			hidden := p.status == http.StatusNotFound || p.status == http.StatusForbidden || login
+			if name == "visitor" && method == http.MethodGet && !strings.HasPrefix(path, "/staff/") {
+				hidden = p.status == http.StatusNotFound
+			}
 			if !hidden || strings.Contains(p.body, "секрет") {
 				t.Errorf("%s, %s: %d at %s", pattern, name, p.status, p.url)
 			}
+		}
+	}
+	for _, path := range []string{"/mods/catalog", "/kpop/" + number} {
+		if p := visitor.get(path); p.status != http.StatusNotFound {
+			t.Errorf("%s: %d", path, p.status)
 		}
 	}
 	if _, err := s.store.Post(t.Context(), id); err != nil {

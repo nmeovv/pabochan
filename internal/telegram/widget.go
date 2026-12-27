@@ -15,29 +15,46 @@ import (
 const widgetTicks = 10
 
 func (b *Bot) watchWidget(ctx context.Context) {
-	var shown store.Widget
+	var last widgetHistory
 	for ctx.Err() == nil {
 		b.waitFor(ctx, b.mayDeliver)
-		b.untilDone(ctx, "widget", func(ctx context.Context) error { return b.syncWidget(ctx, &shown) })
+		b.untilDone(ctx, "widget", func(ctx context.Context) error { return b.syncWidget(ctx, &last) })
 		pause(ctx, widgetTicks*b.tick)
 	}
 }
 
-func (b *Bot) syncWidget(ctx context.Context, shown *store.Widget) error {
+type widgetState struct {
+	store.Widget
+	previews bool
+}
+
+type widgetHistory struct {
+	shown   widgetState
+	refused widgetState
+}
+
+func (b *Bot) syncWidget(ctx context.Context, last *widgetHistory) error {
 	if !b.mayDeliver() {
 		return nil
 	}
-	w, err := b.Store.Widget(ctx)
+	record, err := b.Store.Widget(ctx)
 	if errors.Is(err, board.ErrNotFound) {
+		*last = widgetHistory{}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	w := widgetState{Widget: record}
 	if w.Video != "" {
+		w.previews = b.Store.Settings().TelegramPreviews
 		w.Viewers = b.Viewers(w.RoomID)
 	}
-	if w == *shown {
+	if w == last.refused {
+		return nil
+	}
+	last.refused = widgetState{}
+	if w == last.shown {
 		return nil
 	}
 	updated, err := b.showWidget(ctx, w)
@@ -50,14 +67,14 @@ func (b *Bot) syncWidget(ctx context.Context, shown *store.Widget) error {
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "telegram: room widget", "room", w.RoomID, "err", err)
-		*shown = w
+		last.refused = w
 		return nil
 	}
-	*shown = updated
+	last.shown = updated
 	return nil
 }
 
-func (b *Bot) showWidget(ctx context.Context, w store.Widget) (store.Widget, error) {
+func (b *Bot) showWidget(ctx context.Context, w widgetState) (widgetState, error) {
 	params := b.widgetParams(w)
 	if w.MessageID != 0 {
 		params["message_id"] = w.MessageID
@@ -80,7 +97,7 @@ func (b *Bot) showWidget(ctx context.Context, w store.Widget) (store.Widget, err
 			return w, err
 		}
 		w.MessageID = m.ID
-		if err := b.Store.SaveWidget(ctx, w); err != nil {
+		if err := b.Store.SaveWidget(ctx, w.Widget); err != nil {
 			_ = b.api.call(context.WithoutCancel(ctx), "deleteMessage", map[string]any{"chat_id": w.ChatID, "message_id": m.ID}, nil)
 			return w, err
 		}
@@ -93,10 +110,10 @@ func (b *Bot) showWidget(ctx context.Context, w store.Widget) (store.Widget, err
 		return w, err
 	}
 	w.Pinned = true
-	return w, b.Store.SaveWidget(ctx, w)
+	return w, b.Store.SaveWidget(ctx, w.Widget)
 }
 
-func (b *Bot) widgetParams(w store.Widget) map[string]any {
+func (b *Bot) widgetParams(w widgetState) map[string]any {
 	r := &rich{}
 	preview := map[string]any{"is_disabled": true}
 	if w.Video == "" {
@@ -111,7 +128,7 @@ func (b *Bot) widgetParams(w store.Widget) map[string]any {
 		if w.Viewers > 0 {
 			r.write(fmt.Sprintf(" · %d watching", w.Viewers))
 		}
-		if b.Store.Settings().TelegramPreviews {
+		if w.previews {
 			preview = map[string]any{"url": "https://www.youtube.com/watch?v=" + w.Video, "prefer_large_media": true}
 		}
 	}

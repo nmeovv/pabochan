@@ -24,19 +24,14 @@ func (s *Store) changeBoards(ctx context.Context, change func(pgx.Tx) error) err
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	var boards []board.Board
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
+	return s.publishTx(ctx, func(tx pgx.Tx) error {
 		if err := change(tx); err != nil {
 			return err
 		}
 		var err error
 		boards, err = readBoards(ctx, tx)
 		return err
-	})
-	if err == nil {
-		s.boards.Store(&boards)
-		s.changes.Add(1)
-	}
-	return err
+	}, func() { s.boards.Store(&boards) })
 }
 
 func (s *Store) Board(ctx context.Context, slug string) (board.Board, error) {

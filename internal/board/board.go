@@ -221,6 +221,22 @@ func NormalizeLine(s string) string {
 	return strings.Join(strings.Fields(NormalizeBody(s)), " ")
 }
 
+// FitBody keeps the beginning of an imported post and reserves space for file notes.
+func FitBody(body string, notes []string) string {
+	body = NormalizeBody(body)
+	suffix := ""
+	if len(notes) > 0 {
+		suffix = "\n" + strings.Join(notes, "\n")
+	}
+	lines := strings.SplitN(body, "\n", max(1, MaxLines-len(notes)))
+	last := len(lines) - 1
+	lines[last] = strings.ReplaceAll(lines[last], "\n", " ")
+	text := []rune(strings.Join(lines, "\n"))
+	budget := max(0, MaxBody-utf8.RuneCountInString(suffix))
+	result := []rune(strings.TrimSpace(string(text[:min(len(text), budget)]) + suffix))
+	return string(result[:min(len(result), MaxBody)])
+}
+
 // CutSubject shortens a generated subject to the limit.
 func CutSubject(s string) string {
 	runes := []rune(s)
@@ -243,7 +259,7 @@ func SplitName(s string) (name, password string, err error) {
 	name, password, _ = strings.Cut(NormalizeLine(s), "#")
 	name = strings.TrimSpace(name)
 	if utf8.RuneCountInString(name) > MaxName {
-		return "", "", Invalid(fmt.Sprintf("The name is longer than %d characters.", MaxName))
+		return "", "", Limit("The name is longer than %d characters.", MaxName)
 	}
 	return name, password, nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -13,20 +14,21 @@ import (
 
 const longVideo = "lllllllllll"
 
-type videos struct{}
+type videos struct{ playlists atomic.Int32 }
 
-func (videos) Video(_ context.Context, id string) (board.Video, error) {
+func (*videos) Video(_ context.Context, id string) (board.Video, error) {
 	if id == longVideo {
 		return board.Video{Video: id, Title: "Long", Seconds: 601}, nil
 	}
 	return board.Video{Video: id, Title: "Video " + id, Seconds: 200}, nil
 }
 
-func (videos) Search(_ context.Context, query string) ([]board.Video, error) {
+func (*videos) Search(_ context.Context, query string) ([]board.Video, error) {
 	return []board.Video{{Video: "aaaaaaaaaaa", Title: "Found " + query, Channel: "KPopTV", Seconds: 195}}, nil
 }
 
-func (videos) Playlist(_ context.Context, _ string) ([]board.Video, error) {
+func (v *videos) Playlist(_ context.Context, _ string) ([]board.Video, error) {
+	v.playlists.Add(1)
 	return []board.Video{
 		{Video: "pppppppppp1", Title: "Playlist 1", Seconds: 180},
 		{Video: "pppppppppp2", Title: "Playlist 2", Seconds: 210},
@@ -69,14 +71,20 @@ func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
 	if status, _ := guest.post(endpoint, nil, "link", pl); status != http.StatusUnprocessableEntity {
 		t.Errorf("guest playlist status: %d", status)
 	}
-	if status, _ := host.post(endpoint, nil, "link", pl); status != http.StatusCreated {
-		t.Fatalf("host playlist status: %d", status)
+	if got := s.youtube.playlists.Load(); got != 0 {
+		t.Fatal("guest reached YouTube", got)
+	}
+	if status, answer := host.post(endpoint, nil, "link", pl); status != http.StatusCreated || answer.Notice != "Добавлено видео: 4 из 4." {
+		t.Fatal(status, answer)
 	}
 	if p := host.form(fmt.Sprintf("/rooms/%d/queue/clear", a.ID)); p.status != http.StatusOK {
 		t.Fatalf("host clear queue: %d", p.status)
 	}
 	if status, _ := host.post(endpoint, nil, "link", "https://youtu.be/ccccccccccc?list=PL1234567890abcdef", "playlist", "1"); status != http.StatusCreated {
 		t.Fatalf("host youtu.be playlist status: %d", status)
+	}
+	if status, answer := guest.post("/rooms/", nil, "subject", "playlist", "link", pl, "max_seconds", "600"); status != http.StatusCreated || answer.ID == 0 {
+		t.Fatal(status, answer)
 	}
 	settings := s.store.Settings()
 	settings.RoomPlaylists = false

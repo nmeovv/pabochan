@@ -226,7 +226,7 @@ func (l *Library) downloadVideo(ctx context.Context, rawURL string, maxMB int) (
 	}
 	if info.Size() > int64(maxMB)<<20 {
 		_ = os.RemoveAll(dir)
-		return nil, board.Invalid(fmt.Sprintf("The file is larger than %d MB.", maxMB))
+		return nil, board.Limit("The file is larger than %d MB.", maxMB)
 	}
 	return &downloaded{name: name, path: filePath, dir: dir}, nil
 }

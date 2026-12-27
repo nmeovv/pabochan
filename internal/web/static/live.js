@@ -22,22 +22,68 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
   let liveCountdown = 10;
   let timerEl;
 
+  let needsRefresh = !liveWanted;
+  let repair;
+  let edited;
+
+  async function reconcile() {
+    repair?.abort();
+    const controller = repair = new AbortController();
+    const ids = [...thread.querySelectorAll(':scope > .post[id]')].map(post => post.id.slice(1));
+    const changed = edited = { reactions: new Set(), polls: new Set() };
+    const options = { signal: controller.signal };
+    try {
+      while (ids.length) {
+        const batch = ids.splice(0, 200);
+        const response = await fetch('/events/' + thread.dataset.thread + '/state?ids=' + batch.join(','), options);
+        if (!response.ok) return;
+        const state = await response.json();
+        if (controller.signal.aborted) return;
+        for (const id of batch) {
+          const post = state[id];
+          if (!post) {
+            remove(id);
+            if (controller.signal.aborted) return;
+            continue;
+          }
+          if (!changed.reactions.has(id)) onReactions(id, post.counts);
+          if (post.poll && !changed.polls.has(id)) onPoll?.(id, post.poll);
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('Could not refresh the thread', error);
+    } finally {
+      if (repair === controller) edited = null;
+    }
+  }
+
+  function remove(id) {
+    if (id === thread.dataset.thread) stopLive();
+    onRemoved(id);
+  }
+
   function listen() {
-    if (!liveWanted || stream) return;
+    if (signal.aborted || !liveWanted || stream) return;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     const last = thread.querySelector('.post:last-of-type')?.id.slice(1) ?? '0';
     stream = new EventSource(`/events/${thread.dataset.thread}?after=${last}`);
+    stream.addEventListener('open', () => {
+      if (needsRefresh) reconcile();
+      needsRefresh = true;
+    });
     stream.addEventListener('post', (event) => onPost(event.lastEventId, JSON.parse(event.data)));
     stream.addEventListener('reactions', (event) => {
       const { id, counts } = JSON.parse(event.data);
+      edited?.reactions.add(String(id));
       onReactions(id, counts);
     });
     stream.addEventListener('poll', (event) => {
       const { id, poll } = JSON.parse(event.data);
+      edited?.polls.add(String(id));
       onPoll?.(id, poll);
     });
-    stream.addEventListener('removed', (event) => onRemoved(event.data));
+    stream.addEventListener('removed', event => remove(event.data));
     stream.addEventListener('active-rooms', (event) => showActiveRooms(Number(event.data)));
     if (onRoom) {
       stream.addEventListener('open', onRoom);
@@ -45,6 +91,8 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
       stream.addEventListener('viewers', (event) => onViewers(event.data));
     }
     stream.onerror = () => {
+      needsRefresh = true;
+      repair?.abort();
       if (stream?.readyState === EventSource.CLOSED) {
         stream = null;
         if (liveWanted) {
@@ -56,6 +104,7 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
   }
 
   function pauseLive() {
+    repair?.abort();
     clearInterval(liveTimer);
     liveTimer = null;
     clearTimeout(reconnectTimer);
@@ -153,5 +202,5 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
     startTimer();
   }
 
-  return stopLive;
+  signal.addEventListener('abort', stopLive, { once: true });
 }

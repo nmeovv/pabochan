@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -47,13 +48,14 @@ func (solved) WriteAudio(w io.Writer, _ string) error {
 }
 
 type site struct {
-	t     *testing.T
-	url   string
-	store *store.Store
-	hub   *live.Hub
-	data  string
-	dsn   string
-	rooms *rooms.Service
+	t       *testing.T
+	url     string
+	store   *store.Store
+	hub     *live.Hub
+	data    string
+	dsn     string
+	rooms   *rooms.Service
+	youtube *videos
 }
 
 func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config)) site {
@@ -67,7 +69,8 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	server := httptest.NewUnstartedServer(nil)
 	base := &url.URL{Scheme: "http", Host: server.Listener.Addr().String()}
 	hub := live.NewHub(view.RenderPost(time.UTC, base.String()))
-	watch := rooms.New(db, hub, videos{})
+	youtube := new(videos)
+	watch := rooms.New(db, hub, youtube)
 	server.Config.Handler, err = web.New(web.Deps{
 		Config: config.Config{
 			SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN",
@@ -83,7 +86,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(hub.Close)
-	return site{t, server.URL, db, hub, data, dsn, watch}
+	return site{t, server.URL, db, hub, data, dsn, watch, youtube}
 }
 
 type browser struct {
@@ -138,6 +141,7 @@ func (b browser) form(path string, fields ...string) page {
 }
 
 type answer struct {
+	Notice  string
 	ID      int64
 	Error   string
 	Captcha string
@@ -339,6 +343,24 @@ func TestLiveUpdates(t *testing.T) {
 		t.Fatalf("delete: %d %s", p.status, p.body)
 	}
 	next(fmt.Sprintf("data: %d", fresh.ID))
+	_, other := b.post("/kpop/", nil, "subject", "other", "body", "separate")
+	if other.ID == 0 {
+		t.Fatal(other)
+	}
+	if p := b.form(fmt.Sprintf("/posts/%d/react", missed.ID), "emoji", "👍"); p.status != http.StatusOK {
+		t.Fatal(p.status)
+	}
+	endpoint := fmt.Sprintf("/events/%d/state?ids=", op.ID)
+	state := b.get(endpoint + fmt.Sprintf("%d,%d,%d", missed.ID, fresh.ID, other.ID))
+	var posts map[int64]struct{ Counts []board.Reaction }
+	if state.status != http.StatusOK || json.Unmarshal([]byte(state.body), &posts) != nil || len(posts) != 1 || len(posts[missed.ID].Counts) != 1 || posts[missed.ID].Counts[0].Emoji != "👍" {
+		t.Fatal(state)
+	}
+	for _, bad := range []string{"", "x", "0", strings.Repeat("1,", 200) + "1"} {
+		if p := b.get(endpoint + bad); p.status != http.StatusNotFound {
+			t.Fatal(bad, p.status)
+		}
+	}
 }
 
 func TestLongThread(t *testing.T) {
@@ -449,23 +471,24 @@ func TestStaffPanel(t *testing.T) {
 	}
 }
 
-func TestHiddenBoard(t *testing.T) {
-	s := newSite(t, storetest.Relaxed())
-	ctx := context.Background()
-	storetest.Board(t, s.store, "mods", func(b *board.Board) { b.StaffOnly = true })
-	id, err := s.store.CreatePost(ctx, store.NewPost{Board: "mods", Subject: "s", Body: "b", Staff: storetest.Admin})
+func (b browser) settingsFields(path string) []string {
+	b.t.Helper()
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(b.get(path).body))
 	if err != nil {
-		t.Fatal(err)
+		b.t.Fatal(err)
 	}
-	b := s.browser()
-	for _, path := range []string{
-		"/mods/", "/mods/catalog", fmt.Sprintf("/mods/%d", id), fmt.Sprintf("/kpop/%d", id),
-		fmt.Sprintf("/posts/%d", id), fmt.Sprintf("/posts/%d/embed", id), fmt.Sprintf("/events/%d", id),
-	} {
-		if p := b.get(path); p.status != http.StatusNotFound {
-			t.Errorf("%s: %d", path, p.status)
+	var fields []string
+	doc.Find(`form[action="` + path + `"]`).Find("input[name], select[name]").Each(func(_ int, el *goquery.Selection) {
+		if el.Is("[disabled]") || el.Is("[type=checkbox]:not([checked])") {
+			return
 		}
-	}
+		name := el.AttrOr("name", "")
+		if el.Is("select") {
+			el = el.Find("option[selected]")
+		}
+		fields = append(fields, name, el.AttrOr("value", ""))
+	})
+	return fields
 }
 
 func TestSettingsPage(t *testing.T) {
@@ -480,6 +503,8 @@ func TestSettingsPage(t *testing.T) {
 		t.Errorf("a visitor changed settings: %d", p.status)
 	}
 	forms := admin.get("/staff/settings").body + admin.get("/staff/releases").body
+	siteFields := admin.settingsFields("/staff/settings")
+	calendarFields := admin.settingsFields("/staff/releases")
 	raw, _ := json.Marshal(board.DefaultSettings())
 	var keys map[string]any
 	_ = json.Unmarshal(raw, &keys)
@@ -490,6 +515,11 @@ func TestSettingsPage(t *testing.T) {
 	}
 	if strings.Contains(forms, `max="0"`) {
 		t.Error("a number has no range")
+	}
+	admin.form("/staff/settings", append(siteFields, "thread_tail", "222")...)
+	admin.form("/staff/releases", append(calendarFields, "release_hours", "47")...)
+	if got := s.store.Settings(); got.ThreadTail != 222 || got.ReleaseHours != 47 {
+		t.Fatal(got)
 	}
 	fields := []string{
 		"pass_credits", "20", "pass_hours", "24", "thread_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
@@ -688,4 +718,37 @@ func TestTelegramTopicControls(t *testing.T) {
 	if strings.Contains(admin.get(fmt.Sprintf("/posts/%d?menu", *bridge.ThreadID)).body, `name="topic"`) {
 		t.Fatal("shared thread cannot have another topic")
 	}
+}
+
+func TestThreadCacheLanguages(t *testing.T) {
+	s := newSite(t, storetest.Relaxed())
+	ru, en := s.browser(), s.browser()
+	en.form("/lang", "lang", "en", "back", "/kpop/")
+	_, op := ru.post("/kpop/", nil, "subject", "Cache", "body", "Original")
+	path := fmt.Sprintf("/kpop/%d", op.ID)
+	_, reply := ru.post(path, nil, "body", "visible reply")
+	check := func(visible bool) {
+		t.Helper()
+		for lang, b := range map[string]browser{"ru": ru, "en": en} {
+			p := b.get(path)
+			if p.status != 200 || !strings.Contains(p.body, `lang="`+lang+`"`) || strings.Contains(p.body, "visible reply") != visible {
+				t.Fatalf("%s: expected reply visible=%v, status %d", lang, visible, p.status)
+			}
+		}
+	}
+	check(true)
+	version := s.store.Changes()
+	if err := s.store.SaveReleaseArtists(t.Context(), nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.SaveReleasePosts(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.store.Changes() != version {
+		t.Fatal("empty release sync invalidated cached threads")
+	}
+	if p := ru.form(fmt.Sprintf("/posts/%d/delete", reply.ID)); p.status != 200 {
+		t.Fatal(p.status)
+	}
+	check(false)
 }

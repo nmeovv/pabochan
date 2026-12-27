@@ -133,12 +133,11 @@ func (s *Server) saveReleaseSettings(w http.ResponseWriter, r *http.Request, v *
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
-	next := s.Store.Settings()
-	board.ReadForm(r.PostForm.Get, &next.ReleaseSettings)
-	started := next.Releases && !s.Store.Settings().Releases
-	err := s.Store.SaveSettings(r.Context(), v.staff, next)
+	var next board.ReleaseSettings
+	board.ReadForm(r.PostForm.Get, &next)
+	started, err := s.Store.SaveReleaseSettings(r.Context(), v.staff, next)
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
-		return s.showStaffReleases(w, r, v, next.ReleaseSettings, invalid.Error())
+		return s.showStaffReleases(w, r, v, next, invalid.Error())
 	}
 	if err != nil {
 		return err

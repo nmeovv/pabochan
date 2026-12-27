@@ -35,11 +35,8 @@ func (s *Store) Expire(ctx context.Context) error {
 		`DELETE FROM threads WHERE archived_at < now() - interval '7 days' AND board <> '` + board.RoomsSlug + `'`,
 	} {
 		tag, err := s.pool.Exec(ctx, sql)
-		if err != nil {
+		if err := s.afterWrite(tag.RowsAffected(), err); err != nil {
 			return fmt.Errorf("expire: %w", err)
-		}
-		if tag.RowsAffected() > 0 {
-			s.changes.Add(1)
 		}
 	}
 	return s.archiveIdleRooms(ctx)
@@ -47,11 +44,8 @@ func (s *Store) Expire(ctx context.Context) error {
 
 func (s *Store) archiveIdleRooms(ctx context.Context) error {
 	tag, err := s.pool.Exec(ctx, archiveRooms(`NOT t.sticky AND greatest(r.active_at, t.bumped_at) < now() - make_interval(hours => $1)`), s.Settings().RoomHours)
-	if err != nil {
+	if err := s.afterWrite(tag.RowsAffected(), err); err != nil {
 		return fmt.Errorf("archive idle rooms: %w", err)
-	}
-	if tag.RowsAffected() > 0 {
-		s.changes.Add(1)
 	}
 	return nil
 }

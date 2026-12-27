@@ -24,19 +24,62 @@ const (
 	replayBatch  = 200
 )
 
-// events streams new posts of a thread. A reconnecting browser first gets what it missed.
-func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) error {
+func (s *Server) visibleThread(r *http.Request, v *visitor) (board.Thread, error) {
 	id, err := pathID(r, "thread")
 	if err != nil {
-		return err
+		return board.Thread{}, err
 	}
-	t, err := s.Store.ThreadInfo(r.Context(), id)
+	thread, err := s.Store.ThreadInfo(r.Context(), id)
+	if err != nil {
+		return board.Thread{}, err
+	}
+	_, err = s.findBoard(v, thread.Board)
+	return thread, err
+}
+
+func (s *Server) threadState(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	thread, err := s.visibleThread(r, v)
 	if err != nil {
 		return err
 	}
-	if _, err := s.findBoard(v, t.Board); err != nil {
+	if !s.liveOn(thread.Board) {
+		return board.ErrNotFound
+	}
+	raw := strings.Split(r.URL.Query().Get("ids"), ",")
+	if len(raw) > replayBatch {
+		return board.ErrNotFound
+	}
+	ids := make([]int64, len(raw))
+	for i, value := range raw {
+		ids[i], err = strconv.ParseInt(value, 10, 64)
+		if err != nil || ids[i] <= 0 {
+			return board.ErrNotFound
+		}
+	}
+	posts, err := s.Store.ThreadState(r.Context(), thread.ID, ids)
+	if err != nil {
 		return err
 	}
+	type state struct {
+		Counts []board.Reaction `json:"counts"`
+		Poll   *board.Poll      `json:"poll,omitempty"`
+	}
+	result := make(map[int64]state, len(posts))
+	for key, p := range posts {
+		result[key] = state{p.Reactions, p.Poll}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, r, http.StatusOK, result)
+	return nil
+}
+
+// events streams new posts of a thread. A reconnecting browser first gets what it missed.
+func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	t, err := s.visibleThread(r, v)
+	if err != nil {
+		return err
+	}
+	id := t.ID
 	if !s.liveOn(t.Board) {
 		w.WriteHeader(http.StatusNoContent)
 		return nil

@@ -59,10 +59,15 @@ func TestPreviewFetch(t *testing.T) {
 		"https://api.fxtwitter.com/status/126": fakeResponse(http.StatusOK, []byte(
 			`{"tweet":{"id":"999","author":{"screen_name":"name"}}}`,
 		)),
-		"https://i.imgur.com/2jwGZEE.jpg": fakeResponse(http.StatusOK, jpeg),
-		"https://i.imgur.com/2jwGZEE.mp4": {StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil)), Header: http.Header{"Content-Type": {"video/mp4"}}},
+		"https://api.fxtwitter.com/status/127": fakeResponse(http.StatusOK, []byte(`{"tweet":{"id":"127","author":{"screen_name":"name"},"media":{"all":[{"type":"video","url":"https://video.twimg.com.example.com/amplify_video/test.mp4"}]}}}`)),
+		"https://api.fxtwitter.com/status/128": fakeResponse(http.StatusOK, []byte(`{"tweet":{"id":"128","author":{"screen_name":"name"},"media":{"all":[{"type":"photo","url":"https://example.com/media/test.jpg"}]}}}`)),
+		"https://i.imgur.com/2jwGZEE.jpg":      fakeResponse(http.StatusOK, jpeg),
+		"https://i.imgur.com/2jwGZEE.mp4":      {StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil)), Header: http.Header{"Content-Type": {"video/mp4"}}},
 	}
 	f := previewFetcher{client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "example.com" || r.URL.Host == "video.twimg.com.example.com" {
+			t.Fatal("requested untrusted media", r.URL)
+		}
 		if resp, ok := responses[r.URL.String()]; ok {
 			return resp, nil
 		}
@@ -83,8 +88,10 @@ func TestPreviewFetch(t *testing.T) {
 	if _, ok = f.fetch(t.Context(), "x", "126"); ok {
 		t.Fatal("accepted mismatched status id")
 	}
-	if tweetVideo.MatchString("https://video.twimg.com.example.com/amplify_video/test.mp4") || tweetImage.MatchString("https://example.com/media/test.jpg") {
-		t.Fatal("unexpected media host")
+	for _, id := range []string{"127", "128"} {
+		if got, ok := f.fetch(t.Context(), "x", id); !ok || got.Video != "" || got.Thumbnail != "" || len(got.Cover) > 0 {
+			t.Fatal(id, got)
+		}
 	}
 	info, ok = f.fetch(t.Context(), "imgur", "2jwGZEE")
 	if !ok || info.Author != "Imgur" || info.Video != "https://i.imgur.com/2jwGZEE.mp4" || !bytes.Equal(info.Cover, jpeg) {

@@ -43,13 +43,6 @@ func New(db *store.Store, hub *live.Hub, lookup Lookup) *Service {
 
 func (s *Service) Ready() bool { return s.lookup != nil }
 
-func (s *Service) Video(ctx context.Context, id string) (board.Video, error) {
-	if s.lookup == nil {
-		return board.Video{}, ErrYouTubeDown
-	}
-	return s.lookup.Video(ctx, id)
-}
-
 func (s *Service) Search(ctx context.Context, query string) ([]board.Video, error) {
 	query = board.CutQuery(query)
 	if len([]rune(query)) < 2 {

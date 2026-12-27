@@ -33,9 +33,9 @@ scripts/backup.sh /path/to/backups
 scripts/restore-check.sh /path/to/backups/20261226T043000Z
 ```
 
-`backup.sh` saves the database and the files of the running site into a new folder and prints its path. It keeps the last 14 folders, and `KEEP=30` changes that. Unchanged files are hard links, so a daily copy costs only the new files. A file deleted from the site stays in older copies until they are removed.
+`backup.sh` saves the database and the files of the running site into a new folder and prints its path. It restores the dump into a temporary PostgreSQL 18 container before publishing a snapshot or rotating older ones. Allow disk space and time for a full restore. A failed check leaves earlier snapshots in place. It keeps the last 14 folders, and `KEEP=30` changes that. Unchanged files are hard links, so a daily copy costs only the new files. A file deleted from the site stays in older copies until they are removed.
 
-`restore-check.sh` restores the copy into a temporary PostgreSQL and checks that every file is present and undamaged. Run it from time to time, because a backup that was never restored may not work.
+`restore-check.sh` restores the copy into a temporary PostgreSQL and checks the SHA-256 of every original in the files table and verifies that each listed thumbnail exists and is nonempty. New snapshots include a thumbnail checksum list from the running site. The check uses `sha256sum` to detect changes since copying. Older snapshots only get the presence and size check for thumbnails. Stickers and calendar covers are outside this check. Run it from time to time, because a backup that was never restored may not work.
 
 Copy the folder to another machine with a tool that keeps hard links, such as `rsync -aH`. Keep `.env` in a safe place too: bans, author keys and tripcodes depend on `SECRET`.
 

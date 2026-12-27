@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/posting"
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
@@ -22,32 +23,94 @@ func (s *Service) changeAndNotify(id int64, write func() error) error {
 	return nil
 }
 
-func (s *Service) AddVideo(ctx context.Context, n store.NewPost, videoID string) error {
-	video, err := s.Video(ctx, videoID)
-	if err != nil {
-		return err
-	}
-	n.Video = &video
-	return s.changeAndNotify(n.ThreadID, func() error { return s.store.AddVideo(ctx, n) })
+type SubmitResult struct {
+	board.Link
+	Added, Total int
 }
 
-func (s *Service) Playlist(ctx context.Context, playlistID string) ([]board.Video, error) {
-	if s.lookup == nil {
+// Submission defers the YouTube lookup and write until the form passes admission.
+type Submission func() (SubmitResult, error)
+
+func (s *Service) Prepare(ctx context.Context, posts *posting.Service, n *store.NewPost, by store.RoomActor, link string, wantPlaylist bool) (Submission, error) {
+	playlist := PlaylistID(link, !wantPlaylist)
+	var body string
+	var load func() error
+	if wantPlaylist || playlist != "" {
+		if !s.store.Settings().RoomPlaylists {
+			return nil, board.Invalid("Playlist import is disabled.")
+		}
+		if playlist == "" {
+			return nil, board.Invalid("Paste a link to a YouTube playlist.")
+		}
+		body = "https://www.youtube.com/playlist?list=" + playlist
+		load = func() error {
+			videos, err := s.lookup.Playlist(ctx, playlist)
+			n.Videos = videos
+			return err
+		}
+	} else {
+		videoID := VideoID(link)
+		if videoID == "" {
+			return nil, board.Invalid("Paste a link to a YouTube video.")
+		}
+		body = "https://www.youtube.com/watch?v=" + videoID
+		load = func() error {
+			video, err := s.lookup.Video(ctx, videoID)
+			n.Video = &video
+			return err
+		}
+	}
+	if !s.Ready() {
 		return nil, ErrYouTubeDown
 	}
-	return s.lookup.Playlist(ctx, playlistID)
+	if n.ThreadID == 0 {
+		if n.Room == nil {
+			return nil, board.ErrNotFound
+		}
+		n.Body = body
+		if err := CheckOptions(*n.Room); err != nil {
+			return nil, err
+		}
+		if err := posts.Check(ctx, *n, nil); err != nil {
+			return nil, err
+		}
+		return func() (SubmitResult, error) {
+			if err := load(); err != nil {
+				return SubmitResult{}, err
+			}
+			link, err := posts.Create(ctx, *n, nil)
+			return SubmitResult{Link: link}, err
+		}, nil
+	}
+	if playlist != "" {
+		room, err := s.View(ctx, n.ThreadID, by, 0)
+		if err != nil {
+			return nil, err
+		}
+		if !room.IsHost {
+			return nil, board.Invalid("Only the room host can load playlists.")
+		}
+	}
+	return func() (SubmitResult, error) {
+		if err := load(); err != nil {
+			return SubmitResult{}, err
+		}
+		return s.enqueue(ctx, *n)
+	}, nil
 }
 
-func (s *Service) AddPlaylist(ctx context.Context, n store.NewPost, playlistID string) (added, total int, err error) {
-	videos, err := s.Playlist(ctx, playlistID)
-	if err != nil {
-		return 0, 0, err
-	}
-	err = s.changeAndNotify(n.ThreadID, func() (err error) {
-		added, err = s.store.AddPlaylist(ctx, n, videos)
+func (s *Service) enqueue(ctx context.Context, n store.NewPost) (SubmitResult, error) {
+	result := SubmitResult{Link: board.Link{ThreadID: n.ThreadID}}
+	err := s.changeAndNotify(n.ThreadID, func() error {
+		if n.Video != nil {
+			return s.store.AddVideo(ctx, n)
+		}
+		result.Total = len(n.Videos)
+		var err error
+		result.Added, err = s.store.AddPlaylist(ctx, n, n.Videos)
 		return err
 	})
-	return added, len(videos), err
+	return result, err
 }
 
 func (s *Service) ClearQueue(ctx context.Context, id int64, by store.RoomActor) error {

@@ -73,6 +73,18 @@ func TestWebPollsAndURLUploads(t *testing.T) {
 		t.Fatalf("json poll = %#v", poll)
 	}
 
+	if p := b.multipart(fmt.Sprintf("/kpop/%d", postID), "files", photo(), "body", "#poll Question? | Only"); p.status != http.StatusUnprocessableEntity || !strings.Contains(p.body, "В опросе должно быть от 2 до 10 вариантов.") {
+		t.Fatal(p.status)
+	}
+	state := b.get(fmt.Sprintf("/events/%d/state?ids=%d", postID, postID))
+	var posts map[int64]struct{ Poll board.Poll }
+	if state.status != http.StatusOK || json.Unmarshal([]byte(state.body), &posts) != nil || posts[postID].Poll.Total != 1 {
+		t.Fatal(state)
+	}
+	status, ans = b.post(fmt.Sprintf("/kpop/%d", postID), nil, "body", "#poll Question? | Only")
+	if status != http.StatusUnprocessableEntity || ans.Error != "В опросе должно быть от 2 до 10 вариантов." {
+		t.Fatal(status, ans)
+	}
 	// URL upload rejects non-allowlisted host and invalid rotation cleanly.
 	status, ans = b.post(fmt.Sprintf("/kpop/%d", postID), nil,
 		"video_url", "https://evil.example/video.mp4",
