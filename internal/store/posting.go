@@ -252,8 +252,8 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 	if n.ThreadID == 0 {
 		return archiveOverflow(ctx, tx, b)
 	}
-	_, err = tx.Exec(ctx, `UPDATE threads SET post_count = post_count + 1, file_count = file_count + $2,
-		bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> '`+board.RoomsSlug+`') THEN bumped_at ELSE now() END WHERE id = $1`,
+	_, err = tx.Exec(ctx, `UPDATE threads t SET post_count = post_count + 1, file_count = file_count + $2,
+		bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> '`+board.RoomsSlug+`' AND NOT `+linkedToChat+`) THEN bumped_at ELSE now() END WHERE id = $1`,
 		threadID, len(n.Files), n.Sage, b.BumpLimit)
 	return err
 }

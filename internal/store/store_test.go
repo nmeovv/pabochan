@@ -182,6 +182,33 @@ func TestBumpAndSage(t *testing.T) {
 	if got := order(); !slices.Equal(got, []int64{first, second}) {
 		t.Errorf("sticky: %v", got)
 	}
+	code, err := s.NewLinkCode(ctx, storetest.Admin, "kpop", &first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkChat(ctx, code, -1, 0, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetThreadFlags(ctx, storetest.Admin, first, false, false); err != nil {
+		t.Fatal(err)
+	}
+	post(t, s, store.NewPost{ThreadID: second, Body: "x"})
+	post(t, s, store.NewPost{ThreadID: first, Body: "chat thread over the limit 1"})
+	last := post(t, s, store.NewPost{ThreadID: first, Body: "chat thread over the limit 2"})
+	if got := order(); !slices.Equal(got, []int64{first, second}) {
+		t.Errorf("linked thread stopped bumping at limit: %v", got)
+	}
+	if _, err := s.DeleteOwn(ctx, last, alice); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); !slices.Equal(got, []int64{first, second}) {
+		t.Errorf("linked thread recount after delete: %v", got)
+	}
+	post(t, s, store.NewPost{ThreadID: second, Body: "x"})
+	post(t, s, store.NewPost{ThreadID: first, Body: "sage over the limit", Sage: true})
+	if got := order(); !slices.Equal(got, []int64{second, first}) {
+		t.Errorf("linked thread sage bumped: %v", got)
+	}
 }
 
 func TestOverflowGoesToArchive(t *testing.T) {

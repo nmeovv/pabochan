@@ -203,13 +203,12 @@ func deletePosts(ctx context.Context, tx pgx.Tx, ids []int64) ([]Removed, error)
 	return removed, recount(ctx, tx, slices.Compact(threads))
 }
 
-// recount fixes the counters and takes back the bumps of deleted posts.
 func recount(ctx context.Context, tx pgx.Tx, threads []int64) error {
 	_, err := tx.Exec(ctx, `UPDATE threads t SET
 		post_count = (SELECT count(*) FROM posts WHERE thread_id = t.id),
 		file_count = (SELECT count(*) FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE p.thread_id = t.id),
 		bumped_at = coalesce((SELECT max(created_at) FROM (
-			SELECT created_at, sage FROM posts WHERE thread_id = t.id ORDER BY id LIMIT CASE WHEN t.board<>'`+board.RoomsSlug+`' THEN b.bump_limit END) counted
+			SELECT created_at, sage FROM posts WHERE thread_id = t.id ORDER BY id LIMIT CASE WHEN t.board<>'`+board.RoomsSlug+`' AND NOT `+linkedToChat+` THEN b.bump_limit END) counted
 			WHERE NOT sage), t.bumped_at)
 		FROM boards b WHERE b.slug = t.board AND t.id = ANY($1)`, threads)
 	return err
