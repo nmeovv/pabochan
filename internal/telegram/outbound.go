@@ -538,6 +538,10 @@ func (b *Bot) inputs(ctx context.Context, field string, f board.File, params map
 	if f.Kind != board.KindVideo || f.ThumbName() == "" {
 		return out, nil
 	}
+	// Telegram cannot blur the preview of a document.
+	if f.Spoiler && params["has_spoiler"] != true {
+		return out, nil
+	}
 	thumb, err := b.Library.ThumbJPEG(f.ThumbName(), maxThumbSide)
 	if err != nil {
 		slog.WarnContext(ctx, "telegram: video thumbnail", "file", f.ID, "err", err)
