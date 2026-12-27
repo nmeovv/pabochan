@@ -31,8 +31,14 @@ func (b *Bot) syncWidget(ctx context.Context, shown *store.Widget) error {
 	if errors.Is(err, board.ErrNotFound) {
 		return nil
 	}
-	if err != nil || w == *shown {
+	if err != nil {
 		return err
+	}
+	if w.Video != "" {
+		w.Viewers = b.Viewers(w.RoomID)
+	}
+	if w == *shown {
+		return nil
 	}
 	updated, err := b.showWidget(ctx, w)
 	if topicMissing(err) {
@@ -101,6 +107,9 @@ func (b *Bot) widgetParams(w store.Widget) map[string]any {
 		r.write("\n" + board.Clock(w.Seconds))
 		if w.Queued > 0 {
 			r.write(fmt.Sprintf(" · %d more in queue", w.Queued))
+		}
+		if w.Viewers > 0 {
+			r.write(fmt.Sprintf(" · %d watching", w.Viewers))
 		}
 		if b.Store.Settings().TelegramPreviews {
 			preview = map[string]any{"url": "https://www.youtube.com/watch?v=" + w.Video, "prefer_large_media": true}

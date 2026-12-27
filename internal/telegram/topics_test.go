@@ -114,7 +114,7 @@ func TestSharedRoomTopic(t *testing.T) {
 	if err = w.store.WakeRoom(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	m := waitCall("editMessageText", "Now watching: First\n10:00 · 1 more in queue")
+	m := waitCall("editMessageText", "Now watching: First\n10:00 · 1 more in queue · 2 watching")
 	if markup := fmt.Sprint(m.params["reply_markup"]); m.params["message_id"] != pinned || !strings.Contains(markup, fmt.Sprintf("https://chan.test/rooms/%d", id)) {
 		t.Fatal(m)
 	}

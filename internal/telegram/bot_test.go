@@ -205,7 +205,7 @@ func newWorld(t *testing.T) *world {
 func (w *world) bot() *Bot {
 	b := New(Deps{
 		API: w.url, Token: "TOKEN", Store: w.store, Posting: w.posts,
-		Library: w.lib, Hasher: identity.NewHasher("secret"), SiteURL: w.site,
+		Library: w.lib, Hasher: identity.NewHasher("secret"), SiteURL: w.site, Viewers: func(int64) int { return 2 },
 	})
 	b.tick = 5 * time.Millisecond
 	return b

@@ -110,6 +110,7 @@ type Widget struct {
 	Pinned, Active                     bool
 	Video, Title                       string
 	Seconds, Queued                    int
+	Viewers                            int `db:"-"`
 }
 
 // Widget also returns a message whose topic or option is off, so it does not keep showing an old video.

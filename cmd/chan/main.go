@@ -104,7 +104,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 		bot := telegram.New(telegram.Deps{
 			API: cfg.TelegramAPI, Token: cfg.TelegramToken,
 			Store: db, Posting: posts, Library: library,
-			Hasher: identity.NewHasher(cfg.Secret), SiteURL: cfg.Origin(),
+			Hasher: identity.NewHasher(cfg.Secret), SiteURL: cfg.Origin(), Viewers: hub.Viewers,
 		})
 		topicBot = bot
 		botName = bot.Name

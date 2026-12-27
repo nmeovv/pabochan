@@ -36,6 +36,7 @@ type Deps struct {
 	Library *media.Library
 	Hasher  identity.Hasher
 	SiteURL string
+	Viewers func(roomID int64) int
 }
 
 type Bot struct {
