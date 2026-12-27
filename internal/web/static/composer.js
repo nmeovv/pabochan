@@ -35,10 +35,10 @@ export function openComposer(form, reply, anchor) {
   form.elements.body.focus();
 }
 
-let docked = false;
-export function setupDock(form, reply) {
-  if (docked) return;
-  docked = true;
+const docked = new WeakSet();
+export function setupDock(form, reply, signal) {
+  if (docked.has(reply)) return;
+  docked.add(reply);
   const wake = () => reply.classList.remove('idle');
   reply.classList.add('idle');
   form.addEventListener('focusin', wake);
@@ -46,7 +46,7 @@ export function setupDock(form, reply) {
   document.addEventListener('pointerdown', (event) => {
     const { body, files, sticker } = form.elements;
     if (!reply.contains(event.target) && !body.value && !files?.files.length && !sticker?.value) reply.classList.add('idle');
-  });
+  }, { signal });
   // Sending must not close the phone keyboard.
   form.querySelector(':scope > button').addEventListener('mousedown', (event) => event.preventDefault());
   // iOS lays the keyboard over the page instead of resizing it.
@@ -54,6 +54,6 @@ export function setupDock(form, reply) {
   const fit = () => {
     if (view.scale === 1) document.documentElement.style.setProperty('--keyboard', Math.max(0, Math.round(innerHeight - view.height - view.offsetTop)) + 'px');
   };
-  view?.addEventListener('resize', fit);
-  view?.addEventListener('scroll', fit);
+  view?.addEventListener('resize', fit, { signal });
+  view?.addEventListener('scroll', fit, { signal });
 }

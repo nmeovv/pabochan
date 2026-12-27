@@ -1,4 +1,4 @@
-import { en, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
+import { en, tr, pad, fileLimit, fromServer, parseDocument, readStorage, writeStorage, openDialog } from './ui.js';
 import { showPoll, showReactions } from './reactions.js';
 
 const pickersReady = new WeakSet();
@@ -37,14 +37,24 @@ document.addEventListener('loadedmetadata', (event) => {
   }
 }, true);
 
-const thread = document.querySelector('[data-thread]');
+let thread;
 // Only the page with the newest replies takes new posts.
-const newest = !!thread && 'newest' in thread.dataset;
-const chatFeed = !!thread && 'chatFeed' in thread.dataset;
-const chatBox = document.querySelector('.in-room .feed');
-const scroller = chatBox || document.documentElement;
-const title = document.title;
+let newest = false;
+let chatFeed = false;
+let chatBox;
+let scroller = document.documentElement;
+let gallery;
+let reply;
+let counter;
+let title = document.title;
 let unread = 0;
+let replies = 0;
+let stopLive = () => {};
+let pageAbort;
+let pageObserver;
+let closePreviews;
+let navAbort;
+let mountedPath = location.pathname + location.search;
 
 const weekdays = en ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 function localTimes(root) {
@@ -65,14 +75,13 @@ function localTimes(root) {
 
 const root = document.documentElement;
 const work = document.querySelector('.work-mode');
-const gallery = document.querySelector('.gallery-toggle');
 function setWorkMode(on) {
   root.classList.toggle('work', on);
   work.ariaPressed = String(on);
   if (gallery) {
     gallery.hidden = on;
     if (on) {
-      thread.classList.remove('gallery');
+      thread?.classList.remove('gallery');
       gallery.ariaPressed = 'false';
     }
   }
@@ -84,12 +93,6 @@ work.onclick = () => {
   setWorkMode(on);
   writeStorage('work', on ? '1' : '');
 };
-
-if (gallery) {
-  gallery.onclick = () => {
-    gallery.ariaPressed = String(thread.classList.toggle('gallery'));
-  };
-}
 
 const topBar = document.querySelector('.top');
 const narrow = matchMedia('(width < 46rem)');
@@ -145,7 +148,6 @@ theme.onchange = () => {
   writeStorage('theme', next);
 };
 
-const reply = document.querySelector('#reply');
 function atEnd() {
   return scroller.scrollHeight - scroller.scrollTop - (chatBox?.clientHeight ?? innerHeight) < 32;
 }
@@ -154,7 +156,7 @@ function latest() {
   scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
 }
 
-function setupFeed() {
+function setupFeed(signal, isInitial, backForward) {
   const down = document.querySelector('.jump [href="#bottom"]');
   if (down) down.onclick = (event) => {
     event.preventDefault();
@@ -163,13 +165,15 @@ function setupFeed() {
 
   let following = false;
   const feed = chatBox || document;
-  feed.addEventListener('scroll', () => { following = atEnd(); }, { passive: true });
-  new ResizeObserver(() => {
+  feed.addEventListener('scroll', () => { following = atEnd(); }, { passive: true, signal });
+  pageObserver = new ResizeObserver(() => {
     if (following && !document.hidden && !unread) latest();
-  }).observe(thread);
+  });
+  pageObserver.observe(thread);
 
   // Respect links to specific posts and the browser's back/forward scroll restoration.
-  if (newest && !location.hash && !location.search && performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') {
+  const restored = backForward || (isInitial && performance.getEntriesByType('navigation')[0]?.type === 'back_forward');
+  if (newest && !location.hash && !location.search && !restored) {
     following = true;
     latest();
   }
@@ -192,8 +196,10 @@ function compose(anchor) {
   loadComposer().then(({ openComposer }) => openComposer(form, reply, anchor));
 }
 
-function placeReply(form) {
-  const dock = () => loadComposer().then(({ setupDock }) => setupDock(form, reply));
+function placeReply(form, signal) {
+  const dock = () => loadComposer().then(({ setupDock }) => {
+    if (!signal.aborted) setupDock(form, reply, signal);
+  });
   const place = () => {
     reply.classList.toggle('dock', narrow.matches);
     reply.hidden = !narrow.matches;
@@ -206,13 +212,8 @@ function placeReply(form) {
     return;
   }
   place();
-  narrow.addEventListener('change', place);
+  narrow.addEventListener('change', place, { signal });
 }
-
-document.querySelector('.respond')?.addEventListener('click', (event) => {
-  event.preventDefault();
-  compose(event.currentTarget);
-});
 
 // Shared thread HTML and live events must be identical for every reader.
 const ownPosts = new Set();
@@ -229,11 +230,11 @@ function markPersonal(post) {
   post.classList.toggle('to-me', addressed && !mine);
 }
 
-async function loadPersonal() {
+async function loadPersonal(signal) {
   if (!document.querySelector('.post')) return;
   try {
-    const response = await fetch('/posts/mine');
-    if (!response.ok) return;
+    const response = await fetch('/posts/mine', { signal });
+    if (!response.ok || signal.aborted) return;
     for (const id of await response.json()) ownPosts.add(id);
     document.querySelectorAll('.post[id]').forEach(markPersonal);
   } catch {
@@ -282,8 +283,134 @@ function quote(id, anchor) {
   return true;
 }
 
+const roomWindowOpen = () => Boolean(document.querySelector('dialog.room-window[open]'));
+const nonPagePath = /^\/(?:staff(?:\/|$)|rooms\/\d+(?:\/|$)|media\/|captcha\/|events\/|posts\/(?!search(?:\/|$))|lang(?:\/|$))/;
+
+function canSoftNavigate(rawUrl, el) {
+  if (!rawUrl || el?.closest('dialog.room-window, .rooms-menu .cards')) return false;
+  if (el && (el.hasAttribute('download') || (el.target && el.target !== '_self'))) return false;
+  const url = new URL(rawUrl, location.href);
+  if (url.origin !== location.origin) return false;
+  if (url.pathname === location.pathname && url.search === location.search && url.hash) return false;
+  return !nonPagePath.test(url.pathname);
+}
+
+function sameAssets(nextDoc) {
+  const css = document.head.querySelector('link[rel="stylesheet"]')?.getAttribute('href');
+  const nextCss = nextDoc.head.querySelector('link[rel="stylesheet"]')?.getAttribute('href');
+  const js = document.head.querySelector('script[type="module"]')?.getAttribute('src');
+  const nextJs = nextDoc.head.querySelector('script[type="module"]')?.getAttribute('src');
+  return css === nextCss && js === nextJs;
+}
+
+function syncHeader(nextHeader) {
+  const nextLinks = new Map();
+  for (const a of nextHeader.querySelectorAll('nav.boards a, .rooms-link, .releases-link')) {
+    nextLinks.set(a.getAttribute('href'), a.hasAttribute('aria-current'));
+  }
+  for (const a of topBar.querySelectorAll('nav.boards a, .rooms-link, .releases-link')) {
+    if (nextLinks.get(a.getAttribute('href'))) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  const search = topBar.querySelector('.search-link');
+  const nextSearch = nextHeader.querySelector('.search-link');
+  if (search && nextSearch) search.setAttribute('href', nextSearch.getAttribute('href'));
+  const nextRooms = nextHeader.querySelector('.rooms-link');
+  if (roomsLink && nextRooms) {
+    roomsLink.className = nextRooms.className;
+    roomsLink.ariaLabel = nextRooms.ariaLabel;
+    roomsLink.replaceChildren(...nextRooms.childNodes);
+  }
+}
+
+async function navigate(rawUrl, { mode = 'push' } = {}) {
+  const parsed = new URL(rawUrl, location.href);
+  const fallback = () => {
+    if (mode === 'pop') location.reload();
+    else if (mode === 'replace') location.replace(parsed.href);
+    else location.assign(parsed.href);
+  };
+  navAbort?.abort();
+  const controller = navAbort = new AbortController();
+  let response;
+  let html;
+  try {
+    response = await fetch(parsed.href, { headers: { Accept: 'text/html' }, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    if (!response.headers.get('content-type')?.includes('text/html')) {
+      fallback();
+      return;
+    }
+    html = await response.text();
+    if (controller.signal.aborted) return;
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    fallback();
+    return;
+  }
+  const nextDoc = parseDocument(html);
+  const nextHeader = nextDoc.querySelector('header.top');
+  if (!nextHeader || !nextDoc.body || nextDoc.querySelector('[data-room]') || !sameAssets(nextDoc)) {
+    fallback();
+    return;
+  }
+  if (navAbort === controller) navAbort = null;
+  if (mode === 'push') history.replaceState({ ...history.state, scrollY }, '');
+  const roomsMenuEl = document.querySelector('.rooms-menu');
+  if (roomsMenuEl?.matches(':popover-open')) roomsMenuEl.hidePopover();
+  unmountPage();
+  for (const node of [...document.body.childNodes]) {
+    if (!(topBar.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    if (node instanceof Element && node.matches('dialog.room-window, .rooms-menu')) continue;
+    node.remove();
+  }
+  const incoming = [];
+  for (let node = nextHeader.nextSibling; node; node = node.nextSibling) {
+    incoming.push(node);
+  }
+  topBar.after(...incoming);
+  syncHeader(nextHeader);
+  document.title = nextDoc.title;
+  document.body.className = nextDoc.body.className;
+  const target = new URL(response.url || parsed.href);
+  if (parsed.hash && (!response.redirected || document.getElementById(parsed.hash.slice(1)))) {
+    target.hash = parsed.hash;
+  }
+  mountedPath = target.pathname + target.search;
+  if (mode === 'push') history.pushState({ scrollY: 0 }, '', target.pathname + target.search + target.hash);
+  else if (mode === 'replace') history.replaceState(history.state, '', target.pathname + target.search + target.hash);
+  if (mode === 'pop' && typeof history.state?.scrollY === 'number') {
+    scrollTo(0, history.state.scrollY);
+  } else if (target.hash) {
+    const anchor = document.getElementById(target.hash.slice(1));
+    if (anchor) anchor.scrollIntoView();
+    else scrollTo(0, 0);
+  } else {
+    scrollTo(0, 0);
+  }
+  mountPage({ backForward: mode === 'pop' });
+}
+
+addEventListener('popstate', () => {
+  const nextPath = location.pathname + location.search;
+  if (nextPath === mountedPath) return;
+  if (roomWindowOpen()) navigate(location.href, { mode: 'pop' });
+  else location.reload();
+});
+
+document.addEventListener('submit', (event) => {
+  if (event.defaultPrevented || !roomWindowOpen()) return;
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.method !== 'get' || form.matches('[data-form]')) return;
+  const url = new URL(form.action || location.href, location.href);
+  url.search = new URLSearchParams(new FormData(form)).toString();
+  if (!canSoftNavigate(url.href, form)) return;
+  event.preventDefault();
+  navigate(url.href);
+});
+
 document.addEventListener('click', (event) => {
-  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
   const link = event.target.closest('a');
   if (!link) return;
   if (link.matches('.react') && 'showPopover' in HTMLElement.prototype) {
@@ -309,6 +436,9 @@ document.addEventListener('click', (event) => {
   } else if (link.dataset.ref && thread?.querySelector(`#p${link.dataset.ref}`)) {
     event.preventDefault();
     location.hash = `p${link.dataset.ref}`;
+  } else if (!event.altKey && roomWindowOpen() && canSoftNavigate(link.href, link)) {
+    event.preventDefault();
+    navigate(link.href);
   }
 });
 
@@ -316,12 +446,15 @@ document.addEventListener('click', (event) => {
 async function showEarlier(link) {
   if (link.ariaBusy) return;
   link.ariaBusy = 'true';
+  const signal = pageAbort?.signal;
   let page;
   try {
-    const response = await fetch(link.href);
+    const response = await fetch(link.href, { signal });
     if (!response.ok) throw new Error(response.statusText);
     page = fromServer(await response.text());
+    if (signal?.aborted) return;
   } catch {
+    if (signal?.aborted) return;
     location.href = link.href;
     return;
   }
@@ -382,7 +515,9 @@ function bootPreviews(event) {
   previewsLoaded = true;
   document.removeEventListener('pointerover', bootPreviews);
   document.removeEventListener('focusin', bootPreviews);
-  import('./previews.js').then(({ setupPreviews }) => setupPreviews({ postFor, enhancePost }));
+  import('./previews.js').then(({ setupPreviews }) => {
+    closePreviews = setupPreviews({ postFor, enhancePost });
+  });
 }
 document.addEventListener('pointerover', bootPreviews);
 document.addEventListener('focusin', bootPreviews);
@@ -401,7 +536,6 @@ function addReplyLinks(post, id) {
 }
 
 const plurals = new Intl.PluralRules(en ? 'en' : 'ru');
-let replies = Number(thread?.dataset.replies);
 function changeCount(by) {
   replies = Math.max(0, replies + by);
   const unit = en ? { one: 'reply', other: 'replies' } : { one: 'ответ', few: 'ответа', many: 'ответов' };
@@ -437,8 +571,6 @@ function insertPost(id, html) {
   }
 }
 
-let stopLive = () => {};
-
 function removePost(id) {
   fetched.delete(String(id));
   const post = document.getElementById('p' + id);
@@ -457,17 +589,13 @@ function removePost(id) {
   }
 }
 
-const counter = document.querySelector('.unread');
 function markRead() {
-  if (!unread || document.hidden) return;
+  if (!unread || document.hidden || !counter) return;
   if (chatFeed ? !atEnd() : thread.getBoundingClientRect().bottom > innerHeight) return;
   unread = 0;
   counter.hidden = true;
   document.title = title;
 }
-document.addEventListener('visibilitychange', markRead);
-document.addEventListener('scroll', markRead, { passive: true });
-chatBox?.addEventListener('scroll', markRead, { passive: true });
 
 let captchaMod;
 function loadCaptcha() {
@@ -476,7 +604,6 @@ function loadCaptcha() {
     return captcha;
   });
 }
-if (document.querySelector('[data-captcha]:enabled')) loadCaptcha();
 
 function setCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
@@ -521,15 +648,35 @@ async function send(form) {
   return response.json();
 }
 
-for (const form of document.querySelectorAll('[data-form]')) {
+function unmountPage() {
+  pageAbort?.abort();
+  pageAbort = null;
+  stopLive();
+  stopLive = () => {};
+  pageObserver?.disconnect();
+  pageObserver = null;
+  const main = document.querySelector('main');
+  if (main) playersMod?.then(({ removePlayers }) => removePlayers(main));
+  closePreviews?.();
+  for (const dialog of document.querySelectorAll('dialog.composer, dialog.viewer')) {
+    if (dialog.open) dialog.close();
+  }
+  for (const menu of document.querySelectorAll('.post-menu')) {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+  }
+  topBar?.classList.remove('away');
+  lastScroll = scrollY;
+}
+
+function bindForm(form, signal) {
   const button = form.querySelector(':scope > button');
   recallIdentity(form);
   showIdentity(form);
-  form.addEventListener('input', () => showIdentity(form));
+  form.addEventListener('input', () => showIdentity(form), { signal });
   const disclosure = form.closest('details.new-thread');
   if (disclosure) {
     if (disclosure.open) ensurePickers(form);
-    else disclosure.addEventListener('toggle', () => { if (disclosure.open) ensurePickers(form); }, { once: true });
+    else disclosure.addEventListener('toggle', () => { if (disclosure.open) ensurePickers(form); }, { once: true, signal });
   } else if (chatBox || !form.closest('#reply')) {
     ensurePickers(form);
   }
@@ -557,6 +704,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
     if (notice) notice.hidden = true;
     try {
       const answer = await send(form);
+      if (signal.aborted) return;
       if (answer.error) {
         error.textContent = answer.error;
         error.hidden = false;
@@ -569,6 +717,10 @@ for (const form of document.querySelectorAll('[data-form]')) {
       }
       rememberIdentity(form);
       if (!newest) {
+        if (roomWindowOpen() && canSoftNavigate(answer.url)) {
+          await navigate(answer.url);
+          return;
+        }
         location.href = answer.url;
         return;
       }
@@ -579,70 +731,117 @@ for (const form of document.querySelectorAll('[data-form]')) {
       form.closest('dialog')?.close();
       ownPosts.add(String(answer.id));
       const post = await postFor(String(answer.id));
+      if (signal.aborted) return;
       if (post?.isConnected) markPersonal(post);
       if (post && !post.isConnected) insertPost(String(answer.id), post.outerHTML);
       if (chatFeed) latest();
       else document.getElementById(`p${answer.id}`)?.scrollIntoView({ block: 'nearest' });
     } catch {
+      if (signal.aborted) return;
       error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'The server did not respond. Check whether your post appeared in the thread.');
       error.hidden = false;
     } finally {
       button.disabled = false;
-      if (!error.hidden) error.scrollIntoView({ block: 'nearest' });
+      if (!signal.aborted && !error.hidden) error.scrollIntoView({ block: 'nearest' });
     }
-  });
+  }, { signal });
   form.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit();
-  });
+  }, { signal });
 }
 
-document.querySelectorAll('.post[id]').forEach(restorePost);
-loadPersonal();
-localTimes(document);
-loadPlayers(document);
-const replyForm = reply?.querySelector('form');
-if (replyForm) placeReply(replyForm);
-if (chatFeed) setupFeed();
-if (thread && new URLSearchParams(location.search).has('reply')) {
-  // The fragment can move focus after the module runs.
-  addEventListener('load', () => {
-    const text = document.querySelector('[data-form] textarea');
-    compose(document.querySelector('.respond'));
-    text?.setSelectionRange(text.value.length, text.value.length);
+function mountPage({ isInitial = false, backForward = false } = {}) {
+  pageAbort = new AbortController();
+  const { signal } = pageAbort;
+  thread = document.querySelector('[data-thread]');
+  newest = !!thread && 'newest' in thread.dataset;
+  chatFeed = !!thread && 'chatFeed' in thread.dataset;
+  chatBox = document.querySelector('.in-room .feed');
+  scroller = chatBox || document.documentElement;
+  gallery = document.querySelector('.gallery-toggle');
+  reply = document.querySelector('#reply');
+  counter = document.querySelector('.unread');
+  title = document.title;
+  unread = 0;
+  replies = Number(thread?.dataset.replies);
+
+  setWorkMode(root.classList.contains('work'));
+  if (gallery) {
+    gallery.onclick = () => {
+      gallery.ariaPressed = String(thread.classList.toggle('gallery'));
+    };
+  }
+  document.querySelector('.respond')?.addEventListener('click', (event) => {
+    event.preventDefault();
+    compose(event.currentTarget);
   });
-}
-// Old links to a post lead to the newest replies, and the post may be on another page by now.
-if (thread && !location.search && /^#p\d+$/.test(location.hash) && !document.getElementById(location.hash.slice(1))) {
-  location.replace(`${location.pathname}?post=${location.hash.slice(2)}${location.hash}`);
-}
-if (document.querySelector('[data-yt-search]')) {
-  import('./rooms.js').then(({ setupYouTubeSearch }) => setupYouTubeSearch());
-}
-if (thread && 'live' in thread.dataset) {
-  const room = document.querySelector('[data-room]');
-  Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
-    stopLive = setupLive(thread, {
-      ...rooms?.setupRoom(room),
-      onPost: insertPost,
-      onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
-      onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
-      onRemoved: removePost,
+  document.addEventListener('visibilitychange', markRead, { signal });
+  document.addEventListener('scroll', markRead, { passive: true, signal });
+  chatBox?.addEventListener('scroll', markRead, { passive: true, signal });
+  if (document.querySelector('[data-captcha]:enabled')) {
+    loadCaptcha().then((captcha) => { if (!signal.aborted) captcha.initCaptchas(); });
+  }
+  for (const form of document.querySelectorAll('[data-form]')) bindForm(form, signal);
+
+  document.querySelectorAll('.post[id]').forEach(restorePost);
+  loadPersonal(signal);
+  localTimes(document);
+  loadPlayers(document);
+  const replyForm = reply?.querySelector('form');
+  if (replyForm) placeReply(replyForm, signal);
+  if (chatFeed) setupFeed(signal, isInitial, backForward);
+  if (thread && new URLSearchParams(location.search).has('reply')) {
+    const focusReply = () => {
+      const text = document.querySelector('[data-form] textarea');
+      compose(document.querySelector('.respond'));
+      text?.setSelectionRange(text.value.length, text.value.length);
+    };
+    // The fragment can move focus after the module runs.
+    if (isInitial) addEventListener('load', focusReply, { once: true, signal });
+    else focusReply();
+  }
+  // Old links to a post lead to the newest replies, and the post may be on another page by now.
+  if (thread && !location.search && /^#p\d+$/.test(location.hash) && !document.getElementById(location.hash.slice(1))) {
+    const next = `${location.pathname}?post=${location.hash.slice(2)}${location.hash}`;
+    if (roomWindowOpen()) navigate(next, { mode: 'replace' });
+    else location.replace(next);
+    return;
+  }
+  if (document.querySelector('[data-yt-search]')) {
+    import('./rooms.js').then(({ setupYouTubeSearch }) => {
+      if (!signal.aborted) setupYouTubeSearch();
     });
-  });
-}
-const catalogFilter = document.querySelector('[data-catalog-filter]');
-if (catalogFilter) {
-  catalogFilter.hidden = false;
-  const items = [...document.querySelectorAll('.cards > li, .artists > li')].map((card) => [card, card.textContent.toLowerCase()]);
-  catalogFilter.addEventListener('input', () => {
-    const q = catalogFilter.value.trim().toLowerCase();
-    for (const [card, text] of items) {
-      card.hidden = Boolean(q) && !text.includes(q);
+  }
+  if (thread && 'live' in thread.dataset) {
+    const room = document.querySelector('[data-room]');
+    Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
+      if (signal.aborted) return;
+      stopLive = setupLive(thread, {
+        ...rooms?.setupRoom(room),
+        onPost: insertPost,
+        onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
+        onPoll: (id, poll) => showPoll(document.getElementById('p' + id), poll),
+        onRemoved: removePost,
+        signal,
+      });
+    });
+  }
+  const catalogFilter = document.querySelector('[data-catalog-filter]');
+  if (catalogFilter) {
+    catalogFilter.hidden = false;
+    const items = [...document.querySelectorAll('.cards > li, .artists > li')].map((card) => [card, card.textContent.toLowerCase()]);
+    catalogFilter.addEventListener('input', () => {
+      const q = catalogFilter.value.trim().toLowerCase();
+      for (const [card, text] of items) {
+        card.hidden = Boolean(q) && !text.includes(q);
+      }
+    }, { signal });
+  }
+  for (const form of document.querySelectorAll('form[data-auto-submit]')) {
+    for (const select of form.querySelectorAll('select')) {
+      select.addEventListener('change', () => form.requestSubmit(), { signal });
     }
-  });
-}
-for (const form of document.querySelectorAll('form[data-auto-submit]')) {
-  for (const select of form.querySelectorAll('select')) {
-    select.addEventListener('change', () => form.requestSubmit());
   }
 }
+
+mountPage({ isInitial: true });

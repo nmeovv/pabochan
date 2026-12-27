@@ -326,6 +326,21 @@ try {
   await shot(reader, 'window-turned');
   await reader.locator('.room-window button', { hasText: 'Показать чат' }).click();
   assert.ok(await overlay.locator('.feed').isVisible());
+  const homeHeading = await reader.locator('h1').textContent();
+  await reader.evaluate(() => {
+    document.querySelector('.room-window iframe').contentWindow.__roomAlive = true;
+  });
+  const navLink = reader.locator('header.top nav.boards a').first();
+  const nextHref = await navLink.getAttribute('href');
+  const nextUrl = new URL(nextHref, origin).href;
+  await navLink.click();
+  await reader.waitForFunction(([url, heading]) => location.href === url && document.querySelector('h1')?.textContent !== heading, [nextUrl, homeHeading]);
+  assert.equal(await navLink.getAttribute('aria-current'), 'page');
+  assert.equal(await reader.evaluate(() => document.querySelector('.room-window iframe')?.contentWindow?.__roomAlive), true);
+  await reader.goBack();
+  await reader.waitForFunction((heading) => document.querySelector('h1')?.textContent === heading, homeHeading);
+  assert.equal(await navLink.getAttribute('aria-current'), null);
+  assert.equal(await reader.evaluate(() => document.querySelector('.room-window iframe')?.contentWindow?.__roomAlive), true);
   await reader.locator('.room-window header a').click();
   await reader.waitForURL(room);
   await guest.goto(`${origin}/`);

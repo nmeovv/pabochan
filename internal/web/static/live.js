@@ -9,7 +9,7 @@ function showActiveRooms(n) {
   else a.querySelector('b')?.remove();
 }
 
-export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRoom, onViewers }) {
+export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRoom, onViewers, signal }) {
   let stream;
   let liveWanted = !!onRoom || readStorage('live') === '1';
   let liveTimer;
@@ -89,14 +89,14 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
     } else if (!liveTimer) {
       startTimer();
     }
-  });
+  }, { signal });
   // Closing EventSource on pagehide keeps the thread page eligible for bfcache.
-  addEventListener('pagehide', pauseLive);
+  addEventListener('pagehide', pauseLive, { signal });
   addEventListener('pageshow', (event) => {
     if (!event.persisted || !liveWanted) return;
     listen();
     startTimer();
-  });
+  }, { signal });
 
   const jump = document.querySelector('.jump');
   if (jump) {
