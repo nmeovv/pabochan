@@ -50,6 +50,8 @@ type Attachment struct {
 
 // TelegramOrigin ties a post to its chat messages; OwnThread enforces the normal thread pause.
 type TelegramOrigin struct {
+	TopicID    int64
+	Dedicated  bool
 	ChatID     int64
 	MessageIDs []int64
 	UpdateIDs  []int64
@@ -86,6 +88,11 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 			}
 		}
 		if n.Telegram != nil {
+			if n.Telegram.Dedicated {
+				if err := mustAffect(tx.Exec(ctx, `SELECT FROM telegram_routes WHERE thread_id=$1 AND chat_id=$2 AND topic_id=$3 AND dedicated AND to_board`, n.ThreadID, n.Telegram.ChatID, n.Telegram.TopicID)); err != nil {
+					return err
+				}
+			}
 			return recordTelegram(ctx, tx, id, n)
 		}
 		if s.Settings().Telegram == board.TelegramOff {
@@ -200,7 +207,7 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	case t.Archived:
 		return board.Invalid("Тред в архиве, ответить нельзя.")
 	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
-	case t.Locked && n.Telegram == nil && n.Staff.RoleOn(b.Slug) < board.Moderator:
+	case t.Locked && (n.Telegram == nil || n.Telegram.Dedicated) && n.Staff.RoleOn(b.Slug) < board.Moderator:
 		return board.Invalid("Тред закрыт.")
 	}
 	return nil
@@ -246,7 +253,7 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 		return archiveOverflow(ctx, tx, b)
 	}
 	_, err = tx.Exec(ctx, `UPDATE threads SET post_count = post_count + 1, file_count = file_count + $2,
-		bumped_at = CASE WHEN $3 OR post_count >= $4 THEN bumped_at ELSE now() END WHERE id = $1`,
+		bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> '`+board.RoomsSlug+`') THEN bumped_at ELSE now() END WHERE id = $1`,
 		threadID, len(n.Files), n.Sage, b.BumpLimit)
 	return err
 }

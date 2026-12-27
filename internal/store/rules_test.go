@@ -49,6 +49,7 @@ var pastTx = map[string]string{
 	"RestRoom":           "the room panel is not cached",
 	"WakeRoom":           "the room panel is not cached",
 	"TouchRooms":         "only upkeep reads it",
+	"QueueWatching":      "queue and playback checkpoint",
 	"txIfChanged":        "raises changes itself",
 	"StartReleaseCheck":  "pages read the status on every view",
 	"FinishReleaseCheck": "pages read the status on every view",

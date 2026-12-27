@@ -14,7 +14,9 @@ import (
 const (
 	linkedToChat  = `EXISTS (SELECT FROM telegram_bridges WHERE thread_id = t.id AND chat_id IS NOT NULL)`
 	threadColumns = `t.id, t.board, %s AS subject, t.sticky, t.locked, t.archived_at, t.post_count, t.file_count, t.bumped_at, ` +
-		linkedToChat + ` AS chat`
+		linkedToChat + ` AS chat,
+    EXISTS(SELECT FROM telegram_topics x WHERE x.thread_id=t.id AND x.enabled AND NOT x.broken) AS topic,
+    EXISTS(SELECT FROM telegram_bridges b WHERE ` + topicHost + `) AS can_topic`
 	postColumns = `p.id, p.thread_id, t.board, %s AS body, p.rolls, p.sage, p.by_op, p.capcode, %s AS author, p.tripcode, p.icon, p.sticker_id, p.source, p.created_at`
 
 	liveThreads = ` FROM threads t JOIN boards b ON b.slug = t.board

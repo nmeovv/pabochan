@@ -82,7 +82,7 @@ The visitor who opened a room can pause, rewind and skip. They can also change t
 
 An archived room stays in the list with its chat and videos until a moderator deletes it. Nobody can write there or add videos.
 
-An open room where nothing plays and nobody writes moves to the archive after 7 days. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
+An open room where nothing plays and nobody writes moves to the archive after 7 days. The settings change that time, from 1 hour to 30 days. The shared room always stays. Staff can connect an open room to a Telegram forum topic.
 
 ## Telegram
 
@@ -91,6 +91,12 @@ An open room where nothing plays and nobody writes moves to the archive after 7 
 3. Open the board in the admin panel, get a code and send `/link@your_bot CODE` to the group.
 
 **The shared thread.** Each linked chat has one pinned thread on the board. Pick an existing thread in the board settings, or let the bot create one. It never goes to the archive. When a moderator deletes it, the next chat message starts a new one. When a moderator locks it, visitors can only read it, and chat messages still arrive.
+
+**Forum topics.** Enable topics in the group and grant the bot permission to manage them. Use the existing General bridge or link the board from General. In the board’s Telegram settings, enable thread topics, room topics or both. Only one group can host rooms. Moderators can then select a topic in the opening post’s menu or the room header. The bot creates the topic and sends the opening post. Earlier replies stay on the site. Messages from unrelated topics stay in Telegram.
+
+Turning off a topic closes it and keeps its history. Turning it back on reopens it. Locking, archiving or deleting the thread closes the topic. The board settings list linked topics and flag delivery failures. Pin topics manually in Telegram.
+
+Enable “Now watching” to announce each new queue entry in the shared room’s topic when a viewer starts watching. Pausing and resuming keeps the same queue entry. The bot skips notifications for videos that have already ended.
 
 **Reactions.** Telegram allows one reaction per bot per message. The bot uses the most popular supported board emoji on the first linked message and clears it when the last eligible vote is removed. Telegram votes stay out of this choice. The skull emoji stays on the board. Turn off outgoing reactions in the site settings to keep receiving reactions from Telegram only.
 

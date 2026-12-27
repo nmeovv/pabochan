@@ -434,13 +434,30 @@ templ PostActionForms(p Page, post board.Post, thread board.Thread, canDelete bo
 		@moderation(post, p.Staff.RoleOn(post.Board))
 	}
 	if post.IsOP() && p.Staff.RoleOn(post.Board) >= board.Moderator {
+		if canToggleTopic(thread) {
+			@topicForm(thread)
+		}
 		<form method="post" action={ templ.SafeURL("/threads/" + num(post.ThreadID) + "/flags") }>
 			<h2>Тред</h2>
-			<label class="check"><input type="checkbox" name="sticky" value="1" checked?={ thread.Sticky }/> Закрепить</label>
+			if post.Board != board.RoomsSlug {
+				<label class="check"><input type="checkbox" name="sticky" value="1" checked?={ thread.Sticky }/> Закрепить</label>
+			}
 			<label class="check"><input type="checkbox" name="locked" value="1" checked?={ thread.Locked }/> Закрыть для ответов</label>
 			<button>Сохранить</button>
 		</form>
 	}
+}
+
+func canToggleTopic(t board.Thread) bool {
+	return t.CanTopic && t.ArchivedAt == nil && (!t.Locked || t.Topic)
+}
+
+templ topicForm(t board.Thread) {
+	<form method="post" action={ templ.SafeURL("/threads/" + num(t.ID) + "/topic") }>
+		<h2>Тема Telegram</h2>
+		@check("topic", "Синхронизировать с темой Telegram", t.Topic)
+		<button>Сохранить</button>
+	</form>
 }
 
 templ moderation(post board.Post, role board.Role) {

@@ -570,15 +570,15 @@
   .dock :is(.attach, .post-form > button) > svg { display: block; }
   .dock .attach :is(.file-picker, input) { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; border: 0; font-size: 0; opacity: 0; cursor: pointer; }
   .discussion > .dock { position: fixed; inset: auto 0 var(--keyboard, 0px); z-index: 2; }
-  #room-settings:not(:popover-open) { display: none; }
-  #room-settings { width: min(22rem, 100vw - 2rem); max-height: 90dvh; margin: auto; padding: 1rem; overflow-y: auto; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
-  #room-settings::backdrop { background: rgb(10 12 14 / 0.6); }
-  #room-settings h2 { margin: 0 0 0.8rem; font-size: 1.15rem; }
-  #room-settings form { display: grid; gap: 0.7rem; }
-  #room-settings label { display: grid; gap: 0.25rem; }
-  #room-settings p { margin: 0; }
-  #room-settings details { margin-top: 1rem; padding-top: 0.7rem; border-top: 1px solid var(--line); }
-  #room-settings details form { margin-top: 0.6rem; }
+  :is(#room-settings, #room-topic):not(:popover-open) { display: none; }
+  :is(#room-settings, #room-topic) { width: min(22rem, 100vw - 2rem); max-height: 90dvh; margin: auto; padding: 1rem; overflow-y: auto; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
+  :is(#room-settings, #room-topic)::backdrop { background: rgb(10 12 14 / 0.6); }
+  :is(#room-settings, #room-topic) h2 { margin: 0 0 0.8rem; font-size: 1.15rem; }
+  :is(#room-settings, #room-topic) form { display: grid; gap: 0.7rem; }
+  :is(#room-settings, #room-topic) label { display: grid; gap: 0.25rem; }
+  :is(#room-settings, #room-topic) p { margin: 0; }
+  :is(#room-settings, #room-topic) details { margin-top: 1rem; padding-top: 0.7rem; border-top: 1px solid var(--line); }
+  :is(#room-settings, #room-topic) details form { margin-top: 0.6rem; }
   .gear { flex: none; }
   .gear svg { display: none; }
   .room-history { margin-bottom: 0.8rem; }

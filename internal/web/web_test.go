@@ -643,3 +643,49 @@ func TestOwnThreadWithReplies(t *testing.T) {
 		t.Fatal(menu.body)
 	}
 }
+
+func TestTelegramTopicControls(t *testing.T) {
+	ctx := t.Context()
+	s := roomSite(t)
+	admin, visitor := s.browser(), s.browser()
+	const password = "long enough password"
+	if err := s.store.CreateAccount(ctx, nil, "root", password, true); err != nil {
+		t.Fatal(err)
+	}
+	_, op := visitor.post("/kpop/", nil, "subject", "Solo", "body", "Music")
+	code, err := s.store.NewLinkCode(ctx, storetest.Admin, "kpop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.store.LinkChat(ctx, code, -12345, 0, "Group"); err != nil {
+		t.Fatal(err)
+	}
+	bridge, err := s.store.Bridge(ctx, "kpop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.form("/staff/login", "name", "root", "password", password)
+	path := fmt.Sprintf("/posts/%d?menu", op.ID)
+	if strings.Contains(admin.get(path).body, `name="topic"`) {
+		t.Fatal("topics enabled by default")
+	}
+	bridge.ThreadTopics, bridge.RoomTopics = true, true
+	if err = s.store.SetBridgeOptions(ctx, storetest.Admin, "kpop", bridge.BridgeOptions); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.store.Rooms(ctx)
+	if err != nil || len(all) != 1 {
+		t.Fatal(all, err)
+	}
+	for _, url := range []string{path, fmt.Sprintf("/rooms/%d", all[0].ID)} {
+		if p := admin.get(url); !strings.Contains(p.body, `name="topic"`) {
+			t.Errorf("missing checkbox on %s (%d)", url, p.status)
+		}
+		if strings.Contains(visitor.get(url).body, `name="topic"`) {
+			t.Errorf("public checkbox on %s", url)
+		}
+	}
+	if strings.Contains(admin.get(fmt.Sprintf("/posts/%d?menu", *bridge.ThreadID)).body, `name="topic"`) {
+		t.Fatal("shared thread cannot have another topic")
+	}
+}

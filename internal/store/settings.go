@@ -46,6 +46,11 @@ func (s *Store) SaveSettings(ctx context.Context, by *board.Staff, settings boar
 		if err != nil {
 			return err
 		}
+		if settings.Rooms != s.Settings().Rooms {
+			if err := toggleRoomTopics(ctx, tx, settings.Rooms); err != nil {
+				return err
+			}
+		}
 		if settings.Rooms {
 			if err := openRooms(ctx, tx); err != nil {
 				return err

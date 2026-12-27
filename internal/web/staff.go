@@ -88,6 +88,34 @@ func (s *Server) dismiss(w http.ResponseWriter, r *http.Request, v *visitor) err
 	return seeOther(w, r, "/staff")
 }
 
+func (s *Server) threadTopic(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	t, err := s.Store.ThreadInfo(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if v.staff.RoleOn(t.Board) < board.Moderator {
+		return board.ErrForbidden
+	}
+	if s.Topics == nil {
+		return board.Invalid("Бот Telegram не подключён.")
+	}
+	if err = s.Topics.SetTopic(r.Context(), v.staff, id, r.PostFormValue("topic") == "1"); err != nil {
+		return err
+	}
+	if wantsJSON(r) {
+		writeJSON(w, r, http.StatusOK, map[string]bool{"reload": true})
+		return nil
+	}
+	if slug := r.PostFormValue("panel"); v.staff.IsAdmin && slug != "" {
+		return seeOther(w, r, "/staff/boards/"+url.PathEscape(slug))
+	}
+	return seeOther(w, r, view.ThreadPath(t, 0))
+}
+
 func (s *Server) threadFlags(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	id, err := pathID(r, "id")
 	if err != nil {
@@ -194,6 +222,11 @@ func (s *Server) showStaffBoard(w http.ResponseWriter, r *http.Request, v *visit
 	switch {
 	case err == nil:
 		tg.Bridge = &bridge
+		if v.staff.IsAdmin {
+			if tg.Topics, err = s.Store.Topics(r.Context(), b.Slug); err != nil {
+				return err
+			}
+		}
 		if bridge.ThreadID != nil {
 			if t, err := s.Store.ThreadInfo(r.Context(), *bridge.ThreadID); err == nil {
 				tg.ChatThread = &t
@@ -267,7 +300,23 @@ func (s *Server) telegramOptions(w http.ResponseWriter, r *http.Request, v *visi
 		return err
 	}
 	f := r.PostForm
+	threads, rooms := checked(f, "thread_topics"), checked(f, "room_topics")
+	if threads || rooms {
+		b, err := s.Store.Bridge(r.Context(), slug)
+		if err != nil {
+			return err
+		}
+		if b.ChatID == nil || b.TopicID != 0 || s.Topics == nil {
+			return board.Invalid("Подключите бота к общей теме группы Telegram.")
+		}
+		if (threads && !b.ThreadTopics) || (rooms && !b.RoomTopics) {
+			if err = s.Topics.CheckForum(r.Context(), *b.ChatID); err != nil {
+				return err
+			}
+		}
+	}
 	err := s.Store.SetBridgeOptions(r.Context(), v.staff, slug, store.BridgeOptions{
+		ThreadTopics: threads, RoomTopics: rooms, NowWatching: checked(f, "now_watching"),
 		ThreadID: chosenThread(f.Get("thread")),
 		ToChat:   store.BridgeScope(f.Get("to_chat")), ToBoard: checked(f, "to_board"),
 		NewThreads: checked(f, "new_threads"), ShowNames: checked(f, "show_names"),

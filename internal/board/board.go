@@ -88,6 +88,8 @@ type Thread struct {
 	FileCount  int
 	BumpedAt   time.Time
 	Chat       bool
+	Topic      bool
+	CanTopic   bool
 	Posts      []Post `db:"-"`
 }
 

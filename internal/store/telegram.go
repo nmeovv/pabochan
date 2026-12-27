@@ -20,26 +20,27 @@ const (
 	albumSettle      = 2 * time.Second
 
 	bridgeColumns = `b.board, b.chat_id, b.topic_id, b.chat_title, b.thread_id, b.to_chat, b.to_board, b.new_threads,
-		b.show_names, b.media, b.originals`
+		b.show_names, b.media, b.originals, b.thread_topics, b.room_topics, b.now_watching`
 
 	// Threads opened from the chat are forwarded too, otherwise their authors would miss the answers.
 	enqueuePost = `INSERT INTO telegram_outbox (board, chat_id, topic_id, post_id, media, originals)
 		SELECT b.board, b.chat_id, b.topic_id, $1, b.media, b.originals
-		FROM telegram_bridges b JOIN threads t ON t.board = b.board JOIN posts op ON op.id = t.id
+		FROM telegram_routes b JOIN threads t ON t.id = b.thread_id JOIN posts op ON op.id = t.id
 		WHERE t.id = $2 AND b.chat_id IS NOT NULL AND CASE b.to_chat
 			WHEN 'all' THEN true
-			WHEN 'common' THEN t.id = b.thread_id OR op.source = 'telegram'
+			WHEN 'common' THEN b.dedicated OR b.common OR op.source = 'telegram'
 			WHEN 'replies' THEN EXISTS (SELECT FROM post_links l JOIN telegram_messages m ON m.post_id = l.target
-				WHERE l.source = $1 AND m.chat_id = b.chat_id AND NOT m.outgoing)
+				WHERE l.source = $1 AND m.chat_id = b.chat_id AND NOT m.outgoing AND m.topic_id=b.topic_id)
 			ELSE false END`
 )
 
 // Bridge connects a board with a Telegram chat or with one topic of it.
 type Bridge struct {
-	Board     string
-	ChatID    *int64
-	TopicID   int64
-	ChatTitle string
+	Board             string
+	ChatID            *int64
+	TopicID           int64
+	ChatTitle         string
+	DedicatedThreadID int64 `db:"-"`
 	BridgeOptions
 }
 
@@ -75,13 +76,16 @@ const (
 
 // BridgeOptions configures one board-chat bridge (nil ThreadID starts a new thread on /link).
 type BridgeOptions struct {
-	ThreadID   *int64
-	ToChat     BridgeScope
-	ToBoard    bool
-	NewThreads bool
-	ShowNames  bool
-	Media      BridgeMedia
-	Originals  bool
+	ThreadID     *int64
+	ToChat       BridgeScope
+	ToBoard      bool
+	NewThreads   bool
+	ShowNames    bool
+	Media        BridgeMedia
+	Originals    bool
+	ThreadTopics bool
+	RoomTopics   bool
+	NowWatching  bool
 }
 
 func (s *Store) Bridge(ctx context.Context, slug string) (Bridge, error) {
@@ -90,7 +94,7 @@ func (s *Store) Bridge(ctx context.Context, slug string) (Bridge, error) {
 
 func (s *Store) BridgeByChat(ctx context.Context, chatID, topicID int64) (Bridge, error) {
 	return one[Bridge](ctx, s.pool, `SELECT `+bridgeColumns+` FROM telegram_bridges b
-		WHERE b.chat_id = $1 AND b.topic_id IN (0, $2) ORDER BY b.topic_id DESC LIMIT 1`, chatID, topicID)
+		WHERE b.chat_id = $1 AND b.topic_id = $2`, chatID, topicID)
 }
 
 // NewLinkCode returns a one-time code for the /link command. A nil threadID means that linking starts a thread.
@@ -103,13 +107,16 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 		if err := pinChatThread(ctx, tx, slug, threadID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO telegram_bridges (board, link_code, code_expires_at, thread_id)
+		tag, err := tx.Exec(ctx, `INSERT INTO telegram_bridges (board, link_code, code_expires_at, thread_id)
 			VALUES ($1, $2, now() + $3::interval, $4)
 			ON CONFLICT (board) DO UPDATE SET link_code = excluded.link_code, code_expires_at = excluded.code_expires_at,
-				thread_id = excluded.thread_id`,
+				thread_id = excluded.thread_id WHERE telegram_bridges.chat_id IS NULL`,
 			slug, identity.TokenHash(code), linkCodeLifetime, threadID)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return board.Invalid("Сначала отключите прежний чат.")
 		}
 		return logAction(ctx, tx, by, "Код для Telegram", &slug, nil, "")
 	})
@@ -120,9 +127,18 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64, title string) (board.Board, error) {
 	var b board.Board
 	err := s.tx(ctx, func(tx pgx.Tx) error {
+		if topicID != 0 {
+			taken, err := value[bool](ctx, tx, `SELECT EXISTS(SELECT FROM telegram_topics WHERE chat_id=$1 AND topic_id=$2)`, chatID, topicID)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return board.Invalid("Эта тема уже связана с тредом.")
+			}
+		}
 		slug, err := value[string](ctx, tx, `UPDATE telegram_bridges SET chat_id = $2, topic_id = $3, chat_title = $4,
 			link_code = NULL, code_expires_at = NULL
-			WHERE link_code = $1 AND code_expires_at > now() RETURNING board`, identity.TokenHash(code), chatID, topicID, title)
+			WHERE link_code = $1 AND chat_id IS NULL AND code_expires_at > now() RETURNING board`, identity.TokenHash(code), chatID, topicID, title)
 		if isUnique(err) {
 			return board.Invalid("Этот чат уже подключён к другой доске.")
 		}
@@ -189,7 +205,7 @@ func pinChatThread(ctx context.Context, tx pgx.Tx, slug string, threadID *int64)
 	if threadID == nil {
 		return nil
 	}
-	err := mustAffect(tx.Exec(ctx, `UPDATE threads SET sticky = true WHERE id = $1 AND board = $2 AND archived_at IS NULL`, *threadID, slug))
+	err := mustAffect(tx.Exec(ctx, `UPDATE threads SET sticky = true WHERE id = $1 AND board = $2 AND archived_at IS NULL AND NOT EXISTS(SELECT FROM telegram_topics WHERE thread_id=$1 AND enabled)`, *threadID, slug))
 	if errors.Is(err, board.ErrNotFound) {
 		return board.Invalid("Такого открытого треда на этой доске нет.")
 	}
@@ -199,7 +215,7 @@ func pinChatThread(ctx context.Context, tx pgx.Tx, slug string, threadID *int64)
 // PinnedThreads lists what an admin can link to the chat.
 func (s *Store) PinnedThreads(ctx context.Context, slug string) ([]board.Thread, error) {
 	return list[board.Thread](ctx, s.pool, `SELECT `+s.threadFields()+` FROM threads t
-		WHERE t.board = $1 AND t.archived_at IS NULL AND (t.sticky OR `+linkedToChat+`) ORDER BY t.id DESC`, slug)
+		WHERE t.board = $1 AND t.archived_at IS NULL AND NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id=t.id AND enabled) AND (t.sticky OR `+linkedToChat+`) ORDER BY t.id DESC`, slug)
 }
 
 func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug string, o BridgeOptions) error {
@@ -214,7 +230,21 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 			return err
 		}
 		err := mustAffect(tx.Exec(ctx, `UPDATE telegram_bridges SET to_chat = $2, to_board = $3, new_threads = $4,
-			show_names = $5, media = $6, originals = $7, thread_id = $8 WHERE board = $1`, slug, o.ToChat, o.ToBoard, o.NewThreads, o.ShowNames, o.Media, o.Originals, o.ThreadID))
+			show_names = $5, media = $6, originals = $7, thread_id = $8,
+			thread_topics=$9, room_topics=$10, now_watching=$11 WHERE board = $1 AND (NOT ($9 OR $10) OR (chat_id IS NOT NULL AND topic_id=0))`,
+			slug, o.ToChat, o.ToBoard, o.NewThreads, o.ShowNames, o.Media, o.Originals, o.ThreadID,
+			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics))
+		if errors.Is(err, board.ErrNotFound) && (o.ThreadTopics || o.RoomTopics) {
+			return board.Invalid("Подключите бота к общей теме группы Telegram.")
+		}
+		if isUnique(err) {
+			return board.Invalid("Комнаты уже подключены к другой группе.")
+		}
+		if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE telegram_topics x SET enabled=false FROM threads t
+				WHERE x.thread_id=t.id AND x.board=$1 AND x.enabled
+				AND NOT CASE WHEN t.board='`+board.RoomsSlug+`' THEN $2::boolean ELSE $3::boolean END`, slug, o.RoomTopics, o.ThreadTopics)
+		}
 		if err != nil {
 			return err
 		}
@@ -222,8 +252,8 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 		if err != nil {
 			return err
 		}
-		return logAction(ctx, tx, by, "Настройка моста", &slug, &thread, fmt.Sprintf("в чат: %s, на доску: %s, треды из чата: %s, имена: %s, файлы: %s, без сжатия: %s",
-			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals)))
+		return logAction(ctx, tx, by, "Настройка моста", &slug, &thread, fmt.Sprintf("в чат: %s, на доску: %s, треды из чата: %s, имена: %s, файлы: %s, без сжатия: %s, темы тредов: %s, темы комнат: %s, Now watching: %s",
+			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals), yesNo(o.ThreadTopics), yesNo(o.RoomTopics), yesNo(o.RoomTopics && o.NowWatching)))
 	})
 }
 
@@ -238,11 +268,14 @@ func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error 
 }
 
 func unlink(ctx context.Context, tx pgx.Tx, slug string) error {
+	if _, err := tx.Exec(ctx, `UPDATE telegram_topics SET enabled=false WHERE board=$1 AND enabled`, slug); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, slug)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND post_id IS NOT NULL`, slug); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND delete_message IS NULL AND topic_action IS DISTINCT FROM 'close'`, slug); err != nil {
 		return err
 	}
 	return mustAffect(tag, nil)
@@ -254,10 +287,13 @@ func (s *Store) MoveChat(ctx context.Context, from, to int64) error {
 		if _, err := tx.Exec(ctx, `UPDATE telegram_bridges SET chat_id = $2 WHERE chat_id = $1`, from, to); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE telegram_topics SET chat_id=$2 WHERE chat_id=$1`, from, to); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE telegram_inbox SET chat_id = $2 WHERE chat_id = $1`, from, to); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE telegram_outbox SET chat_id = $2 WHERE chat_id = $1 AND post_id IS NOT NULL`, from, to)
+		_, err := tx.Exec(ctx, `UPDATE telegram_outbox SET chat_id = $2 WHERE chat_id = $1 AND delete_message IS NULL`, from, to)
 		return err
 	})
 }
@@ -336,8 +372,8 @@ func (s *Store) PostponeUpdates(ctx context.Context, ids []int64, d Delay) error
 
 func recordTelegram(ctx context.Context, tx pgx.Tx, postID int64, n NewPost) error {
 	o := n.Telegram
-	_, err := tx.Exec(ctx, `INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing)
-		SELECT $1, unnest($2::bigint[]), $3, false`, o.ChatID, o.MessageIDs, postID)
+	_, err := tx.Exec(ctx, `INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing,topic_id)
+		SELECT $1, unnest($2::bigint[]), $3, false,$4`, o.ChatID, o.MessageIDs, postID, o.TopicID)
 	if isUnique(err) {
 		return board.ErrDuplicate
 	}
@@ -385,9 +421,9 @@ func (s *Store) PostByMessage(ctx context.Context, chatID, messageID int64) (boa
 }
 
 // ChatMessages finds which of the posts the chat has, with the first message of each.
-func (s *Store) ChatMessages(ctx context.Context, chatID int64, posts []int64) (map[int64]int64, error) {
+func (s *Store) ChatMessages(ctx context.Context, chatID, topicID int64, posts []int64) (map[int64]int64, error) {
 	rows, err := list[struct{ PostID, MessageID int64 }](ctx, s.pool, `SELECT post_id, min(message_id) AS message_id
-		FROM telegram_messages WHERE chat_id = $1 AND post_id = ANY($2) GROUP BY post_id`, chatID, posts)
+		FROM telegram_messages WHERE chat_id = $1 AND post_id = ANY($2) AND topic_id=$3 GROUP BY post_id`, chatID, posts, topicID)
 	out := make(map[int64]int64, len(rows))
 	for _, r := range rows {
 		out[r.PostID] = r.MessageID
@@ -395,9 +431,18 @@ func (s *Store) ChatMessages(ctx context.Context, chatID int64, posts []int64) (
 	return out, err
 }
 
+type TopicAction string
+
+const (
+	TopicClose  TopicAction = "close"
+	TopicReopen TopicAction = "reopen"
+)
+
 // Delivery is a queued message for a chat: a post, deletion or reaction.
 type Delivery struct {
 	ID            int64
+	TopicAction   TopicAction
+	VideoID       *int64
 	ChatID        int64
 	TopicID       int64
 	PostID        *int64
@@ -412,7 +457,7 @@ type Delivery struct {
 
 // DueDeliveries returns the oldest delivery of each chat, so messages keep their order.
 func (s *Store) DueDeliveries(ctx context.Context) ([]Delivery, error) {
-	return list[Delivery](ctx, s.pool, `SELECT id, chat_id, topic_id, post_id, media, originals, delete_message, reaction, parts_sent, sent_keys, attempts FROM (
+	return list[Delivery](ctx, s.pool, `SELECT id, coalesce(topic_action,'') AS topic_action, video_id, chat_id, topic_id, post_id, media, originals, delete_message, reaction, parts_sent, sent_keys, attempts FROM (
 			SELECT DISTINCT ON (chat_id) * FROM telegram_outbox WHERE failed_at IS NULL ORDER BY chat_id, id
 		) head WHERE next_at <= now() ORDER BY id`)
 }
@@ -424,10 +469,10 @@ func (s *Store) PartSent(ctx context.Context, d Delivery, messages []int64) (gon
 		gone, err = value[bool](ctx, tx, `WITH post AS (
  SELECT id FROM posts WHERE id = $3 FOR KEY SHARE
  ), recorded AS (
- INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing)
- SELECT $1, message, post.id, true FROM post, unnest($2::bigint[]) message
+ INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing,topic_id)
+ SELECT $1, message, post.id, true,$4 FROM post, unnest($2::bigint[]) message
  ON CONFLICT DO NOTHING
- ) SELECT NOT EXISTS (SELECT FROM post)`, d.ChatID, messages, d.PostID)
+ ) SELECT NOT EXISTS (SELECT FROM post)`, d.ChatID, messages, d.PostID, d.TopicID)
 		if err != nil {
 			return err
 		}
@@ -486,7 +531,7 @@ func (s *Store) ReactionTarget(ctx context.Context, d Delivery) (int64, error) {
 		return 0, nil
 	}
 	return value[int64](ctx, s.pool, `SELECT coalesce((SELECT CASE WHEN m.bot_reaction <> o.reaction THEN m.message_id END
-		FROM telegram_outbox o JOIN telegram_messages m ON m.post_id=o.post_id AND m.chat_id=o.chat_id
+		FROM telegram_outbox o JOIN telegram_messages m ON m.post_id=o.post_id AND m.chat_id=o.chat_id AND m.topic_id=o.topic_id
 		JOIN telegram_bridges b ON b.board=o.board AND b.chat_id=o.chat_id AND b.to_chat <> 'none'
 		WHERE o.id=$1 ORDER BY m.message_id LIMIT 1),0)`, d.ID)
 }

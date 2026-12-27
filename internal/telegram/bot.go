@@ -40,9 +40,10 @@ type Deps struct {
 
 type Bot struct {
 	Deps
-	api  client
-	me   atomic.Pointer[user]
-	tick time.Duration
+	topicMu sync.Mutex
+	api     client
+	me      atomic.Pointer[user]
+	tick    time.Duration
 	// inbox and outbox are separate, so an upload does not delay incoming messages of the same chat.
 	inbox, outbox *lanes
 }

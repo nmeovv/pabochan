@@ -287,6 +287,15 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
 					<a href="/rooms/">{ tr(ctx, "Все комнаты") }</a>
 					<h1>{ roomName(ctx, r.Room) }</h1>
+					if t.Topic {
+						<span class="tag">Telegram</span>
+					}
+					if canToggleTopic(t) && p.Staff.RoleOn(board.RoomsSlug) >= board.Moderator {
+						<button type="button" class="link" popovertarget="room-topic">Тема Telegram</button>
+						<div id="room-topic" popover>
+							@topicForm(t)
+						</div>
+					}
 					<span class="viewers">
 						@viewerCount(r.Viewers)
 					</span>
