@@ -55,11 +55,11 @@ func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string
 				SELECT emoji FROM post_reactions WHERE post_id=$1 AND message_id=0 AND emoji <> '💀'
 				GROUP BY emoji ORDER BY count(*) DESC, emoji COLLATE "C" LIMIT 1
 			),'')
-			FROM posts p JOIN threads t ON t.id=p.thread_id JOIN telegram_bridges b ON b.board=t.board
+			FROM posts p JOIN threads t ON t.id=p.thread_id JOIN telegram_routes b ON b.thread_id=t.id
 			WHERE p.id=$1 AND b.to_chat <> 'none' AND (
-				EXISTS (SELECT FROM telegram_messages m WHERE m.post_id=p.id AND m.chat_id=b.chat_id)
+				EXISTS (SELECT FROM telegram_messages m WHERE m.post_id=p.id AND m.chat_id=b.chat_id AND m.topic_id=b.topic_id)
 				OR EXISTS (SELECT FROM telegram_outbox o WHERE o.post_id=p.id AND o.chat_id=b.chat_id
-					AND o.reaction IS NULL AND o.failed_at IS NULL)
+					AND o.topic_id=b.topic_id AND o.reaction IS NULL AND o.failed_at IS NULL)
 			)`, id)
 		return err
 	})
@@ -74,8 +74,9 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		var err error
 		post, err = one[board.Link](ctx, tx, `SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id=m.post_id
-   JOIN threads t ON t.id=p.thread_id JOIN telegram_bridges b ON b.board=t.board AND b.chat_id=m.chat_id
-   WHERE m.chat_id=$1 AND m.message_id=$2 AND b.to_board FOR UPDATE OF p`, chatID, messageID)
+   JOIN threads t ON t.id=p.thread_id JOIN telegram_routes b ON b.thread_id=t.id AND b.chat_id=m.chat_id AND b.topic_id=m.topic_id
+   WHERE m.chat_id=$1 AND m.message_id=$2 AND b.to_board
+   AND ($3 OR t.board <> '`+board.RoomsSlug+`') FOR UPDATE OF p`, chatID, messageID, s.Settings().Rooms)
 		if errors.Is(err, board.ErrNotFound) {
 			return nil
 		}

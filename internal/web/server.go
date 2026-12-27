@@ -32,8 +32,14 @@ type Captcha interface {
 	WriteAudio(w io.Writer, id string) error
 }
 
+type ForumBot interface {
+	CheckForum(context.Context, int64) error
+	SetTopic(context.Context, *board.Staff, int64, bool) error
+}
+
 // Deps are the parts the handlers use. BotName returns "" while Telegram is off.
 type Deps struct {
+	Topics       ForumBot
 	Config       config.Config
 	Store        *store.Store
 	Library      *media.Library
@@ -157,6 +163,7 @@ func (s *Server) routes() http.Handler {
 	handle("POST /posts/{id}/delete", s.deleteOwn)
 	staff("POST /posts/{id}/moderate", s.moderate)
 	staff("POST /posts/{id}/dismiss", s.dismiss)
+	staff("POST /threads/{id}/topic", s.threadTopic)
 	staff("POST /threads/{id}/flags", s.threadFlags)
 
 	handle("GET /releases", s.releasesOnly(s.releasesSlash))

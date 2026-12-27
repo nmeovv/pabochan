@@ -56,6 +56,9 @@ templ Previews(threads []board.Thread, zone *time.Location) {
 }
 
 templ threadTags(t board.Thread) {
+	if t.Topic {
+		<span class="tag">Telegram</span>
+	}
 	if t.Chat {
 		<span class="tag chat">{ tr(ctx, "чат в Telegram") }</span>
 	}

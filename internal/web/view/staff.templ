@@ -183,6 +183,7 @@ templ StaffBoards(p Page, blank board.Board) {
 
 // Telegram is the bridge block of the board settings. Bridge is nil when no chat is linked.
 type Telegram struct {
+	Topics     []store.Topic
 	HasToken   bool
 	Mode       board.TelegramMode
 	BotName    string
@@ -239,6 +240,33 @@ templ telegram(p Page, b board.Board, tg Telegram) {
 					<form method="post" action="/staff/telegram/retry"><button>Повторить недоставленное</button></form>
 				}
 				@bridgeForm(b.Slug, tg.Bridge.BridgeOptions, tg.Pinned)
+				if len(tg.Topics) > 0 {
+					<h3>Темы Telegram</h3>
+					for _, x := range tg.Topics {
+						<form method="post" action={ templ.SafeURL("/threads/" + num(x.ThreadID) + "/topic") }>
+							<input type="hidden" name="panel" value={ b.Slug }/>
+							{{ hiddenRoom := x.Board == board.RoomsSlug && !p.Rooms }}
+							if hiddenRoom {
+								<span>/rooms/ №{ num(x.ThreadID) } { x.Subject }</span>
+							} else {
+								<a href={ templ.SafeURL(threadPath(x.Board, x.ThreadID)) }>/{ x.Board }/ №{ num(x.ThreadID) } { x.Subject }</a>
+							}
+							if x.Broken && x.Enabled {
+								<span class="error">Тема недоступна</span>
+							} else if hiddenRoom || x.Closed || !x.Enabled {
+								<span>Закрыта</span>
+							} else {
+								<span>Активна</span>
+							}
+							if x.Enabled {
+								<button name="topic" value="0">Отключить</button>
+							}
+							if (!x.Enabled || x.Broken) && !hiddenRoom && !x.Closed && tg.Bridge.AllowsTopic(x.Board) {
+								<button name="topic" value="1">Подключить</button>
+							}
+						</form>
+					}
+				}
 				if tg.ChatThread != nil && tg.ChatOP != nil {
 					@chatThreadAppearance(b.Slug, *tg.ChatThread, *tg.ChatOP)
 				}
@@ -297,6 +325,10 @@ templ bridgeForm(slug string, o store.BridgeOptions, pinned []board.Thread) {
 		</label>
 		<p class="hint">Каждый пост приходит в чат одним сообщением. Оно отвечает первому адресату и цитирует остальных.</p>
 		@check("to_board", "Сообщения из чата публиковать на доске", o.ToBoard)
+		@check("thread_topics", "Разрешить отдельные темы Telegram для тредов", o.ThreadTopics)
+		@check("room_topics", "Разрешить отдельные темы Telegram для комнат", o.RoomTopics)
+		@check("now_watching", "Писать «Now watching» в тему общей комнаты при начале видео", o.NowWatching)
+		<p class="hint">Включите темы в группе и дайте боту право управлять ими. Выберите треды и комнаты в меню модерации. При отключении темы закроются, история останется.</p>
 		@check("new_threads", "Разрешить создавать треды командой /thread", o.NewThreads)
 		@check("show_names", "Показывать имена из чата тем, кто не поставил ник", o.ShowNames)
 		<label>

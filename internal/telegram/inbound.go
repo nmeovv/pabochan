@@ -96,14 +96,23 @@ func (b *Bot) publish(ctx context.Context, group []store.Update, ids []int64) (b
 		return false, nil
 	}
 	bridge, err := b.Store.BridgeByChat(ctx, chatID, first.topic())
+	if errors.Is(err, board.ErrNotFound) && first.topic() != 0 {
+		bridge, err = b.Store.TopicBridge(ctx, chatID, first.topic())
+	}
 	if errors.Is(err, board.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	if bridge.Board == board.RoomsSlug && !b.Store.Settings().Rooms {
+		return false, nil
+	}
 	if !bridge.ToBoard {
 		return false, nil
+	}
+	if ownThread && bridge.DedicatedThreadID != 0 {
+		return false, b.say(ctx, chatID, first, "Создать тред можно в общем чате.")
 	}
 	if ownThread {
 		return b.openThread(ctx, chatID, bridge, messages, ids, argument)
@@ -174,12 +183,15 @@ func (b *Bot) create(ctx context.Context, chatID int64, bridge store.Bridge, mes
 	post.StickerID = stickerID
 	post.ThreadID = threadID
 	_, err = b.save(ctx, post, text, replyPrefix(answered, messages[0]), uploads)
+	if bridge.DedicatedThreadID != 0 && (permanent(err) || errors.Is(err, board.ErrNotFound)) {
+		return false, nil
+	}
 	return err == nil, err
 }
 
 func (b *Bot) draft(ctx context.Context, chatID int64, bridge store.Bridge, messages []*message, ids []int64) (store.NewPost, error) {
 	sender, name := messages[0].sender()
-	origin := &store.TelegramOrigin{ChatID: chatID, UpdateIDs: ids}
+	origin := &store.TelegramOrigin{ChatID: chatID, UpdateIDs: ids, TopicID: messages[0].topic(), Dedicated: bridge.DedicatedThreadID != 0}
 	for _, m := range messages {
 		origin.MessageIDs = append(origin.MessageIDs, m.ID)
 	}
@@ -227,13 +239,16 @@ func permanent(err error) bool {
 
 // destination finds the thread for a message: the one that the chat shares, or a separate thread that it answers.
 func (b *Bot) destination(ctx context.Context, chatID int64, bridge store.Bridge, m *message) (threadID, answered int64, err error) {
-	if m.ReplyTo != nil {
+	if m.ReplyTo != nil && m.ReplyTo.ID != m.topic() {
 		post, err := b.Store.PostByMessage(ctx, chatID, m.ReplyTo.ID)
 		if err != nil && !errors.Is(err, board.ErrNotFound) {
 			return 0, 0, err
 		}
 		if err == nil && post.Board == bridge.Board {
 			answered = post.PostID
+			if bridge.DedicatedThreadID != 0 {
+				return bridge.DedicatedThreadID, answered, nil
+			}
 			follow, err := b.follows(ctx, bridge, post.ThreadID)
 			if err != nil {
 				return 0, 0, err
@@ -243,6 +258,9 @@ func (b *Bot) destination(ctx context.Context, chatID int64, bridge store.Bridge
 			}
 		}
 	}
+	if bridge.DedicatedThreadID != 0 {
+		return bridge.DedicatedThreadID, 0, nil
+	}
 	threadID, err = b.Store.ChatThread(ctx, bridge.Board)
 	return threadID, answered, err
 }
@@ -250,7 +268,7 @@ func (b *Bot) destination(ctx context.Context, chatID int64, bridge store.Bridge
 // follows picks the threads whose new posts the chat also sees. The talk about any other post goes on in the shared thread.
 func (b *Bot) follows(ctx context.Context, bridge store.Bridge, threadID int64) (bool, error) {
 	t, err := b.Store.ThreadInfo(ctx, threadID)
-	if err != nil || t.Closed() || bridge.IsCommon(threadID) {
+	if err != nil || t.Closed() || t.Topic || bridge.IsCommon(threadID) {
 		return false, err
 	}
 	if bridge.ToChat == store.ScopeAll {

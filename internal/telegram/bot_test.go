@@ -111,7 +111,15 @@ func (f *fakeAPI) result(r request) any {
 			time.Sleep(5 * time.Millisecond)
 		}
 		return kept
+	case "getChat":
+		return map[string]any{"is_forum": true}
+	case "createForumTopic":
+		f.nextID++
+		return map[string]any{"message_thread_id": f.nextID}
 	case "getChatMember":
+		if r.params["user_id"] == float64(1) {
+			return map[string]any{"status": "administrator", "can_manage_topics": true}
+		}
 		if r.params["user_id"] == float64(adminID) {
 			return map[string]any{"status": "administrator"}
 		}

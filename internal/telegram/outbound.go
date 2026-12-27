@@ -25,8 +25,6 @@ const (
 	maxThumbSide = 320
 )
 
-var errUnlinked = errors.New("the board has no chat")
-
 // maxQuotes caps how many replied-to posts are quoted in one message.
 const maxQuotes = 5
 
@@ -43,6 +41,12 @@ func (b *Bot) sendDue(ctx context.Context, l *lanes) error {
 
 func (b *Bot) deliver(ctx context.Context, d store.Delivery) {
 	err := b.send(ctx, d)
+	if d.TopicID != 0 && topicMissing(err) {
+		slog.WarnContext(ctx, "telegram: missing topic", "delivery", d.ID, "err", err)
+		if found, markErr := b.Store.BreakTopic(ctx, d); markErr != nil || found || d.TopicAction != "" {
+			err = markErr
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -55,7 +59,11 @@ func (b *Bot) deliver(ctx context.Context, d store.Delivery) {
 				slog.ErrorContext(ctx, "telegram: move a chat", "err", moveErr)
 			}
 		}
-		err = b.Store.PostponeDelivery(ctx, d.ID, plan(err, d.Attempts))
+		delay := plan(err, d.Attempts)
+		if d.TopicID != 0 && refused(err) {
+			delay.GiveUp = true
+		}
+		err = b.Store.PostponeDelivery(ctx, d.ID, delay)
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.ErrorContext(ctx, "telegram: update the outbox", "delivery", d.ID, "err", err)
@@ -65,6 +73,9 @@ func (b *Bot) deliver(ctx context.Context, d store.Delivery) {
 
 // send skips the parts that the chat already has.
 func (b *Bot) send(ctx context.Context, d store.Delivery) error {
+	if d.TopicAction != "" || d.VideoID != nil {
+		return b.sendTopicEvent(ctx, d)
+	}
 	if d.Reaction != nil {
 		return b.sendReaction(ctx, d)
 	}
@@ -83,11 +94,14 @@ func (b *Bot) send(ctx context.Context, d store.Delivery) error {
 	if err != nil {
 		return err
 	}
-	parts, err := b.parts(ctx, d, post)
-	// The board was unlinked after this delivery was read from the queue.
-	if errors.Is(err, errUnlinked) {
+	threadOnly, err := b.Store.MatchDeliveryDestination(ctx, d, post.ThreadID)
+	if errors.Is(err, board.ErrNotFound) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	parts, err := b.parts(ctx, d, post, threadOnly)
 	if err != nil {
 		return err
 	}
@@ -196,22 +210,14 @@ func nativeReply(sections []section, inChat map[int64]int64) int64 {
 	return inChat[id]
 }
 
-func (b *Bot) parts(ctx context.Context, d store.Delivery, p board.Post) ([]part, error) {
+func (b *Bot) parts(ctx context.Context, d store.Delivery, p board.Post, threadOnly bool) ([]part, error) {
 	nodes := markup.Parse(p.Body)
 	thread, err := b.Store.ThreadInfo(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
 	}
-	bridge, err := b.Store.Bridge(ctx, p.Board)
-	if errors.Is(err, board.ErrNotFound) {
-		return nil, errUnlinked
-	}
-	if err != nil {
-		return nil, err
-	}
-	// The chat itself is the common thread, so plain posts there need neither a subject nor an answer to the first post.
-	plain := !p.IsOP() && bridge.IsCommon(p.ThreadID)
-	inChat, err := b.Store.ChatMessages(ctx, d.ChatID, append(markup.Refs(nodes), p.ThreadID))
+	plain := !p.IsOP() && threadOnly
+	inChat, err := b.Store.ChatMessages(ctx, d.ChatID, d.TopicID, append(markup.Refs(nodes), p.ThreadID))
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +299,11 @@ func (b *Bot) header(p board.Post, url, subject string, skipped []board.File) *r
 		r.span("bold", "", subject)
 		r.write("\n")
 	}
-	r.span("text_link", url, fmt.Sprintf("Пост №%d", p.ID))
+	if p.IsOP() && p.Board == board.RoomsSlug {
+		r.span("text_link", fmt.Sprintf("%s/rooms/%d", b.SiteURL, p.ID), "Смотреть вместе")
+	} else {
+		r.span("text_link", url, fmt.Sprintf("Пост №%d", p.ID))
+	}
 	r.write(" · ")
 	if icon, ok := board.FindIcon(p.Icon); ok && icon.EmojiID != "" {
 		r.customEmoji(icon.EmojiID, board.IconFallback)

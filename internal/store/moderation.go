@@ -181,7 +181,10 @@ func deletePosts(ctx context.Context, tx pgx.Tx, ids []int64) ([]Removed, error)
 	_, err := tx.Exec(ctx, `INSERT INTO telegram_outbox (board, chat_id, topic_id, delete_message)
 		SELECT t.board, m.chat_id, 0, m.message_id FROM telegram_messages m
 		JOIN posts p ON p.id = m.post_id JOIN threads t ON t.id = p.thread_id
-		WHERE m.outgoing AND (p.id = ANY($1) OR p.thread_id = ANY($1))`, ids)
+		WHERE m.outgoing AND (p.id = ANY($1) OR p.thread_id = ANY($1))
+        AND NOT (p.thread_id = ANY($1) AND EXISTS (
+            SELECT FROM telegram_topics x WHERE x.thread_id=p.thread_id
+            AND x.chat_id=m.chat_id AND x.topic_id=m.topic_id))`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +209,7 @@ func recount(ctx context.Context, tx pgx.Tx, threads []int64) error {
 		post_count = (SELECT count(*) FROM posts WHERE thread_id = t.id),
 		file_count = (SELECT count(*) FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE p.thread_id = t.id),
 		bumped_at = coalesce((SELECT max(created_at) FROM (
-			SELECT created_at, sage FROM posts WHERE thread_id = t.id ORDER BY id LIMIT b.bump_limit) counted
+			SELECT created_at, sage FROM posts WHERE thread_id = t.id ORDER BY id LIMIT CASE WHEN t.board<>'`+board.RoomsSlug+`' THEN b.bump_limit END) counted
 			WHERE NOT sage), t.bumped_at)
 		FROM boards b WHERE b.slug = t.board AND t.id = ANY($1)`, threads)
 	return err
@@ -270,7 +273,9 @@ func (s *Store) SetThreadFlags(ctx context.Context, by *board.Staff, threadID in
 		if by.RoleOn(slug) < board.Moderator {
 			return board.ErrForbidden
 		}
-		if _, err := tx.Exec(ctx, `UPDATE threads SET sticky = $2, locked = $3 WHERE id = $1`, threadID, sticky, locked); err != nil {
+		sticky, err = value[bool](ctx, tx, `UPDATE threads SET sticky = CASE WHEN board='`+board.RoomsSlug+`' THEN sticky ELSE $2 END,
+ locked = $3 WHERE id = $1 RETURNING sticky`, threadID, sticky, locked)
+		if err != nil {
 			return err
 		}
 		detail := fmt.Sprintf("закреплён: %s, закрыт: %s", yesNo(sticky), yesNo(locked))

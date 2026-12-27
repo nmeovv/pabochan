@@ -98,6 +98,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	defer cancel()
 
 	botName := func() string { return "" }
+	var topicBot web.ForumBot
 	var syncStickers func(context.Context, string) (int, error)
 	if cfg.TelegramToken != "" {
 		bot := telegram.New(telegram.Deps{
@@ -105,6 +106,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 			Store: db, Posting: posts, Library: library,
 			Hasher: identity.NewHasher(cfg.Secret), SiteURL: cfg.Origin(),
 		})
+		topicBot = bot
 		botName = bot.Name
 		syncStickers = bot.SyncStickers
 		background.Go(func() { bot.Run(ctx) })
@@ -121,7 +123,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	background.Go(func() { watch.Run(ctx) })
 
 	handler, err := web.New(web.Deps{
-		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, BotName: botName, SyncStickers: syncStickers,
+		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err
