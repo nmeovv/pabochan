@@ -70,7 +70,7 @@ templ roomCards(rooms []board.Room) {
 templ ActiveRooms(rooms []board.Room) {
 	<div>
 		if len(rooms) > 0 {
-			<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
+			<h2>{ tr(ctx, "Сейчас смотрят") } ({ fmt.Sprint(totalViewers(rooms)) })</h2>
 			@roomCards(rooms)
 		} else {
 			<p class="hint">{ tr(ctx, "Сейчас ни в одной комнате не идёт видео.") }</p>
@@ -124,10 +124,7 @@ templ roomCreateForm(f RoomForm) {
 		}
 		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
-			<label>
-				{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
-				<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
-			</label>
+			@nameField(f.Form)
 		}
 		@roomOptions(f.MaxSeconds, f.RepeatSeconds, f.HostOnly)
 		if !f.IsStaff {
@@ -242,10 +239,7 @@ templ roomVideoForm(f RoomForm) {
 		if f.Names {
 			<details class="extras">
 				<summary>{ tr(ctx, "Указать имя") }</summary>
-				<label>
-					{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
-					<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
-				</label>
+				@nameField(f.Form)
 			</details>
 		}
 	</form>

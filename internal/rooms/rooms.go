@@ -68,15 +68,17 @@ func (s *Service) All() []board.Room {
 	return nil
 }
 
-func (s *Service) Watched() int {
+func activeViewers(rooms []board.Room) int {
 	n := 0
-	for _, r := range s.All() {
+	for _, r := range rooms {
 		if r.Active() {
-			n++
+			n += r.Viewers
 		}
 	}
 	return n
 }
+
+func (s *Service) Watched() int { return activeViewers(s.All()) }
 
 // List returns the open and the archived rooms. The memory can still hold a room that was archived a moment ago.
 func (s *Service) List(ctx context.Context) (open, archived []board.Room, err error) {
@@ -139,16 +141,12 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 	}()
 	seen := make(map[int64]board.Room, len(rooms))
 	var playing []int64
-	watched := 0
 	for i := range rooms {
 		r := &rooms[i]
 		r.Viewers = s.hub.Viewers(r.ID)
 		seen[r.ID] = *r
-		if r.Active() {
-			watched++
-			if !r.Paused {
-				playing = append(playing, r.ID)
-			}
+		if r.Active() && !r.Paused {
+			playing = append(playing, r.ID)
 		}
 		if s.announce(*r) {
 			changed[r.ID] = true
@@ -157,7 +155,7 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	if watched != s.watched {
+	if watched := activeViewers(rooms); watched != s.watched {
 		s.watched = watched
 		s.hub.ActiveRooms(watched)
 	}

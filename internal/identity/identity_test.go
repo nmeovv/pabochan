@@ -47,3 +47,30 @@ func TestPassword(t *testing.T) {
 		t.Error("password check is broken")
 	}
 }
+
+func TestTripcode(t *testing.T) {
+	vectors := []struct{ pass, want string }{
+		{"a", "!ZnBI2EKkq."},
+		{"test", "!.CzKQna1OU"},
+		{"password", "!ozOtJW9BFA"},
+		{"tea", "!WokonZwxw2"},
+		{"12345678", "!WBRXcNtpf."},
+		{"пароль", "!1adwcGKZRc"},
+	}
+	h := NewHasher("secret")
+	for _, v := range vectors {
+		if got := h.Tripcode(v.pass); got != v.want {
+			t.Errorf("Tripcode(%q) = %q, want %q", v.pass, got, v.want)
+		}
+	}
+	sec := h.Tripcode("#secret")
+	if len(sec) != 12 || sec[:2] != "!!" {
+		t.Fatalf("secure tripcode = %q, want !! + 10 chars", sec)
+	}
+	if both := h.Tripcode("tea#secret"); both != "!WokonZwxw2"+sec {
+		t.Errorf("combined tripcode = %q", both)
+	}
+	if h.Tripcode("") != "" || h.Tripcode("#") != "" {
+		t.Error("empty passwords must yield empty tripcode")
+	}
+}

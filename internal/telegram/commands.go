@@ -105,10 +105,10 @@ func (b *Bot) nick(ctx context.Context, chatID int64, m *message, argument strin
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return b.say(ctx, chatID, m, invalid.Error())
 	}
-	if name == "" && password == "" {
+	nick := store.Nick{Name: name, Tripcode: b.Hasher.Tripcode(password)}
+	if nick.Name == "" && nick.Tripcode == "" {
 		return b.showNick(ctx, chatID, m, actor)
 	}
-	nick := store.Nick{Name: name, Tripcode: b.Hasher.Tripcode(password)}
 	if err := b.Store.SetNick(ctx, actor, nick); err != nil {
 		return err
 	}

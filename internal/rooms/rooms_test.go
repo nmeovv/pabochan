@@ -42,13 +42,14 @@ func TestTickMovesTheRoom(t *testing.T) {
 	}
 	events, stop := hub.Subscribe(id, "a", "ru")
 	_, stopSecondTab := hub.Subscribe(id, "a", "ru")
+	_, stopSecondVisitor := hub.Subscribe(id, "b", "ru")
 	if r := tick(time.Second); r.Video != "a1" || r.Paused {
 		t.Errorf("at first: %+v", r)
 	}
-	if e := <-events; e.Name != "viewers" || e.Data != "1" {
+	if e := <-events; e.Name != "viewers" || e.Data != "2" {
 		t.Errorf("no viewer count: %+v", e)
 	}
-	if e := <-events; e.Name != "active-rooms" || e.Data != "1" {
+	if e := <-events; e.Name != "active-rooms" || e.Data != "2" {
 		t.Errorf("no active room count: %+v", e)
 	}
 	if e := <-events; e.Name != "room" {
@@ -58,11 +59,12 @@ func TestTickMovesTheRoom(t *testing.T) {
 	if r := tick(time.Second); r.Video != "a2" {
 		t.Errorf("the ended video stays: %+v", r)
 	}
-	if all := s.All(); len(all) != 1 || all[0].Viewers != 1 {
+	if all := s.All(); len(all) != 1 || all[0].Viewers != 2 {
 		t.Errorf("the list: %+v", all)
 	}
 	stop()
 	stopSecondTab()
+	stopSecondVisitor()
 	tick(time.Second)
 	if r := tick(grace); !r.Paused || !r.Idle {
 		t.Errorf("plays for nobody: %+v", r)

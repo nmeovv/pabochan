@@ -5,8 +5,13 @@ function showActiveRooms(n) {
   if (!a) return;
   a.classList.toggle('playing-now', n > 0);
   a.querySelector('path')?.setAttribute('d', `M3 5h18v12H3zM8 21h8M${n > 0 ? '9 6v10l8-5z' : '10 8.5v5l4-2.5z'}`);
-  if (n > 0) (a.querySelector('b') || a.appendChild(document.createElement('b'))).textContent = n;
-  else a.querySelector('b')?.remove();
+  if (n > 0) {
+    const b = a.querySelector('b') || a.appendChild(document.createElement('b'));
+    b.title = tr('Зрителей сейчас', 'Viewers now');
+    b.textContent = n;
+  } else {
+    a.querySelector('b')?.remove();
+  }
 }
 
 export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRoom, onViewers, signal }) {

@@ -123,6 +123,7 @@ func (s *Server) routes() http.Handler {
 	admin := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.adminOnly(h), formLimit)) }
 
 	handle("GET /{$}", s.home)
+	handle("GET /tripcode", s.tripcode)
 	handle("POST /lang", s.setLang)
 	handle("GET /{board}", s.addSlash)
 	handle("GET /{board}/{$}", s.boardPage)
@@ -214,7 +215,7 @@ func (s *Server) findBoard(v *visitor, slug string) (board.Board, error) {
 	return board.Board{}, board.ErrNotFound
 }
 
-const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; " +
+const contentPolicy = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; " +
 	"connect-src 'self'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self' https://lens.google.com https://www.google.com; base-uri 'none'; frame-ancestors 'self'; " +
 	"require-trusted-types-for 'script'; trusted-types board"
 
