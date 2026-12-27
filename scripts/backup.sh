@@ -34,6 +34,15 @@ complete=
 for _ in 1 2 3; do
 	in_app sh -c 'cd /data && find . -type f ! -path "./tmp/*"' < /dev/null > "$new/list"
 	sort -o "$new/list" "$new/list"
+	sed -n '/^\.\/thumb\//p' "$new/list" > "$new/thumbs"
+	in_app sh -c 'cd /data && xargs -r sha256sum' < "$new/thumbs" > "$new/thumbnails.sha256"
+	while read -r expected file; do
+		[ -f "$new/data/$file" ] || continue
+		actual=$(sha256sum "$new/data/$file")
+		if [ "${actual%% *}" != "$expected" ]; then
+			rm "$new/data/$file"
+		fi
+	done < "$new/thumbnails.sha256"
 	stored > "$new/have"
 	comm -13 "$new/list" "$new/have" | while read -r f; do rm "$new/data/$f"; done
 	comm -23 "$new/list" "$new/have" > "$new/want"
@@ -51,8 +60,6 @@ if [ -z "$complete" ]; then
 	echo "backup: could not copy all files" >&2
 	exit 1
 fi
-sed -n '/^\.\/thumb\//p' "$new/list" > "$new/thumbs"
-in_app sh -c 'cd /data && xargs -r sha256sum' < "$new/thumbs" > "$new/thumbnails.sha256"
 rm -f "$new/thumbs" "$new/list" "$new/have" "$new/want"
 "$(dirname "$0")/restore-check.sh" "$new" >&2
 mv "$new" "$dir/$name"
