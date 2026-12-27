@@ -34,7 +34,7 @@ templ postItem(p board.Post, zone *time.Location, lcp bool) {
 					<span class="tag capcode">{ tr(ctx, p.Capcode) }</span>
 				}
 				if p.Source == board.SourceTelegram {
-					<span class="chat" role="img" aria-label="Telegram" title="Telegram">@glyph("M21 4 3 11l6 2 2 6 3-4 5 4zM9 13l7-5")</span>
+					@telegramIcon("Telegram")
 				}
 				if p.Sage {
 					<span class="tag">sage</span>

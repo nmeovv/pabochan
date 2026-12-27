@@ -60,7 +60,7 @@ templ threadTags(t board.Thread) {
 		<span class="tag">Telegram</span>
 	}
 	if t.Chat {
-		<span class="tag chat">{ tr(ctx, "Telegram chat") }</span>
+		@telegramIcon(tr(ctx, "Telegram chat"))
 	}
 	if t.Sticky {
 		<span class="tag">{ tr(ctx, "sticky") }</span>

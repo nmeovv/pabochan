@@ -202,3 +202,7 @@ templ Message(p Page, heading, text string) {
 templ glyph(path string) {
 	<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={ path }></path></svg>
 }
+
+templ telegramIcon(label string) {
+	<span class="chat" role="img" aria-label={ label } title={ label }>@glyph("M21 4 3 11l6 2 2 6 3-4 5 4zM9 13l7-5")</span>
+}
