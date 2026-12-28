@@ -49,7 +49,7 @@ export function showReactions(post, counts) {
 
 document.addEventListener('submit', async (event) => {
   const picker = event.target.closest('#react');
-  const form = picker ? document.querySelector(`.reactions[action="${picker.getAttribute('action')}"]`) : event.target;
+  const form = picker ? document.querySelector(`.reactions[action="${CSS.escape(picker.getAttribute('action') || '')}"]`) : event.target;
   if (!form?.matches('.reactions, .poll') || !event.submitter) return;
   event.preventDefault();
   if (picker?.popover) picker.hidePopover();
