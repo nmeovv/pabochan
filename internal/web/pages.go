@@ -26,7 +26,9 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v *visitor) error 
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.Home(s.page(v, ""), latest.html, upcoming))
+	p := s.page(v, "")
+	p.Description = view.Translate(view.LangOf(r.Context()), "Anonymous imageboard about K-pop and everything else")
+	return s.show(w, r, http.StatusOK, view.Home(p, latest.html, upcoming))
 }
 
 func (s *Server) cards(ctx context.Context, key, slug string, limit int) (fragment, error) {

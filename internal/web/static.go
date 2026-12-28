@@ -85,5 +85,12 @@ func serveStatic(w http.ResponseWriter, r *http.Request, name string) {
 
 func robots(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("User-agent: *\nDisallow: /posts/\nDisallow: /staff\nDisallow: /captcha/\nDisallow: /events/\nDisallow: /*?post=\n\nUser-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: anthropic-ai\nUser-agent: CCBot\nUser-agent: Google-Extended\nUser-agent: Bytespider\nUser-agent: PerplexityBot\nUser-agent: Amazonbot\nDisallow: /\n"))
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("CDN-Cache-Control", "public, max-age=3600")
+	_, _ = w.Write([]byte("User-agent: *\nDisallow: /posts/\nDisallow: /staff\nDisallow: /captcha/\nDisallow: /events/\nDisallow: /media/yandex/\nDisallow: /*?post=\n\nUser-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: anthropic-ai\nUser-agent: CCBot\nUser-agent: Google-Extended\nUser-agent: Bytespider\nUser-agent: PerplexityBot\nUser-agent: Amazonbot\nDisallow: /\n"))
+}
+
+func (s *Server) favicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.Redirect(w, r, s.site.Icon, http.StatusMovedPermanently)
 }

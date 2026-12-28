@@ -190,6 +190,7 @@ func (s *Server) register(add func(string, http.Handler)) {
 	add("GET /static/js/{version}/{name}", http.HandlerFunc(static))
 	add("GET /static/icons/{name}", http.HandlerFunc(staticIcon))
 	add("GET /robots.txt", http.HandlerFunc(robots))
+	add("GET /favicon.ico", http.HandlerFunc(s.favicon))
 	handle("GET /healthz", s.health)
 
 	handle("GET /staff/login", s.loginPage)

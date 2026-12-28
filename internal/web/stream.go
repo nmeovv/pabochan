@@ -319,6 +319,7 @@ func (s *Server) stickersJSON(w http.ResponseWriter, r *http.Request, _ *visitor
 		stickers = []board.Sticker{}
 	}
 	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("CDN-Cache-Control", "public, max-age=60")
 	writeJSON(w, r, http.StatusOK, stickers)
 	return nil
 }
