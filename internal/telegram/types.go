@@ -12,9 +12,19 @@ type user struct {
 }
 
 type chat struct {
-	ID    int64  `json:"id"`
-	Type  string `json:"type"`
-	Title string `json:"title"`
+	ID       int64  `json:"id"`
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Username string `json:"username"`
+}
+
+type forwardOrigin struct {
+	Type           string `json:"type"`
+	SenderUser     *user  `json:"sender_user"`
+	SenderUserName string `json:"sender_user_name"`
+	SenderChat     *chat  `json:"sender_chat"`
+	Chat           *chat  `json:"chat"`
+	MessageID      int64  `json:"message_id"`
 }
 
 type entity struct {
@@ -39,26 +49,27 @@ type attachment struct {
 }
 
 type message struct {
-	ID              int64        `json:"message_id"`
-	TopicID         int64        `json:"message_thread_id"`
-	InTopic         bool         `json:"is_topic_message"`
-	From            *user        `json:"from"`
-	SenderChat      *chat        `json:"sender_chat"`
-	Chat            chat         `json:"chat"`
-	Text            string       `json:"text"`
-	Entities        []entity     `json:"entities"`
-	Caption         string       `json:"caption"`
-	CaptionEntities []entity     `json:"caption_entities"`
-	Album           string       `json:"media_group_id"`
-	Spoiler         bool         `json:"has_media_spoiler"`
-	Photo           []attachment `json:"photo"`
-	Video           *attachment  `json:"video"`
-	Animation       *attachment  `json:"animation"`
-	VideoNote       *attachment  `json:"video_note"`
-	Sticker         *attachment  `json:"sticker"`
-	Voice           *attachment  `json:"voice"`
-	Audio           *attachment  `json:"audio"`
-	Document        *attachment  `json:"document"`
+	ID              int64          `json:"message_id"`
+	TopicID         int64          `json:"message_thread_id"`
+	InTopic         bool           `json:"is_topic_message"`
+	From            *user          `json:"from"`
+	SenderChat      *chat          `json:"sender_chat"`
+	ForwardOrigin   *forwardOrigin `json:"forward_origin"`
+	Chat            chat           `json:"chat"`
+	Text            string         `json:"text"`
+	Entities        []entity       `json:"entities"`
+	Caption         string         `json:"caption"`
+	CaptionEntities []entity       `json:"caption_entities"`
+	Album           string         `json:"media_group_id"`
+	Spoiler         bool           `json:"has_media_spoiler"`
+	Photo           []attachment   `json:"photo"`
+	Video           *attachment    `json:"video"`
+	Animation       *attachment    `json:"animation"`
+	VideoNote       *attachment    `json:"video_note"`
+	Sticker         *attachment    `json:"sticker"`
+	Voice           *attachment    `json:"voice"`
+	Audio           *attachment    `json:"audio"`
+	Document        *attachment    `json:"document"`
 	ReplyTo         *struct {
 		ID int64 `json:"message_id"`
 	} `json:"reply_to_message"`
@@ -94,12 +105,16 @@ func (m *message) topic() int64 {
 	return 0
 }
 
+func (u *user) displayName() string {
+	return strings.TrimSpace(u.FirstName + " " + u.LastName)
+}
+
 // sender returns the id behind a message: a person, a channel or the group itself for hidden admins.
 func (m *message) sender() (id int64, name string) {
 	if m.SenderChat != nil {
 		return m.SenderChat.ID, m.SenderChat.Title
 	}
-	return m.From.ID, strings.TrimSpace(m.From.FirstName + " " + m.From.LastName)
+	return m.From.ID, m.From.displayName()
 }
 
 func (m *message) fromPerson() bool {

@@ -1360,3 +1360,105 @@ func TestResumeLegacyDelivery(t *testing.T) {
 		t.Fatal("retry after checkpoint conversion", err)
 	}
 }
+
+func TestForwardedMessages(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	w.api.files["p1"], w.api.files["p2"] = photo(300), photo(200)
+	w.run()
+
+	pubChan := w.api.say(5, map[string]any{
+		"text": "news post",
+		"forward_origin": map[string]any{
+			"type":       "channel",
+			"chat":       map[string]any{"id": -1001, "type": "channel", "title": "Kpop News", "username": "kpopnews"},
+			"message_id": 42,
+		},
+	})
+	if p := w.published(pubChan); p.Body != "[Forwarded from Kpop News] https://t.me/kpopnews/42\nnews post" {
+		t.Errorf("public channel forward: %q", p.Body)
+	}
+
+	privChan := w.api.say(5, map[string]any{
+		"text": "secret",
+		"forward_origin": map[string]any{
+			"type": "channel",
+			"chat": map[string]any{"id": -1002, "type": "channel", "title": "Private Channel"},
+		},
+	})
+	if p := w.published(privChan); p.Body != "[Forwarded from Private Channel]\nsecret" {
+		t.Errorf("private channel forward: %q", p.Body)
+	}
+
+	userAnon := w.api.say(5, map[string]any{
+		"text": "hi",
+		"forward_origin": map[string]any{
+			"type":        "user",
+			"sender_user": map[string]any{"id": 99, "first_name": "Mina", "last_name": "Kim"},
+		},
+	})
+	if p := w.published(userAnon); p.Body != "[Forwarded]\nhi" {
+		t.Errorf("user forward with ShowNames off: %q", p.Body)
+	}
+
+	groupOrigin := map[string]any{
+		"type":        "chat",
+		"sender_chat": map[string]any{"id": -1003, "type": "supergroup", "title": "Group >>123 Chat"},
+	}
+	album := []int64{
+		w.api.say(5, map[string]any{
+			"media_group_id": "fwd-album",
+			"photo":          []any{map[string]any{"file_id": "p1"}},
+			"forward_origin": groupOrigin,
+		}),
+		w.api.say(5, map[string]any{
+			"media_group_id": "fwd-album",
+			"photo":          []any{map[string]any{"file_id": "p2"}},
+			"forward_origin": groupOrigin,
+		}),
+	}
+	if p := w.published(album[0]); len(p.Files) != 2 || p.Body != "[Forwarded from Group > >123 Chat]" {
+		t.Errorf("forwarded album: body=%q files=%d", p.Body, len(p.Files))
+	}
+
+	fwdCmd := w.api.say(5, map[string]any{
+		"text":           "/nick -",
+		"entities":       []any{map[string]any{"type": "bot_command", "offset": 0, "length": 5}},
+		"forward_origin": groupOrigin,
+	})
+	if p := w.published(fwdCmd); p.Body != "[Forwarded from Group > >123 Chat]\n/nick -" {
+		t.Errorf("forwarded command executed instead of posting: %q", p.Body)
+	}
+
+	b, err := w.store.Bridge(t.Context(), "kpop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := b.BridgeOptions
+	opts.ShowNames = true
+	if err := w.store.SetBridgeOptions(t.Context(), storetest.Admin, "kpop", opts); err != nil {
+		t.Fatal(err)
+	}
+
+	userNamed := w.api.say(5, map[string]any{
+		"text": "named",
+		"forward_origin": map[string]any{
+			"type":        "user",
+			"sender_user": map[string]any{"id": 99, "first_name": "Mina", "last_name": "Kim"},
+		},
+	})
+	if p := w.published(userNamed); p.Body != "[Forwarded from Mina Kim]\nnamed" {
+		t.Errorf("user forward with ShowNames on: %q", p.Body)
+	}
+
+	hidden := w.api.say(5, map[string]any{
+		"text": "hidden",
+		"forward_origin": map[string]any{
+			"type":             "hidden_user",
+			"sender_user_name": "Hidden Fan",
+		},
+	})
+	if p := w.published(hidden); p.Body != "[Forwarded from Hidden Fan]\nhidden" {
+		t.Errorf("hidden user forward: %q", p.Body)
+	}
+}

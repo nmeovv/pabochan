@@ -138,8 +138,7 @@ templ file(f board.File, priority bool) {
 				{{ src := url.QueryEscape(origin + "/media/" + f.SourceName()) }}
 				<span class="image-search">
 					<a href={ "https://lens.google.com/uploadbyurl?url=" + src } target="_blank" rel="noopener noreferrer">Google</a>
-					<a href={ "https://yandex.ru/images/search?rpt=imageview&url=" + src } target="_blank" rel="noopener noreferrer">Yandex</a>
-					<a href={ "https://saucenao.com/search.php?url=" + src } target="_blank" rel="noopener noreferrer">SauceNAO</a>
+					<a href={ templ.SafeURL("/media/yandex/" + f.SourceName()) } target="_blank" rel="nofollow noopener noreferrer">Yandex</a>
 				</span>
 			}
 			<span class="facts">

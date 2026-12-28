@@ -54,23 +54,25 @@ type Deps struct {
 
 type Server struct {
 	Deps
-	uploads     chan struct{}
-	site        view.Site
-	hasher      identity.Hasher
-	resolver    identity.Resolver
-	posts       *limiter
-	globalPosts *limiter
-	replies     *limiter
-	captchas    *limiter
-	previews    *limiter
-	covers      *limiter
-	searches    *limiter
-	logins      *limiter
-	lookups     *limiter
-	admission   *admission
-	cache       fragments
-	builds      *gate
-	players     previewCache
+	uploads      chan struct{}
+	site         view.Site
+	hasher       identity.Hasher
+	resolver     identity.Resolver
+	posts        *limiter
+	globalPosts  *limiter
+	replies      *limiter
+	captchas     *limiter
+	previews     *limiter
+	covers       *limiter
+	searches     *limiter
+	logins       *limiter
+	lookups      *limiter
+	yandexLimits *limiter
+	admission    *admission
+	cache        fragments
+	builds       *gate
+	players      previewCache
+	yandex       yandexClient
 }
 
 // New builds the HTTP handler.
@@ -78,23 +80,24 @@ func New(d Deps) (http.Handler, error) {
 	builds := newGate(parallelBuilds, buildQueue)
 	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
-		Deps:        d,
-		uploads:     make(chan struct{}, 8),
-		hasher:      hasher,
-		resolver:    identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
-		previews:    newLimiter(500*time.Millisecond, 40),
-		covers:      newLimiter(100*time.Millisecond, 80),
-		searches:    newLimiter(time.Second, 12),
-		posts:       newLimiter(time.Second, 20),
-		globalPosts: newLimiter(100*time.Millisecond, 120),
-		replies:     newLimiter(time.Second/3, 3),
-		captchas:    newLimiter(500*time.Millisecond, 30),
-		logins:      newLimiter(30*time.Second, 5),
-		lookups:     newLimiter(10*time.Second, 10),
-		admission:   &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
-		cache:       fragments{builds: builds},
-		builds:      builds,
-		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
+		Deps:         d,
+		uploads:      make(chan struct{}, 8),
+		hasher:       hasher,
+		resolver:     identity.Resolver{Header: d.Config.ClientIPHeader, Trusted: d.Config.TrustedProxies},
+		previews:     newLimiter(500*time.Millisecond, 40),
+		covers:       newLimiter(100*time.Millisecond, 80),
+		searches:     newLimiter(time.Second, 12),
+		posts:        newLimiter(time.Second, 20),
+		globalPosts:  newLimiter(100*time.Millisecond, 120),
+		replies:      newLimiter(time.Second/3, 3),
+		captchas:     newLimiter(500*time.Millisecond, 30),
+		logins:       newLimiter(30*time.Second, 5),
+		lookups:      newLimiter(10*time.Second, 10),
+		yandexLimits: newLimiter(10*time.Second, 10),
+		admission:    &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
+		cache:        fragments{builds: builds},
+		builds:       builds,
+		players:      previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{
 			Name:     d.Config.SiteName,
 			BaseURL:  d.Config.Origin(),
@@ -138,6 +141,7 @@ func (s *Server) register(add func(string, http.Handler)) {
 	admin := func(pattern string, h handler) { handle(pattern, s.adminOnly(h)) }
 
 	handle("GET /{$}", s.home)
+	handle("GET /media/yandex/{name}", s.yandexSearch)
 	handle("POST /lang", s.setLang)
 	handle("GET /{board}", s.addSlash)
 	handle("GET /{board}/{$}", s.boardPage)
