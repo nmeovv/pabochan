@@ -81,18 +81,21 @@ func (b *Bot) publish(ctx context.Context, group []store.Update, ids []int64) (b
 	if !first.fromPerson() {
 		return false, nil
 	}
-	name, argument := first.command(b.Name())
-	if name == "/link" {
-		return false, b.link(ctx, chatID, first, argument)
-	}
-	if name == "/nick" || name == "/start" && first.Chat.Type == "private" {
-		return false, b.nick(ctx, chatID, first, argument)
-	}
-	if name == "/icon" {
-		return false, b.icon(ctx, chatID, first, argument)
+	var name, argument string
+	if first.ForwardOrigin == nil {
+		name, argument = first.command(b.Name())
+		if name == "/link" {
+			return false, b.link(ctx, chatID, first, argument)
+		}
+		if name == "/nick" || name == "/start" && first.Chat.Type == "private" {
+			return false, b.nick(ctx, chatID, first, argument)
+		}
+		if name == "/icon" {
+			return false, b.icon(ctx, chatID, first, argument)
+		}
 	}
 	ownThread := name == "/thread"
-	if !ownThread && isForeignCommand(first) {
+	if first.ForwardOrigin == nil && !ownThread && isForeignCommand(first) {
 		return false, nil
 	}
 	bridge, err := b.Store.BridgeByChat(ctx, chatID, first.topic())
@@ -150,7 +153,7 @@ func (b *Bot) openThread(ctx context.Context, chatID int64, bridge store.Bridge,
 		return false, err
 	}
 	post.Subject, post.StickerID, post.Telegram.OwnThread = subject, stickerID, true
-	created, err := b.save(ctx, post, text, "", uploads)
+	created, err := b.save(ctx, post, text, forwardPrefix(messages[0], bridge.ShowNames), uploads)
 	if fast, ok := errors.AsType[board.TooFast](err); ok {
 		return false, b.say(ctx, chatID, first, "The thread was not created. "+fast.Error())
 	}
@@ -182,7 +185,7 @@ func (b *Bot) create(ctx context.Context, chatID int64, bridge store.Bridge, mes
 	}
 	post.StickerID = stickerID
 	post.ThreadID = threadID
-	_, err = b.save(ctx, post, text, replyPrefix(answered, messages[0]), uploads)
+	_, err = b.save(ctx, post, text, replyPrefix(answered, messages[0])+forwardPrefix(messages[0], bridge.ShowNames), uploads)
 	if bridge.DedicatedThreadID != 0 && (permanent(err) || errors.Is(err, board.ErrNotFound)) {
 		return false, nil
 	}
@@ -286,6 +289,43 @@ func replyPrefix(answered int64, m *message) string {
 		prefix += ">" + strings.ReplaceAll(m.Quote.Text, "\n", "\n>") + "\n"
 	}
 	return prefix
+}
+
+func forwardPrefix(m *message, showNames bool) string {
+	f := m.ForwardOrigin
+	if f == nil {
+		return ""
+	}
+	var label, link string
+	switch f.Type {
+	case "channel":
+		if f.Chat != nil {
+			label = board.NormalizeLine(f.Chat.Title)
+			if f.Chat.Username != "" && f.MessageID > 0 {
+				link = fmt.Sprintf("https://t.me/%s/%d", f.Chat.Username, f.MessageID)
+			}
+		}
+	case "chat":
+		if f.SenderChat != nil {
+			label = board.NormalizeLine(f.SenderChat.Title)
+		}
+	case "user":
+		if showNames && f.SenderUser != nil {
+			label = board.NormalizeLine(f.SenderUser.displayName())
+		}
+	case "hidden_user":
+		if showNames {
+			label = board.NormalizeLine(f.SenderUserName)
+		}
+	}
+	label = strings.ReplaceAll(label, ">>", "> >")
+	if label == "" {
+		return "[Forwarded]\n"
+	}
+	if link != "" {
+		return fmt.Sprintf("[Forwarded from %s] %s\n", label, link)
+	}
+	return fmt.Sprintf("[Forwarded from %s]\n", label)
 }
 
 // content keeps the text with and without markup, because the marks can push it over the limit.

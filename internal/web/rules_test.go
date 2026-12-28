@@ -26,6 +26,7 @@ var publicRoutes = map[string]string{
 	"GET /posts/player/{kind}/{mediaID}":        "an outside service",
 	"GET /posts/player/youtube/{mediaID}/cover": "an outside service",
 	"GET /media/{name}":                         "the name is a hash that only the post shows",
+	"GET /media/yandex/{name}":                  "the name is a hash that only the post shows",
 	"GET /thumb/{name}":                         "the name is a hash that only the post shows",
 	"GET /sticker/{name}":                       "stickers are public",
 	"GET /captcha/{file}":                       "a random id",
