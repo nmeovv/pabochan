@@ -1397,8 +1397,19 @@ func TestForwardedMessages(t *testing.T) {
 			"sender_user": map[string]any{"id": 99, "first_name": "Mina", "last_name": "Kim"},
 		},
 	})
-	if p := w.published(userAnon); p.Body != "[Forwarded]\nhi" {
+	if p := w.published(userAnon); p.Body != "[Forwarded from Mi*a K**]\nhi" {
 		t.Errorf("user forward with ShowNames off: %q", p.Body)
+	}
+
+	botFwd := w.api.say(5, map[string]any{
+		"text": "clip",
+		"forward_origin": map[string]any{
+			"type":        "user",
+			"sender_user": map[string]any{"id": 100, "is_bot": true, "first_name": "CobaltBot"},
+		},
+	})
+	if p := w.published(botFwd); p.Body != "[Forwarded from CobaltBot]\nclip" {
+		t.Errorf("bot forward with ShowNames off: %q", p.Body)
 	}
 
 	groupOrigin := map[string]any{

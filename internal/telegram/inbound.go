@@ -310,12 +310,16 @@ func forwardPrefix(m *message, showNames bool) string {
 			label = board.NormalizeLine(f.SenderChat.Title)
 		}
 	case "user":
-		if showNames && f.SenderUser != nil {
+		if f.SenderUser != nil {
 			label = board.NormalizeLine(f.SenderUser.displayName())
+			if !showNames && !f.SenderUser.IsBot {
+				label = maskName(label)
+			}
 		}
 	case "hidden_user":
-		if showNames {
-			label = board.NormalizeLine(f.SenderUserName)
+		label = board.NormalizeLine(f.SenderUserName)
+		if !showNames {
+			label = maskName(label)
 		}
 	}
 	label = strings.ReplaceAll(label, ">>", "> >")
@@ -326,6 +330,22 @@ func forwardPrefix(m *message, showNames bool) string {
 		return fmt.Sprintf("[Forwarded from %s] %s\n", label, link)
 	}
 	return fmt.Sprintf("[Forwarded from %s]\n", label)
+}
+
+func maskName(name string) string {
+	words := strings.Fields(name)
+	for i, w := range words {
+		r := []rune(w)
+		switch {
+		case len(r) > 3:
+			words[i] = string(r[:2]) + strings.Repeat("*", len(r)-3) + string(r[len(r)-1:])
+		case len(r) > 1:
+			words[i] = string(r[:1]) + strings.Repeat("*", len(r)-1)
+		default:
+			words[i] = "*"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // content keeps the text with and without markup, because the marks can push it over the limit.
