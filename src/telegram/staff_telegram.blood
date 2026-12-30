@@ -1,0 +1,24 @@
+/// Telegram bot interface used by the staff panel and topic actions.
+namespace telegram
+
+pub shareable service Forum {
+    fn enabled() -> bool;
+    fn name() -> str;
+    fn check_forum(chat_id: i64) fails { board.Failure };
+    fn set_topic(staff_id: i64, thread_id: i64, on: bool) fails { board.Failure };
+    fn sync_stickers(pack: str) -> i64 fails { board.Failure };
+}
+
+pub layer Forum.None: Forum {
+    fn enabled() -> bool { false }
+    fn name() -> str { "" }
+    fn check_forum(_chat_id: i64) fails { board.Failure } {
+        fail .Invalid("Link the bot to the General topic of the Telegram group.")
+    }
+    fn set_topic(_staff_id: i64, _thread_id: i64, _on: bool) fails { board.Failure } {
+        fail .Invalid("The Telegram bot is not connected.")
+    }
+    fn sync_stickers(_pack: str) -> i64 fails { board.Failure } {
+        fail .Invalid("The bot is not connected, or the sticker pack name is empty.")
+    }
+}

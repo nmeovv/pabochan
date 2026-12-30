@@ -1,0 +1,365 @@
+namespace db
+
+// Fixed 64-bit PostgreSQL advisory lock key for serializing concurrent migration runs.
+priv const MIGRATE_LOCK_KEY: i64 = 5_931_847_261_094_827_163i64
+
+priv struct Migration {
+    priv version: i64,
+    priv name: str,
+}
+
+priv struct ParsedMigration {
+    priv use_tx: bool,
+    priv statements: Vec<str>,
+}
+
+/// Parses and validates a postgres:// or postgresql:// connection URL.
+pub fn parse_url(url: str) -> pg.Config fails { pg.Error } {
+    pg.Config.from_url(url)?
+}
+
+/// Connects a single direct PostgreSQL connection from url (used for startup migrations).
+pub fn connect(url: str) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let cfg: pg.Config = parse_url(url)?
+    pg.connect(cfg)?
+}
+
+/// Applies pending goose-compatible migrations from the default directory over c.
+pub fn migrate(mut c: pg.Conn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    migrate_dir(mut c, "migrations")?
+}
+
+/// Applies pending goose-compatible migrations from dir over c under an advisory lock.
+pub fn migrate_dir(mut c: pg.Conn, dir: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let migrations: Vec<Migration> = load_migrations(dir)?
+    acquire_lock(mut c)?
+    let run_res: Result<(), pg.Error> = try {
+        ensure_version_table(mut c)?
+        let applied: Map<i64, bool> = load_applied_versions(mut c)?
+        for m in migrations {
+            if applied.lookup(m.version) is .Some(true) {
+                continue
+            }
+            let path: str = std.path.join(dir, m.name)
+            let content: str = read_migration_file(path)?
+            let parsed: ParsedMigration = parse_goose_up(content, m.name)?
+            let ver_str: str = std.text.show<i64>(m.version)
+            if parsed.use_tx {
+                c.tx<()>() { mut tc =>
+                    for stmt in parsed.statements {
+                        let _ = tc.simple_query(stmt)?
+                    }
+                    record_version(mut tc, ver_str)?
+                }?
+            } else {
+                for stmt in parsed.statements {
+                    let _ = c.simple_query(stmt)?
+                }
+                record_version(mut c, ver_str)?
+            }
+        }
+    }
+    let unlock_res: Result<(), pg.Error> = try release_lock(mut c)
+    match move run_res {
+        .Err(err) => fail err,
+        .Ok(_) => unlock_res?,
+    }
+}
+
+priv fn acquire_lock(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let key: str = std.text.show<i64>(MIGRATE_LOCK_KEY)
+    let _ = c.query("SELECT pg_advisory_lock($1::bigint)", [pg.Param.text(key)], 0u64, .None)?
+}
+
+priv fn release_lock(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    if c.is_closed() {
+        return
+    }
+    let key: str = std.text.show<i64>(MIGRATE_LOCK_KEY)
+    let _ = c.query("SELECT pg_advisory_unlock($1::bigint)", [pg.Param.text(key)], 0u64, .None)?
+}
+
+priv fn record_version(mut c: pg.Conn, ver_str: str) needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let _ = c.exec(
+        "INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1::bigint, $2::boolean)",
+        [pg.Param.text(ver_str), pg.Param.text("true")],
+        0u64,
+        .None,
+    )?
+}
+
+priv fn load_migrations(dir: str) -> Vec<Migration> needs { std.sys.Fs } fails { pg.Error } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch {
+        err => fail pg.Error.Io("list migrations directory ${dir}: ${err}")
+    }
+    let out: Vec<Migration> = []
+    for entry in entries {
+        if !entry.name.ends_with(".sql") {
+            continue
+        }
+        if parse_migration_version(entry.name) is .Some(version) {
+            out.push(Migration { version, name: entry.name.clone() })
+        }
+    }
+    out.sort_by { a, b =>
+        if a.version < b.version {
+            .Less
+        } else if a.version > b.version {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for i in 1u64..out.len() {
+        if out[i].version == out[i - 1u64].version {
+            let v: i64 = out[i].version
+            fail pg.Error.Config("duplicate migration version ${v}: ${out[i - 1u64].name} and ${out[i].name}")
+        }
+    }
+    out
+}
+
+priv fn parse_migration_version(name: str) -> Option<i64> {
+    let bs: [u8] = name
+    let n: u64 = bs.len()
+    let end: u64 = 0u64
+    while end < n && std.text.is_ascii_digit(bs[end]) {
+        end += 1u64
+    }
+    if end == 0u64 {
+        return .None
+    }
+    if end < n && bs[end] != '_' && bs[end] != '.' {
+        return .None
+    }
+    let v: i64 = try { std.num.parse_i64(name[0u64..end])? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if v > 0i64 { .Some(v) } else { .None }
+}
+
+priv fn read_migration_file(path: str) -> str needs { std.sys.Fs } fails { pg.Error } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail pg.Error.Io("read migration ${path}: IO error"),
+        std.Malformed { .. } => fail pg.Error.Config("invalid UTF-8 in migration ${path}"),
+    }
+}
+
+priv fn parse_goose_up(content: str, name: str) -> ParsedMigration fails { pg.Error } {
+    let lines: Vec<str> = content.lines()
+    let in_up: bool = false
+    let found_up: bool = false
+    let use_tx: bool = true
+    let in_statement: bool = false
+    let stmt_buf: str = ""
+    let sql_buf: str = ""
+    let statements: Vec<str> = []
+
+    for line in lines {
+        let trimmed: str = line.trim()
+        if trimmed == "-- +goose NO TRANSACTION" {
+            use_tx = false
+            continue
+        }
+        if trimmed == "-- +goose Up" {
+            in_up = true
+            found_up = true
+            continue
+        }
+        if trimmed == "-- +goose Down" {
+            break
+        }
+        if !in_up {
+            continue
+        }
+        if trimmed == "-- +goose StatementBegin" {
+            flush_sql_statements(sql_buf, mut statements)
+            sql_buf = ""
+            in_statement = true
+            continue
+        }
+        if trimmed == "-- +goose StatementEnd" {
+            if !in_statement {
+                fail pg.Error.Config("migration ${name} has unmatched '-- +goose StatementEnd'")
+            }
+            push_if_sql(stmt_buf, mut statements)
+            stmt_buf = ""
+            in_statement = false
+            continue
+        }
+        if in_statement {
+            stmt_buf.push(line)
+            stmt_buf.push("\n")
+        } else {
+            sql_buf.push(line)
+            sql_buf.push("\n")
+        }
+    }
+    if !found_up {
+        fail pg.Error.Config("migration ${name} missing '-- +goose Up' marker")
+    }
+    if in_statement {
+        fail pg.Error.Config("migration ${name} has unclosed '-- +goose StatementBegin'")
+    }
+    flush_sql_statements(sql_buf, mut statements)
+    ParsedMigration { use_tx, statements }
+}
+
+priv fn flush_sql_statements(sql: str, mut out: Vec<str>) {
+    let bs: [u8] = sql
+    let n: u64 = bs.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let in_single: bool = false
+    let in_double: bool = false
+    let in_line_comment: bool = false
+    let in_dollar: bool = false
+
+    while i < n {
+        let b: u8 = bs[i]
+        if in_line_comment {
+            if b == '\n' {
+                in_line_comment = false
+            }
+            i += 1u64
+            continue
+        }
+        if in_single {
+            if b == '\'' {
+                if i + 1u64 < n && bs[i + 1u64] == '\'' {
+                    i += 2u64
+                    continue
+                }
+                in_single = false
+            }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            if b == '"' {
+                if i + 1u64 < n && bs[i + 1u64] == '"' {
+                    i += 2u64
+                    continue
+                }
+                in_double = false
+            }
+            i += 1u64
+            continue
+        }
+        if in_dollar {
+            if b == '$' && i + 1u64 < n && bs[i + 1u64] == '$' {
+                in_dollar = false
+                i += 2u64
+                continue
+            }
+            i += 1u64
+            continue
+        }
+        if b == '-' && i + 1u64 < n && bs[i + 1u64] == '-' {
+            in_line_comment = true
+            i += 2u64
+            continue
+        }
+        if b == '\'' {
+            in_single = true
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_double = true
+            i += 1u64
+            continue
+        }
+        if b == '$' && i + 1u64 < n && bs[i + 1u64] == '$' {
+            in_dollar = true
+            i += 2u64
+            continue
+        }
+        if b == ';' {
+            push_if_sql(sql[start..i], mut out)
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < n {
+        push_if_sql(sql[start..n], mut out)
+    }
+}
+
+priv fn push_if_sql(raw: str, mut out: Vec<str>) {
+    if has_sql(raw) {
+        out.push(raw.trim())
+    }
+}
+
+priv fn has_sql(sql: str) -> bool {
+    for line in sql.lines() {
+        let t: str = line.trim()
+        if !t.is_empty() && !t.starts_with("--") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cell_text(cell: Option<Vec<u8>>) -> str fails { pg.Error } {
+    match cell {
+        .None => "",
+        .Some(bytes) => {
+            try { std.bytes.to_str(bytes.view_of())? } catch {
+                std.Malformed { .. } => fail pg.Error.Codec("invalid UTF-8 in goose_db_version")
+            }
+        }
+    }
+}
+
+priv fn ensure_version_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let res: pg.QueryResult = c.query(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE (current_schema() IS NULL OR schemaname = current_schema()) AND tablename = 'goose_db_version')::text",
+        [],
+        0u64,
+        .None,
+    )?
+    let exists: bool = if res.rows.len() > 0u64 && res.rows[0u64].len() > 0u64 {
+        let val: str = cell_text(res.rows[0u64][0u64].clone())?
+        val == "t" || val == "true"
+    } else {
+        false
+    }
+    if exists {
+        return
+    }
+    c.tx<()>() { mut tc =>
+        let _ = tc.simple_query(
+            "CREATE TABLE goose_db_version (id integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY, version_id bigint NOT NULL, is_applied boolean NOT NULL, tstamp timestamp NOT NULL DEFAULT now())",
+        )?
+        let _ = tc.simple_query(
+            "INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, true)",
+        )?
+    }?
+}
+
+priv fn load_applied_versions(mut c: pg.Conn) -> Map<i64, bool> needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let res: pg.QueryResult = c.query(
+        "SELECT version_id::text, is_applied::text FROM goose_db_version ORDER BY id DESC",
+        [],
+        0u64,
+        .None,
+    )?
+    let latest: Map<i64, bool> = Map.new<i64, bool>()
+    for row in res.rows {
+        if row.len() < 2u64 {
+            continue
+        }
+        let ver_str: str = cell_text(row[0u64].clone())?
+        let app_str: str = cell_text(row[1u64].clone())?
+        let ver: i64 = try { std.num.parse_i64(ver_str)? } catch {
+            _ => fail pg.Error.Protocol("invalid version_id in goose_db_version: ${ver_str}")
+        }
+        if !latest.contains(ver) {
+            latest.insert(ver, app_str == "t" || app_str == "true")
+        }
+    }
+    latest
+}

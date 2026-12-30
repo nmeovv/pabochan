@@ -1,0 +1,311 @@
+/// Live updates of threads and rooms over `http.SseHub`.
+namespace live
+
+pub const PER_VISITOR: u64 = 20
+pub const MAX_STREAMS: u64 = 3000
+pub const HEARTBEAT_MS: u64 = 25_000
+pub const REPLAY_BATCH: i64 = 200
+// A reconnecting reader gets a whole replay at once, so the queues must hold it.
+pub const MAX_PENDING: u64 = 256
+pub const MAX_QUEUE_BYTES: u64 = 4_194_304
+
+priv struct SubInfo {
+    thread_id: i64,
+    visitor: str,
+    lang: markup.Lang,
+    conn: http.ConnId,
+    board: str,
+    staff_only: bool,
+}
+
+priv struct HubState {
+    closed: bool,
+    open: u64,
+    conns: Map<u64, SubInfo>,
+    visitors: std.SecureMap<str, u64>,
+    thread_counts: Map<i64, u64>,
+    /// Frames for connections whose stream is not open yet. `http.SseHub` would drop such a connection.
+    held: Map<u64, Vec<http.SseFrame>>,
+}
+
+/// What other modules announce to the readers.
+pub shareable service Hub {
+    fn posted(post_id: i64, thread_id: i64);
+    fn reacted(thread_id: i64, post_id: i64);
+    fn poll_voted(thread_id: i64, post_id: i64);
+    fn removed(thread_id: i64, post_id: i64);
+    fn room_changed(id: i64);
+    fn room_viewers(id: i64, n: i64);
+    fn active_rooms(n: i64);
+    fn has_subscribers(thread_id: i64) -> bool;
+}
+
+/// Lifecycle control for SSE streams managed by `web.blood` and `main.blood`.
+pub shareable service HubControl {
+    fn subscribe(conn: http.ConnId, thread_id: i64, visitor: str, lang: markup.Lang, board: str, staff_only: bool) -> bool;
+    /// Puts the posts missed since the last visit before the frames that came after `subscribe`.
+    fn replay(conn: http.ConnId, move missed: Vec<http.SseFrame>);
+    /// Sends the held frames. Called when the head of the reply goes out.
+    fn open(conn: http.ConnId);
+    /// Sends `frame` to the readers of `thread_id`, or of every thread, in `lang` or in any language.
+    fn send(thread_id: Option<i64>, lang: Option<markup.Lang>, frame: http.SseFrame);
+    fn wanted(thread_id: i64, lang: markup.Lang) -> bool;
+    fn has_readers(thread_id: i64) -> bool;
+    fn unsubscribe_conn(conn: http.ConnId);
+    fn audience(thread_id: i64, visitor: str) -> (i64, bool);
+    fn access_changed(board: str);
+    fn close();
+    fn is_closed() -> bool;
+}
+
+priv fn new_hub_mutex() -> std.sync.Mutex<HubState> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(HubState {
+        closed: false,
+        open: 0,
+        conns: Map.new(),
+        visitors: std.SecureMap.new()?,
+        thread_counts: Map.new(),
+        held: Map.new(),
+    })
+}
+
+priv fn drop_conn(mut s: HubState, raw_id: u64) {
+    let _ = s.held.remove(raw_id)
+    let .Some(info) = s.conns.remove(raw_id) else { return }
+    if s.open > 0 { s.open -= 1 }
+    if s.visitors.get_cloned_str(info.visitor) is .Some(n) {
+        if n <= 1 {
+            let _ = s.visitors.remove(info.visitor)
+        } else {
+            s.visitors.insert(info.visitor.clone(), n - 1)
+        }
+    }
+    if s.thread_counts.lookup(info.thread_id) is .Some(n) {
+        if n <= 1 {
+            let _ = s.thread_counts.remove(info.thread_id)
+        } else {
+            s.thread_counts.insert(info.thread_id, n - 1)
+        }
+    }
+}
+
+pub layer HubControl.Memory: HubControl needs { http.SseHub, std.sys.Random } fails { std.sys.IoError } {
+    let st: std.sync.Mutex<HubState> = new_hub_mutex()?
+
+    fn subscribe(conn: http.ConnId, thread_id: i64, visitor: str, lang: markup.Lang, board: str, staff_only: bool) -> bool {
+        let raw = conn.raw()
+        // Checked and counted in one step, so parallel requests cannot pass the limit.
+        st.with(|mut s: HubState| {
+            drop_conn(mut s, raw)
+            let vcount = s.visitors.get_cloned_str(visitor) ?? 0
+            if s.closed || s.open >= MAX_STREAMS || vcount >= PER_VISITOR { return false }
+            s.conns.insert(raw, SubInfo { thread_id, visitor: visitor.clone(), lang, conn, board: board.clone(), staff_only })
+            s.visitors.insert(visitor.clone(), vcount + 1)
+            let tc = s.thread_counts.lookup(thread_id) ?? 0
+            s.thread_counts.insert(thread_id, tc + 1)
+            s.held.insert(raw, [])
+            s.open += 1
+            true
+        })
+    }
+    fn replay(conn: http.ConnId, move missed: Vec<http.SseFrame>) {
+        st.with(|mut s: HubState| {
+            let .Some(newer) = s.held.remove(conn.raw()) else { return }
+            let frames = missed.clone()
+            for f in move newer { frames.push(move f) }
+            s.held.insert(conn.raw(), frames)
+        })
+    }
+    fn open(conn: http.ConnId) {
+        let frames = st.with(|mut s: HubState| s.held.remove(conn.raw())) ?? return
+        for f in frames { let _ = http.SseHub.push_to(conn, f) }
+    }
+    fn send(thread_id: Option<i64>, lang: Option<markup.Lang>, frame: http.SseFrame) {
+        let ready = st.with(|mut s: HubState| {
+            let conns: Vec<http.ConnId> = []
+            let waiting: Vec<u64> = []
+            for (raw, info) in s.conns.entries() {
+                if thread_id is .Some(t) { if info.thread_id != t { continue } }
+                if lang is .Some(l) { if info.lang != l { continue } }
+                if s.held.contains(raw) { waiting.push(raw) } else { conns.push(info.conn) }
+            }
+            for raw in waiting { s.held.push_entry(raw, frame.clone()) }
+            conns
+        })
+        for c in ready { let _ = http.SseHub.push_to(c, frame) }
+    }
+    fn wanted(thread_id: i64, lang: markup.Lang) -> bool {
+        st.with(|mut s: HubState| {
+            for info in s.conns.values() {
+                if info.thread_id == thread_id && info.lang == lang { return true }
+            }
+            false
+        })
+    }
+    fn has_readers(thread_id: i64) -> bool {
+        st.with(|mut s: HubState| s.thread_counts.contains(thread_id))
+    }
+    fn unsubscribe_conn(conn: http.ConnId) {
+        http.SseHub.unsubscribe_all(conn)
+        st.with(|mut s: HubState| drop_conn(mut s, conn.raw()))
+    }
+    // A visitor with several tabs counts once.
+    fn audience(thread_id: i64, visitor: str) -> (i64, bool) {
+        st.with(|mut s: HubState| {
+            let people: Set<str> = Set.new()
+            for info in s.conns.values() {
+                if info.thread_id == thread_id { let _ = people.insert(info.visitor.clone()) }
+            }
+            (people.len().to_i64(), people.contains(visitor))
+        })
+    }
+    // Silences every reader who may have lost access. The staff who kept it reload the page.
+    fn access_changed(board: str) {
+        let gone = st.with(|mut s: HubState| {
+            let conns: Vec<http.ConnId> = []
+            for (_, info) in s.conns.entries() {
+                if info.staff_only || info.board == board { conns.push(info.conn) }
+            }
+            for c in conns { drop_conn(mut s, c.raw()) }
+            conns
+        })
+        for c in gone { http.SseHub.unsubscribe_all(c) }
+    }
+    fn close() {
+        st.with(|mut s: HubState| {
+            s.closed = true
+            s.open = 0
+            s.conns.clear()
+            s.visitors.clear()
+            s.thread_counts.clear()
+            s.held.clear()
+        })
+    }
+    fn is_closed() -> bool {
+        st.with(|mut s: HubState| s.closed)
+    }
+}
+
+pub layer Hub.Live(pool: sql.pg.Pool, tz: str, origin: str): Hub needs { HubControl, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    fn posted(post_id: i64, thread_id: i64) {
+        let want_en = HubControl.wanted(thread_id, .En)
+        let want_ru = HubControl.wanted(thread_id, .Ru)
+        if !want_en && !want_ru { return }
+        provide { sql.pg.Pooled(pool) } {
+            let settings = store.load_settings() catch { _ => return }
+            let p_opt = store.post(post_id, settings, tz) catch { _ => return }
+            let .Some(post) = p_opt else { return }
+            let id_str = ""
+            std.text.push_i64(mut id_str, post.id)
+            if want_en {
+                let html = render_post_snippet(.En, post, origin)
+                let data = std.json.encode(html)
+                HubControl.send(.Some(thread_id), .Some(.En), http.SseFrame { event: "post", id: id_str.clone(), data })
+            }
+            if want_ru {
+                let html = render_post_snippet(.Ru, post, origin)
+                let data = std.json.encode(html)
+                HubControl.send(.Some(thread_id), .Some(.Ru), http.SseFrame { event: "post", id: id_str, data })
+            }
+        }
+    }
+    fn reacted(thread_id: i64, post_id: i64) {
+        if !HubControl.has_readers(thread_id) { return }
+        provide { sql.pg.Pooled(pool) } {
+            let counts = store.reactions(post_id) catch { _ => return }
+            let data = encode_reactions_event(post_id, counts.view_of())
+            HubControl.send(.Some(thread_id), .None, http.SseFrame { event: "reactions", id: "", data })
+        }
+    }
+    fn poll_voted(thread_id: i64, post_id: i64) {
+        if !HubControl.has_readers(thread_id) { return }
+        provide { sql.pg.Pooled(pool) } {
+            let settings = store.load_settings() catch { _ => return }
+            let poll_opt = store.poll(post_id, settings.mask_mentions) catch { _ => return }
+            let .Some(poll) = poll_opt else { return }
+            let data = encode_poll_event(post_id, poll)
+            HubControl.send(.Some(thread_id), .None, http.SseFrame { event: "poll", id: "", data })
+        }
+    }
+    fn removed(thread_id: i64, post_id: i64) {
+        let data = ""
+        std.text.push_i64(mut data, post_id)
+        HubControl.send(.Some(thread_id), .None, http.SseFrame { event: "removed", id: "", data })
+    }
+    fn room_changed(id: i64) {
+        HubControl.send(.Some(id), .None, http.SseFrame { event: "room", id: "", data: "1" })
+    }
+    fn room_viewers(id: i64, n: i64) {
+        let data = ""
+        std.text.push_i64(mut data, n)
+        HubControl.send(.Some(id), .None, http.SseFrame { event: "viewers", id: "", data })
+    }
+    fn active_rooms(n: i64) {
+        let data = ""
+        std.text.push_i64(mut data, n)
+        HubControl.send(.None, .None, http.SseFrame { event: "active-rooms", id: "", data })
+    }
+    fn has_subscribers(thread_id: i64) -> bool {
+        HubControl.has_readers(thread_id)
+    }
+}
+
+/// Renders one post fragment for SSE `post` events using the shared page template.
+pub fn render_post_snippet(lang: markup.Lang, p: store.Post, origin: str) -> str {
+    pages.render_post_fragment(p, lang, origin)
+}
+
+/// JSON payload for `reactions` event: `{"id":N,"counts":[...]}`.
+pub fn encode_reactions_event(post_id: i64, counts: [store.Reaction]) -> str {
+    let out = "{\"id\":"
+    std.text.push_i64(mut out, post_id)
+    out.push(",\"counts\":[")
+    for i in 0u64..counts.len() {
+        if i > 0 { out.push(",") }
+        let r = counts[i]
+        out.push("{\"emoji\":")
+        out.push(std.json.encode(r.emoji))
+        out.push(",\"total\":")
+        std.text.push_i64(mut out, r.total)
+        out.push(",\"telegram\":")
+        std.text.push_i64(mut out, r.telegram)
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+/// JSON payload for `poll` event: `{"id":N,"poll":{...}}`.
+pub fn encode_poll_event(post_id: i64, poll: store.Poll) -> str {
+    let out = "{\"id\":"
+    std.text.push_i64(mut out, post_id)
+    out.push(",\"poll\":")
+    out.push(encode_poll_json(poll))
+    out.push("}")
+    out
+}
+
+pub fn encode_poll_json(poll: store.Poll) -> str {
+    let out = "{\"id\":"
+    std.text.push_i64(mut out, poll.id)
+    out.push(",\"question\":")
+    out.push(std.json.encode(poll.question))
+    out.push(",\"total\":")
+    std.text.push_i64(mut out, poll.total)
+    out.push(",\"options\":[")
+    for i in 0u64..poll.options.len() {
+        if i > 0 { out.push(",") }
+        let o = poll.options[i]
+        out.push("{\"id\":")
+        std.text.push_i64(mut out, o.id)
+        out.push(",\"position\":")
+        std.text.push_i64(mut out, o.position)
+        out.push(",\"label\":")
+        out.push(std.json.encode(o.label))
+        out.push(",\"votes\":")
+        std.text.push_i64(mut out, o.votes)
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}

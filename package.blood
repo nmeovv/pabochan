@@ -1,0 +1,32 @@
+Package {
+  name: "chan"
+  entry: "chan.main"
+  deps: [
+    Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    Dep { name: "html", source: .Blood },
+    Dep { name: "image", source: .Blood },
+    Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
+    Dep { name: "sql", source: .Blood, caps: [.Clock] },
+    Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
+  ]
+  grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] },
+    Grant { via: ["http", "tls"], caps: [.Fs] },
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
+  ]
+  ffi: Ffi {
+    symbols: [
+      "pabochan_id_hmac_sha256",
+      "pabochan_id_sha256",
+      "pabochan_id_rand_bytes",
+      "pabochan_id_const_eq",
+      "pabochan_id_argon2id",
+      "pabochan_id_utf8_to_sjis",
+      "pabochan_curl_request",
+      "pabochan_curl_take",
+      "pabochan_curl_is_public_ip",
+      "pabochan_run_tool",
+    ]
+    linux: Link { c_sources: ["src/identity/identity_ffi.c", "src/curl/curl_ffi.c"] }
+  }
+}

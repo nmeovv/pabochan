@@ -1,0 +1,280 @@
+/// Who sent the request: keyed address hashes, cookies, language, theme, and staff session.
+namespace web
+
+pub const POSTER_COOKIE: str = "poster"
+pub const SESSION_COOKIE: str = "session"
+pub const LANG_COOKIE: str = "lang"
+pub const THEME_COOKIE: str = "theme"
+pub const POSTER_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60
+pub const LANG_LIFETIME_SECS: i64 = 365 * 24 * 60 * 60
+
+pub struct Visitor {
+    /// Keyed hashes. The raw address never leaves the function that makes them.
+    pub actor: Vec<u8>,
+    pub subnet: Vec<u8>,
+    pub poster: Option<Vec<u8>>,
+    pub staff: Option<board.Staff>,
+    pub lang: markup.Lang,
+    pub theme: str,
+    pub framed: bool,
+    pub newcomer: bool = false,
+}
+
+/// The address behind each open connection, which the http package does not tell.
+pub shareable service Peers {
+    /// The reactor just read from or wrote to this socket.
+    fn touched(socket: i32);
+    /// Called when a request head is complete. False when the address is unknown.
+    fn learn(conn: http.ConnId) -> bool;
+    fn address(conn: http.ConnId) -> Option<identity.IpAddr>;
+    /// False once the client is gone, also when the server gave no notice of it.
+    fn is_open(conn: http.ConnId) -> bool;
+}
+
+@derive(Copy, std.Eq)
+priv struct PeerSocket {
+    raw: i32,
+    ip: u32,
+    port: u16,
+}
+
+/// A slot of the server holds one connection at a time, so the map never outgrows `max_conns`.
+pub layer Peers.Memory: Peers needs { std.os.Libc } {
+    let socket: std.sync.Atomic<i64> = std.sync.Atomic.new<i64>(-1)
+    let known: std.sync.Mutex<std.Map<u32, (u32, PeerSocket)>> = std.sync.Mutex.new(std.Map.new())
+
+    fn touched(raw: i32) { socket.store(raw.to_i64(), .Release) }
+
+    fn learn(conn: http.ConnId) -> bool {
+        // A later request can start without a read, when the last socket belongs to someone else.
+        if known_peer(known, conn) is .Some(_) { return true }
+        let peer = peer_socket(socket.load(.Acquire).to_i32()) ?? return false
+        known.with(|mut m: std.Map<u32, (u32, PeerSocket)>| { let _ = m.put(conn.slot, (conn.gen, peer)) })
+        true
+    }
+
+    fn address(conn: http.ConnId) -> Option<identity.IpAddr> {
+        let peer = known_peer(known, conn) ?? return .None
+        .Some(.V4(peer.ip))
+    }
+
+    fn is_open(conn: http.ConnId) -> bool {
+        let peer = known_peer(known, conn) ?? return false
+        // The number of a closed socket goes to the next connection, which has another address or port.
+        let now = peer_socket(peer.raw) ?? return false
+        now == peer
+    }
+}
+
+priv fn known_peer(known: std.sync.Mutex<std.Map<u32, (u32, PeerSocket)>>, conn: http.ConnId) -> Option<PeerSocket> {
+    known.with(|mut m: std.Map<u32, (u32, PeerSocket)>| -> Option<PeerSocket> {
+        match try m.get(conn.slot) {
+            .Ok((gen, peer)) if gen == conn.gen => .Some(peer),
+            _ => .None,
+        }
+    })
+}
+
+/// The server listens on IPv4 only.
+priv fn peer_socket(raw: i32) -> Option<PeerSocket> needs { std.os.Libc } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: 16 }
+    let _ = std.os.Libc.getpeername(raw, mut addr, mut len) catch { _ => return .None }
+    let n = addr.addr
+    .Some(PeerSocket { raw, ip: (n << 24) | ((n & 0xff00) << 8) | ((n >> 8) & 0xff00) | (n >> 24), port: addr.port })
+}
+
+/// The network of the server's own thread. It tells `Peers` which socket the reactor works on.
+pub layer PeerNet: std.sys.Net needs { std.sys.Net, Peers } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        Peers.touched(fd.borrow().raw_fd())
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        Peers.touched(fd.borrow().raw_fd())
+        std.sys.Net.send(fd, bytes)?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, r#from: u64) -> u64 fails { std.sys.IoError } {
+        Peers.touched(fd.borrow().raw_fd())
+        std.sys.Net.send_from(fd, tx, r#from)?
+    }
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        Peers.touched(fd.borrow().raw_fd())
+        std.sys.Net.send_vectored2(fd, a, b)?
+    }
+    ..
+}
+
+@derive(sql.Row)
+priv struct StaffRow {
+    id: i64,
+    name: str,
+    is_admin: bool,
+}
+
+@derive(sql.Row)
+priv struct StaffRoleRow {
+    board: str,
+    role: i64,
+}
+
+/// Identifies the visitor from client address, cookies, Sec-Fetch-Dest, and staff session token.
+pub fn identify(req: http.Request, cfg: config.Config, peer: identity.IpAddr) -> Visitor
+    needs { sql.Db, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let resolver = cfg.resolver()
+    let ip = identity.client_ip(resolver, peer, header_values(req, resolver.header)) catch {
+        _ => fail board.Failure.Internal("client address unavailable"),
+    }
+    let hasher = cfg.hasher()
+    let actor = identity.addr(hasher, ip) catch { _ => fail board.Failure.Internal("hash addr failed") }
+    let subnet = identity.subnet(hasher, ip) catch { _ => fail board.Failure.Internal("hash subnet failed") }
+    let poster: Option<Vec<u8>> = match cookie_value(req, POSTER_COOKIE) {
+        .Some(raw) => {
+            let h = identity.token_hash(raw) catch { _ => fail board.Failure.Internal("hash poster token failed") }
+            .Some(h)
+        },
+        .None => .None,
+    }
+    let staff: Option<board.Staff> = match cookie_value(req, SESSION_COOKIE) {
+        .Some(tok) if !tok.is_empty() => staff_by_token(tok)?,
+        _ => .None,
+    }
+    let framed = match req.header("Sec-Fetch-Dest") {
+        .Some(v) => v == "iframe",
+        .None => false,
+    }
+    let newcomer = poster.is_none()
+    Visitor {
+        actor,
+        subnet,
+        poster,
+        staff,
+        lang: detect_lang(req),
+        theme: detect_theme(req),
+        framed,
+        newcomer,
+    }
+}
+
+/// Every value of a repeated header: a proxy may add its own line below a forged one.
+priv fn header_values(req: http.Request, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rx: [u8] = req.rx.view_of()
+    let start = req.head.headers.off.to_u64()
+    let end = start + req.head.headers.len.to_u64()
+    if name.is_empty() || end > rx.len() { return out }
+    let lines: [u8] = rx[start..end]
+    let at: u64 = 0
+    while at < lines.len() {
+        let rest = std.bytes.Span { off: at.to_u32(), len: (lines.len() - at).to_u32() }
+        let v = http.header_in(lines, rest, name) catch { _ => break }
+        let v_end = v.off.to_u64() + v.len.to_u64()
+        out.push(std.text.from_utf8_lossy(lines[v.off.to_u64()..v_end]))
+        at = http.line_end_of(lines, v_end, lines.len()) + 2
+    }
+    out
+}
+
+/// Returns the staff account for an unexpired session token, or `.None`.
+pub fn staff_by_token(token: str) -> Option<board.Staff>
+    needs { sql.Db, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let hash = identity.token_hash(token) catch { _ => fail board.Failure.Internal("hash session token failed") }
+    let row = sql.query_opt<StaffRow>(
+        "SELECT a.id, a.name, a.is_admin FROM accounts a JOIN sessions s ON s.account_id = a.id WHERE s.token_hash = $1 AND s.expires_at > now()",
+        [sql.Val.Bytes(hash.clone())],
+    )?
+    let .Some(acc) = row else { return .None }
+    let role_rows = sql.query_as<StaffRoleRow>(
+        "SELECT board, role FROM staff_roles WHERE account_id = $1",
+        [sql.Val.Int(acc.id)],
+    )?
+    let roles: Vec<board.BoardRole> = []
+    for r in role_rows {
+        let role: posts.Role = match r.role {
+            1 => .Janitor,
+            2 => .Moderator,
+            3 => .Owner,
+            4 => .Admin,
+            _ => .Visitor,
+        }
+        roles.push(board.BoardRole { board: r.board.clone(), role })
+    }
+    .Some(board.Staff { id: acc.id, name: acc.name, is_admin: acc.is_admin, roles })
+}
+
+pub fn detect_lang(req: http.Request) -> markup.Lang {
+    if cookie_value(req, LANG_COOKIE) is .Some(val) {
+        if val == "ru" { return .Ru }
+        if val == "en" { return .En }
+    }
+    if req.header("Accept-Language") is .Some(accept) {
+        let lower = to_ascii_lower(accept)
+        let en_idx: i64 = match try lower.find("en") { .Ok(i) => i.to_i64(), .Err(_) => -1 }
+        let ru_idx: i64 = match try lower.find("ru") { .Ok(i) => i.to_i64(), .Err(_) => -1 }
+        if ru_idx >= 0 && (en_idx < 0 || ru_idx < en_idx) {
+            return .Ru
+        }
+    }
+    .En
+}
+
+pub fn detect_theme(req: http.Request) -> str {
+    if cookie_value(req, THEME_COOKIE) is .Some(val) {
+        if val == "light" { return "light" }
+        if val == "dark" { return "dark" }
+    }
+    ""
+}
+
+pub fn cookie_value(req: http.Request, name: str) -> Option<str> {
+    // One cookie that is not UTF-8 must not hide the others.
+    for line in header_values(req, "cookie") {
+        if http.Cookie.get(line, name) is .Some(value) { return .Some(value) }
+    }
+    .None
+}
+
+/// Builds a Set-Cookie header value with HttpOnly, SameSite=Lax, Path=/, and optional Secure.
+pub fn format_cookie(name: str, value: str, max_age_secs: i64, secure: bool) -> str {
+    let out = "$name=$value; Path=/; Max-Age=$max_age_secs; HttpOnly; SameSite=Lax"
+    if secure { out.push("; Secure") }
+    out
+}
+
+/// Ensures redirects stay on this origin and rejects backslash or control-character tricks.
+pub fn local_path(path: str) -> str {
+    if path.is_empty() || !path.starts_with("/") || path.starts_with("//") {
+        return "/"
+    }
+    let b: [u8] = path
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '\\' || c < 0x20u8 || c == 0x7fu8 {
+            return "/"
+        }
+    }
+    path.clone()
+}
+
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c = b[i]
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Key string from raw bytes (used for keyed maps keyed by HMAC hashes).
+pub fn bytes_key(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        out.push_hex(data[i].to_u64(), 2u64, std.enc.Case.Lower)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

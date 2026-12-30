@@ -1,0 +1,492 @@
+/// Adaptive captcha admission and risk scoring.
+namespace web
+
+pub const RISK_LIMIT: i64 = 3
+pub const CHALLENGE_TIME_MS: i64 = 900_000
+pub const MIN_DWELL_MS: i64 = 1_500
+pub const MAX_STAMP_AGE_MS: i64 = 86_400_000
+pub const MIN_REPEAT_LENGTH: u64 = 10
+pub const BURST_WINDOW_MS: i64 = 180_000
+pub const REPLY_WEIGHT: i64 = 1
+pub const THREAD_WEIGHT: i64 = 7
+pub const ACTOR_BURST: i64 = 40
+pub const SUBNET_BURST: i64 = 120
+pub const PANIC_WINDOW_MS: i64 = 120_000
+pub const PANIC_TIME_MS: i64 = 900_000
+pub const PANIC_THREADS: u64 = 8
+pub const PANIC_CHALLENGES: u64 = 6
+pub const PANIC_NEWCOMERS: u64 = 15
+pub const MAX_HEADER_PENALTY: i64 = 2
+
+pub const WRONG_CAPTCHA_MSG: str = "Incorrect captcha."
+
+/// One post attempt tracked while risk evaluates duplicates and bursts.
+pub struct Attempt {
+    pub id: u64,
+    pub at_ms: i64,
+    pub actor: str,
+    pub subnet: str,
+    pub poster: str,
+    pub text: str,
+    pub thread: bool,
+    pub newcomer: bool,
+    pub pass: bool,
+}
+
+priv fn attempt_weight(a: Attempt) -> i64 {
+    if a.pass { return 0 }
+    if a.thread { return THREAD_WEIGHT }
+    REPLY_WEIGHT
+}
+
+priv struct RiskState {
+    next_id: u64,
+    recent: Vec<Attempt>,
+    challenged: std.SecureMap<str, i64>,
+    sig_thread: std.SecureMap<str, i64>,
+    sig_challenge: std.SecureMap<str, i64>,
+    sig_newcomer: std.SecureMap<str, i64>,
+    panic_until_ms: i64,
+}
+
+priv fn sweep_map(mut m: std.SecureMap<str, i64>, cutoff_ms: i64) {
+    let drop: Vec<str> = []
+    for k in m.keys() {
+        if m.get_view_str(k) is .Some(ts) {
+            if ts <= cutoff_ms {
+                drop.push(k.clone())
+            }
+        }
+    }
+    for k in drop {
+        let _ = m.remove(k)
+    }
+}
+
+priv fn sweep_risk(mut s: RiskState, at_ms: i64) {
+    let kept: Vec<Attempt> = []
+    for a in move std.mem.take(mut s.recent) {
+        if at_ms - a.at_ms < BURST_WINDOW_MS {
+            kept.push(move a)
+        }
+    }
+    s.recent = move kept
+    sweep_map(mut s.challenged, at_ms)
+    let sig_cutoff = at_ms - PANIC_WINDOW_MS
+    sweep_map(mut s.sig_thread, sig_cutoff)
+    sweep_map(mut s.sig_challenge, sig_cutoff)
+    sweep_map(mut s.sig_newcomer, sig_cutoff)
+}
+
+priv fn is_challenged(s: RiskState, at_ms: i64, actor: str, poster: str) -> bool {
+    if !actor.is_empty() {
+        if s.challenged.get_view_str(actor) is .Some(until) {
+            if at_ms < until { return true }
+        }
+    }
+    if !poster.is_empty() {
+        if s.challenged.get_view_str(poster) is .Some(until) {
+            if at_ms < until { return true }
+        }
+    }
+    false
+}
+
+priv fn new_risk_mutex() -> std.sync.Mutex<RiskState> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(RiskState {
+        next_id: 1,
+        recent: [],
+        challenged: std.SecureMap.new()?,
+        sig_thread: std.SecureMap.new()?,
+        sig_challenge: std.SecureMap.new()?,
+        sig_newcomer: std.SecureMap.new()?,
+        panic_until_ms: 0,
+    })
+}
+
+/// Shareable adaptive risk tracker used by `admit` and form challenge rendering.
+pub shareable service Risk {
+    fn state(actor: str, poster: str) -> (bool, bool);
+    fn admit(a: Attempt, score: i64) -> (bool, u64);
+    fn solved(a: Attempt) -> u64;
+    fn forget(id: u64);
+}
+
+pub layer Risk.Memory: Risk needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let st: std.sync.Mutex<RiskState> = new_risk_mutex()?
+
+    fn state(actor: str, poster: str) -> (bool, bool) {
+        let t = now_ms()
+        st.with(|mut s: RiskState| (is_challenged(s, t, actor, poster), t < s.panic_until_ms))
+    }
+
+    fn admit(a: Attempt, score_in: i64) -> (bool, u64) {
+        let t = now_ms()
+        st.with(|mut s: RiskState| {
+            sweep_risk(mut s, t)
+            let w = attempt_weight(a)
+            let by_actor = w
+            let by_subnet = w
+            let repeated = false
+            for old in s.recent {
+                if old.actor == a.actor { by_actor += attempt_weight(old) }
+                if old.subnet == a.subnet { by_subnet += attempt_weight(old) }
+                if !a.text.is_empty() && old.text == a.text && (old.actor == a.actor || old.subnet == a.subnet) {
+                    repeated = true
+                }
+            }
+            let score = score_in
+            if repeated { score += 3 }
+            if !a.pass && (by_actor > ACTOR_BURST || by_subnet > SUBNET_BURST) { score += 3 }
+            if score >= RISK_LIMIT {
+                if !a.actor.is_empty() { s.challenged.insert(a.actor.clone(), t + CHALLENGE_TIME_MS) }
+                if !a.poster.is_empty() { s.challenged.insert(a.poster.clone(), t + CHALLENGE_TIME_MS) }
+            }
+            let suspicious = is_challenged(s, t, a.actor, a.poster)
+            if suspicious { s.sig_challenge.insert(a.subnet.clone(), t) }
+            if a.thread && !a.pass { s.sig_thread.insert(a.subnet.clone(), t) }
+            if a.newcomer { s.sig_newcomer.insert(a.subnet.clone(), t) }
+            if s.sig_thread.len() >= PANIC_THREADS || s.sig_challenge.len() >= PANIC_CHALLENGES || s.sig_newcomer.len() >= PANIC_NEWCOMERS {
+                s.panic_until_ms = t + PANIC_TIME_MS
+            }
+            if suspicious || (!a.pass && t < s.panic_until_ms) {
+                return (false, 0)
+            }
+            let id = s.next_id
+            s.next_id += 1
+            let stored = a.clone()
+            stored.id = id
+            stored.at_ms = t
+            s.recent.push(move stored)
+            (true, id)
+        })
+    }
+
+    fn solved(a: Attempt) -> u64 {
+        let t = now_ms()
+        st.with(|mut s: RiskState| {
+            if !a.actor.is_empty() { let _ = s.challenged.remove(a.actor) }
+            if !a.poster.is_empty() { let _ = s.challenged.remove(a.poster) }
+            let id = s.next_id
+            s.next_id += 1
+            let stored = a.clone()
+            stored.id = id
+            stored.at_ms = t
+            s.recent.push(move stored)
+            id
+        })
+    }
+
+    fn forget(id: u64) {
+        if id == 0 { return }
+        st.with(|mut s: RiskState| {
+            let kept: Vec<Attempt> = []
+            for a in move std.mem.take(mut s.recent) {
+                if a.id != id { kept.push(move a) }
+            }
+            s.recent = move kept
+        })
+    }
+}
+
+@derive(sql.Row)
+priv struct ExistsRow {
+    ok: bool,
+}
+
+/// Checks whether the browser holds enough unexpired captcha credits.
+pub fn has_pass(poster: Option<Vec<u8>>, new_thread: bool, settings: store.Settings) -> bool
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    if !settings.captcha { return true }
+    let .Some(p) = poster else { return false }
+    let cost: i64 = if new_thread { store.THREAD_COST } else { 1 }
+    let row = sql.query_one<ExistsRow>(
+        "SELECT EXISTS (SELECT FROM passes WHERE poster = $1 AND credits >= $2 AND expires_at > now()) AS ok",
+        [sql.Val.Bytes(p.clone()), sql.Val.Int(cost)],
+    )?
+    row.ok
+}
+
+/// Refills captcha credits for a browser after solving a captcha.
+pub fn grant_pass(poster: Option<Vec<u8>>, settings: store.Settings)
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let .Some(p) = poster else { return }
+    let interval = "${settings.pass_hours} hours"
+    let _ = sql.exec(
+        "INSERT INTO passes (poster, credits, expires_at) VALUES ($1, $2, now() + $3::interval) ON CONFLICT (poster) DO UPDATE SET credits = excluded.credits, expires_at = excluded.expires_at",
+        [sql.Val.Bytes(p.clone()), sql.Val.Int(settings.pass_credits), sql.Val.Text(interval)],
+    )?
+}
+
+priv fn role_is_staff(r: posts.Role) -> bool {
+    match r {
+        .Visitor => false,
+        _ => true,
+    }
+}
+
+priv fn is_adaptive(settings: store.Settings) -> bool {
+    settings.captcha && settings.adaptive_captcha
+}
+
+/// Returns a captcha id when the form must show a challenge, or empty string otherwise.
+pub fn challenge(v: Visitor, b: store.Board, new_thread: bool, settings: store.Settings) -> str
+    needs { sql.Db, Risk, captcha.Service }
+    fails { sql.Error }
+{
+    if role_is_staff(board.role_on(v.staff.clone(), b.slug)) {
+        return ""
+    }
+    let needed = settings.captcha
+    let challenged = false
+    if is_adaptive(settings) {
+        let (c, n) = Risk.state(bytes_key(v.actor.view_of()), poster_key(v.poster))
+        challenged = c
+        needed = n
+    }
+    if needed && !challenged && v.poster.is_some() {
+        needed = !has_pass(v.poster.clone(), new_thread, settings)?
+    }
+    if !needed && !challenged {
+        return ""
+    }
+    captcha.Service.issue()
+}
+
+/// Signs a new `form_ts` dwell stamp.
+pub fn new_stamp(hasher: identity.Hasher) -> str needs { std.sys.Clock, identity.IdentityFfi } {
+    identity.stamp(hasher, unix_ms()) catch { _ => "" }
+}
+
+/// Verifies a `form_ts` stamp and checks it is within `MAX_STAMP_AGE_MS`.
+pub fn fresh_stamp(hasher: identity.Hasher, token: str) -> Option<i64> needs { std.sys.Clock, identity.IdentityFfi } {
+    if token.is_empty() { return .None }
+    let made = identity.read_stamp(hasher, token) catch { _ => return .None }
+    let .Some(ms) = made else { return .None }
+    if unix_ms() - ms >= MAX_STAMP_AGE_MS {
+        return .None
+    }
+    .Some(ms)
+}
+
+/// Reuses a valid stamp after a form error, or mints a fresh one.
+pub fn stamp_after_error(hasher: identity.Hasher, token: str) -> str needs { std.sys.Clock, identity.IdentityFfi } {
+    if fresh_stamp(hasher, token).is_some() {
+        return token.clone()
+    }
+    new_stamp(hasher)
+}
+
+/// Checks the honeypot field when adaptive mode is off.
+pub fn check_honeypot(website_field: str, settings: store.Settings) fails { board.Failure } {
+    if !website_field.is_empty() && !is_adaptive(settings) {
+        fail board.Failure.Invalid("Could not send the post.")
+    }
+}
+
+pub fn release_attempt(release_id: u64) needs { Risk } {
+    Risk.forget(release_id)
+}
+
+priv fn poster_key(poster: Option<Vec<u8>>) -> str {
+    match poster {
+        .Some(p) => bytes_key(p.view_of()),
+        .None => "",
+    }
+}
+
+priv fn repeat_text_key(hasher: identity.Hasher, body: str) -> str needs { identity.IdentityFfi } {
+    let lower = std.text.lower(body).replace("\n", " ").replace("\t", " ")
+    let words: Vec<str> = []
+    for part in lower.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { words.push(t.clone()) }
+    }
+    let norm = std.text.join(words, " ")
+    if posts.char_count(norm) < MIN_REPEAT_LENGTH { return "" }
+    let mac = identity.text(hasher, norm) catch { _ => return "" }
+    bytes_key(mac.view_of())
+}
+
+pub fn header_risk(req: http.Request) -> i64 {
+    let score: i64 = 0
+    let agent = req.header("User-Agent") ?? ""
+    let lower = to_ascii_lower(agent)
+    if agent.is_empty() || is_scripted_agent(lower) {
+        score += 1
+    }
+    if req.header("Accept-Language").is_none() {
+        score += 1
+    }
+    if lacks_fetch_metadata(req, agent) {
+        score += 1
+    }
+    if score > MAX_HEADER_PENALTY { MAX_HEADER_PENALTY } else { score }
+}
+
+// Browsers new enough to send Sec-Fetch-* always send it with a form of this site.
+priv fn lacks_fetch_metadata(req: http.Request, agent: str) -> bool {
+    let first = agent.len()
+    let since: i64 = 0
+    let digits = ""
+    let marks: Vec<(str, i64)> = [("Chrome/", 80), ("Firefox/", 90), ("Version/", 17)]
+    for (mark, version) in marks {
+        let at = agent.find(mark) catch { _ => agent.len() }
+        if at < first {
+            let run = leading_digits(agent[(at + mark.len())..agent.len()])
+            if !run.is_empty() {
+                first = at
+                since = version
+                digits = run
+            }
+        }
+    }
+    if digits.is_empty() || (std.num.parse_i64(digits) catch { _ => since }) < since {
+        return false
+    }
+    let mode = req.header("Sec-Fetch-Mode") ?? ""
+    (req.header("Sec-Fetch-Site") ?? "") != "same-origin" || (mode != "cors" && mode != "navigate")
+}
+
+priv fn leading_digits(s: str) -> str {
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) >= '0' && s.byte(n) <= '9' {
+        n += 1
+    }
+    s[0..n].clone()
+}
+
+priv fn is_scripted_agent(lower: str) -> bool {
+    lower.contains("curl")
+        || lower.contains("wget")
+        || lower.contains("python")
+        || lower.contains("go-http-client")
+        || lower.contains("okhttp")
+        || lower.contains("java/")
+        || lower.contains("libwww")
+        || lower.contains("scrapy")
+        || lower.contains("aiohttp")
+        || lower.contains("axios")
+        || lower.contains("node-fetch")
+        || lower.contains("undici")
+        || lower.contains("headless")
+        || lower.contains("phantomjs")
+}
+
+@derive(Copy, Eq, Show)
+pub struct AdmitResult {
+    pub pass_optional: bool,
+    pub attempt_id: u64,
+}
+
+/// Shareable admission service expected by `web_posting.blood`.
+pub shareable service Admission {
+    fn check_honeypot(website: str) fails { board.Failure };
+    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error };
+    fn admit(
+        v: Visitor,
+        b: store.Board,
+        new_thread: bool,
+        body: str,
+        captcha_answer: str,
+        captcha_id: str,
+        form_ts: str,
+        website: str,
+        header_penalty: i64,
+        newcomer: bool,
+    ) -> AdmitResult fails { sql.Error, board.Failure };
+    fn release(attempt_id: u64);
+    fn allow_reply(actor: [u8]) -> bool;
+    fn stamp_after_error(token: str) -> str;
+    fn tripcode(password: str) -> str;
+}
+
+pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
+    needs {
+        Risk, captcha.Service, Limiters, SettingsCache, store.Changes, identity.IdentityFfi,
+        std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    fn check_honeypot(website: str) fails { board.Failure } {
+        let settings = provide { sql.pg.Pooled(pool) } {
+            current_settings() catch { _ => store.Settings {} }
+        }
+        check_honeypot(website, settings)?
+    }
+    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error } {
+        provide { sql.pg.Pooled(pool) } {
+            let settings = current_settings()?
+            challenge(v, b, new_thread, settings)?
+        }
+    }
+    fn admit(
+        v: Visitor,
+        b: store.Board,
+        new_thread: bool,
+        body: str,
+        captcha_answer: str,
+        captcha_id: str,
+        form_ts: str,
+        website: str,
+        header_penalty: i64,
+        newcomer: bool,
+    ) -> AdmitResult fails { sql.Error, board.Failure } {
+        provide { sql.pg.Pooled(pool) } {
+            let settings = current_settings()?
+            if role_is_staff(board.role_on(v.staff.clone(), b.slug)) || !settings.captcha {
+                return AdmitResult { pass_optional: false, attempt_id: 0 }
+            }
+            let adaptive = is_adaptive(settings)
+            let hasher = cfg.hasher()
+            let a = Attempt {
+                id: 0,
+                at_ms: 0,
+                actor: bytes_key(v.actor.view_of()),
+                subnet: bytes_key(v.subnet.view_of()),
+                poster: poster_key(v.poster),
+                text: repeat_text_key(hasher, body),
+                thread: new_thread,
+                newcomer,
+                pass: false,
+            }
+            if !captcha_answer.is_empty() {
+                if !captcha.Service.verify(captcha_id, captcha_answer) {
+                    fail board.Failure.Invalid(WRONG_CAPTCHA_MSG)
+                }
+                grant_pass(v.poster.clone(), settings)?
+                if adaptive {
+                    a.pass = true
+                    return AdmitResult { pass_optional: false, attempt_id: Risk.solved(a) }
+                }
+                return AdmitResult { pass_optional: false, attempt_id: 0 }
+            }
+            a.pass = has_pass(v.poster.clone(), new_thread, settings)?
+            if !adaptive {
+                if !a.pass { fail board.Failure.CaptchaNeeded }
+                return AdmitResult { pass_optional: false, attempt_id: 0 }
+            }
+            let score: i64 = header_penalty
+            if !website.is_empty() { score += 3 }
+            match fresh_stamp(hasher, form_ts) {
+                .Some(ms) => {
+                    if unix_ms() - ms < MIN_DWELL_MS { score += 3 }
+                },
+                .None => score += 3,
+            }
+            if a.thread && a.newcomer { score += 1 }
+            let (ok, release_id) = Risk.admit(a, score)
+            if !ok { fail board.Failure.CaptchaNeeded }
+            AdmitResult { pass_optional: !a.pass, attempt_id: release_id }
+        }
+    }
+    fn release(attempt_id: u64) { release_attempt(attempt_id) }
+    fn allow_reply(actor: [u8]) -> bool { Limiters.allow_reply(actor) }
+    fn stamp_after_error(token: str) -> str { stamp_after_error(cfg.hasher(), token) }
+    fn tripcode(password: str) -> str {
+        identity.tripcode(cfg.hasher(), password) catch { _ => "" }
+    }
+}

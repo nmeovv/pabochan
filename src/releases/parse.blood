@@ -1,0 +1,1117 @@
+/// Native HTML/date parser for kpopofficial.com release calendar posts.
+namespace releases
+
+const MAX_HOUR_GAP: u64 = 60
+
+struct Moment {
+    year: i64,
+    month: i64,
+    day: i64,
+    day_iso: str,
+    at_iso: str,
+}
+
+struct Event {
+    moment: Moment,
+    name: str,
+    is_main: bool,
+}
+
+const MAX_DEPTH: u64 = 200
+
+struct Node {
+    tag: str,
+    attrs: Vec<(str, str)>,
+    text: str,
+    children: Vec<u64>,
+}
+
+/// Parse a release post's HTML title, content, and excerpt into release entries.
+pub fn parse(title: str, content: str, excerpt: str) -> Vec<Release> {
+    let wrapped = "<h1>$title</h1><main>$content</main><aside>$excerpt</aside>"
+    let nodes = parse_html(wrapped)
+    let root: u64 = 0
+    let (h1_artist, title_album) = match find_first_tag(nodes, root, "h1") {
+        .Some(h1) => split_title(plain(node_text(nodes, h1))),
+        .None => ("", ""),
+    }
+    let artist = h1_artist
+    let album = title_album.clone()
+    let track = ""
+    let pre_release = ""
+    let has_date = false
+    let page_date = Moment { year: 0, month: 0, day: 0, day_iso: "", at_iso: "" }
+    let table_events: Vec<Event> = []
+    let extras: Vec<Event> = []
+
+    let main_opt = find_first_tag(nodes, root, "main")
+    if main_opt is .Some(main_id) {
+        // Read gspb_text blocks.
+        let blocks = collect_matching(nodes, main_id, "div", "gspb_text")
+        for b in blocks {
+            let key = rooms.ascii_lower(plain(node_text(nodes, b)))
+            if first_moment(key) is .Some(_) { continue }
+            let outer = match find_grandparent(nodes, b) {
+                .Some(gp) => gp,
+                .None => continue,
+            }
+            let value = match find_first_class(nodes, outer, "span", "gspb_meta_value") {
+                .Some(sp) => plain(node_text(nodes, sp)),
+                .None => "",
+            }
+            if key == "artist" {
+                if !value.is_empty() { artist = value.clone() }
+            } else if key == "album" {
+                if !value.is_empty() { album = value.clone() }
+                for e in date_lines(nodes, outer, b) {
+                    if e.is_main { extras.push(e.clone()) }
+                }
+            } else if key == "title track" || key == "title" {
+                if !value.is_empty() { track = track_name(value) }
+            } else if key == "tracklist" {
+                let (tkind, tname) = cut_str(value, "–")
+                let low_kind = rooms.ascii_lower(tkind)
+                let cleaned_name = track_name(tname)
+                if !low_kind.starts_with("pre-release") {
+                    track = cleaned_name
+                } else {
+                    pre_release = cleaned_name.clone()
+                    if low_kind.contains("title") {
+                        track = cleaned_name
+                    }
+                }
+            } else {
+                if value.len() <= 80 && (key.contains("release") || key.contains("date")) {
+                    if first_moment(value) is .Some(m) {
+                        page_date = m
+                        has_date = true
+                    }
+                    for e in date_lines(nodes, outer, b) {
+                        extras.push(e.clone())
+                    }
+                }
+            }
+        }
+
+        // Read table rows.
+        let rows = collect_by_tag(nodes, main_id, "tr")
+        for tr in rows {
+            let cells = collect_direct_or_desc_tag(nodes, tr, "td")
+            if cells.len() < 2 { continue }
+            let name = cell_text(nodes, cells[0])
+            let value = cell_text(nodes, cells[1])
+            let key = rooms.ascii_lower(name)
+            if key == "artist" {
+                artist = value
+            } else if key == "album" {
+                album = value
+            } else if key == "title track" || key == "title" {
+                track = track_name(value)
+            } else if key == "price" {
+                continue
+            } else if key.contains("buy") || key.contains("source") || key.contains("tracklist") {
+                continue
+            } else {
+                if first_moment(value) is .Some(m) {
+                    let is_main = key.contains("release date") || key.contains("album release") || key == "offline release"
+                    table_events.push(Event { moment: m, name, is_main })
+                }
+            }
+        }
+    }
+
+    let events: Vec<Event> = if !table_events.is_empty() {
+        table_events
+    } else {
+        let collected: Vec<Event> = []
+        if has_date {
+            let e_main = true
+            let e_name = ""
+            if !pre_release.is_empty() {
+                e_main = false
+                e_name = "Pre-release “$pre_release”"
+            }
+            collected.push(Event { moment: page_date, name: e_name, is_main: e_main })
+        }
+        for ex in extras {
+            let same_idx: i64 = -1
+            for j in 0..collected.len() {
+                if collected[j].moment.day_iso == ex.moment.day_iso {
+                    same_idx = j.to_i64()
+                    break
+                }
+            }
+            if same_idx < 0 {
+                collected.push(ex.clone())
+            } else if collected[same_idx.to_u64()].moment.at_iso.is_empty() {
+                collected[same_idx.to_u64()].moment.at_iso = ex.moment.at_iso.clone()
+            }
+        }
+        collected
+    }
+
+    let summary_opt: Option<Moment> = match find_first_tag(nodes, root, "aside") {
+        .Some(aside_id) => first_moment(node_text(nodes, aside_id)),
+        .None => .None,
+    }
+    if events.is_empty() {
+        if summary_opt is .Some(sm) {
+            events.push(Event { moment: sm.clone(), name: "", is_main: true })
+        }
+    }
+    if album.is_empty() {
+        album = title_album
+    }
+
+    let prose = match main_opt {
+        .Some(main_id) => plain(node_text(nodes, main_id)),
+        .None => "",
+    }
+    let prose_hours: Map<str, str> = Map.new()
+    let prose_loaded = false
+    let youtube = match main_opt {
+        .Some(main_id) => find_youtube_link(nodes, main_id),
+        .None => "",
+    }
+    let spotify = match main_opt {
+        .Some(main_id) => find_spotify_link(nodes, main_id),
+        .None => "",
+    }
+    let (kind, album_name) = split_kind(album)
+    let cleaned_artist = clean_name(artist)
+    let out: Vec<Release> = []
+    for e in events {
+        let at_iso = e.moment.at_iso.clone()
+        if at_iso.is_empty() {
+            if summary_opt is .Some(sm) {
+                if sm.day_iso == e.moment.day_iso && !sm.at_iso.is_empty() {
+                    at_iso = sm.at_iso.clone()
+                }
+            }
+        }
+        if at_iso.is_empty() {
+            if !prose_loaded {
+                prose_hours = hours_in_prose(prose)
+                prose_loaded = true
+            }
+            if prose_hours.lookup(e.moment.day_iso) is .Some(ph) {
+                at_iso = ph
+            }
+        }
+        let (r_kind, r_title, r_track) = describe_event(e.is_main, e.name, kind, album_name, track)
+        let final_track = if rooms.ascii_lower(r_track) == rooms.ascii_lower(r_title) || is_placeholder(r_track) {
+            ""
+        } else {
+            r_track
+        }
+        if !cleaned_artist.is_empty() && !r_title.is_empty() {
+            out.push(Release {
+                post_id: 0,
+                day: e.moment.day_iso.clone(),
+                at: at_iso.clone(),
+                artist: cleaned_artist.clone(),
+                kind: r_kind,
+                title: r_title,
+                track: final_track,
+                youtube: youtube.clone(),
+                spotify: spotify.clone(),
+                source_url: "",
+                cover: "",
+                artist_ids: [],
+            })
+        }
+    }
+    out
+}
+
+priv fn describe_event(is_main: bool, name: str, kind: str, album: str, track: str) -> (str, str, str) {
+    if is_main || name.is_empty() || is_whole_event(name) {
+        return (kind.clone(), album.clone(), track.clone())
+    }
+    if is_bare_event(name) {
+        return (name.clone(), album.clone(), "")
+    }
+    (album.clone(), unquote(name), "")
+}
+
+priv fn is_whole_event(s: str) -> bool {
+    let low = rooms.ascii_lower(s.trim())
+    match low {
+        "release details" | "release date" | "release" | "single release" | "digital release" | "album release" | "online release" | "offline release" => true,
+        _ => false,
+    }
+}
+
+priv fn is_bare_event(s: str) -> bool {
+    let low = rooms.ascii_lower(s.trim())
+    match low {
+        "pre-release" | "prerelease" | "pre-release single" | "prerelease single" | "mv" | "mv release" | "music video" | "music video release" => true,
+        _ => false,
+    }
+}
+
+priv fn date_lines(nodes: [Node], outer: u64, key_id: u64) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let blocks = collect_matching(nodes, outer, "div", "gspb_text")
+    for b in blocks {
+        if b == key_id { continue }
+        let raw = node_text_with_br(nodes, b)
+        let pending = ""
+        let unnamed: i64 = -1
+        for line_raw in raw.split("\n") {
+            let line = plain(line_raw)
+            let label = trim_label(line)
+            let (found, spans) = moments_in(line)
+            if found.is_empty() {
+                if unnamed >= 0 && !label.is_empty() {
+                    let idx = unnamed.to_u64()
+                    out[idx].name = label.clone()
+                    out[idx].is_main = rooms.ascii_lower(label).contains("album release")
+                    unnamed = -1
+                } else if !label.is_empty() {
+                    pending = label
+                }
+                continue
+            }
+            let lbl = trim_label(line[0..spans[0].0].clone())
+            let rest: str = line[spans[0].1..line.len()].clone()
+            if lbl.is_empty() {
+                if rest.contains(": ") {
+                    let (_, after) = cut_str(rest, ": ")
+                    lbl = after.trim().clone()
+                }
+            }
+            if lbl.is_empty() {
+                if rest.contains("–") {
+                    let (_, after) = cut_str(rest, "–")
+                    lbl = after.trim().clone()
+                }
+            }
+            if lbl.is_empty() {
+                lbl = pending.clone()
+            }
+            pending = ""
+            unnamed = -1
+            let is_main = rooms.ascii_lower(lbl).contains("album release")
+            out.push(Event { moment: found[0].clone(), name: lbl.clone(), is_main })
+            if lbl.is_empty() {
+                unnamed = (out.len() - 1).to_i64()
+            }
+        }
+    }
+    out
+}
+
+priv fn trim_label(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() {
+        let d = std.text.decode_char(s, start)
+        if is_label_trim_char(d.c) { start += d.len } else { break }
+    }
+    let end = s.len()
+    while end > start {
+        let prev = s.floor_char_boundary(end - 1)
+        let d = std.text.decode_char(s, prev)
+        if is_label_trim_char(d.c) { end = prev } else { break }
+    }
+    s[start..end].clone()
+}
+
+priv fn is_label_trim_char(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == ':' || c == 0xb7 || c == '-' || c == 0x2013 || c == 0x2014
+}
+
+priv fn first_moment(text: str) -> Option<Moment> {
+    let cleaned = plain(text)
+    let (found, _) = moments_in(cleaned)
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+priv fn moments_in(line: str) -> (Vec<Moment>, Vec<(u64, u64)>) {
+    let found: Vec<Moment> = []
+    let spans: Vec<(u64, u64)> = []
+    let pos: u64 = 0
+    let n = line.len()
+    while pos < n {
+        if match_date_at(line, pos) is .Some((y, m, d, end)) {
+            found.push(Moment { year: y, month: m, day: d, day_iso: format_ymd(y, m, d), at_iso: "" })
+            spans.push((pos, end))
+            pos = end
+        } else {
+            let dec = std.text.decode_char(line, pos)
+            pos += dec.len
+        }
+    }
+    for i in 0..found.len() {
+        let tail_end = if i + 1 < spans.len() { spans[i + 1].0 } else { n }
+        let tail: view str = line[spans[i].1..tail_end]
+        found[i].at_iso = hour_on(found[i].year, found[i].month, found[i].day, tail)
+    }
+    (found, spans)
+}
+
+priv fn hours_in_prose(text: str) -> Map<str, str> {
+    let (found, spans) = moments_in(text)
+    let out: Map<str, str> = Map.new()
+    for i in 0..found.len() {
+        if !found[i].at_iso.is_empty() && out.lookup(found[i].day_iso) is .None {
+            let tail: view str = text[spans[i].1..text.len()]
+            if has_prose_prefix(tail) {
+                out.insert(found[i].day_iso.clone(), found[i].at_iso.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn has_prose_prefix(s: str) -> bool {
+    let p: u64 = 0
+    if p < s.len() && s.byte(p) == ',' { p += 1 }
+    let sp = skip_spaces(s, p)
+    if sp == p { return false }
+    if !match_fold_at(s, sp, "at") { return false }
+    let after = sp + 2
+    after < s.len() && (s.byte(after) == ' ' || s.byte(after) == '\t')
+}
+
+priv fn hour_on(year: i64, month: i64, day: i64, tail: str) -> str {
+    let pos: u64 = 0
+    let limit = if tail.len() < MAX_HOUR_GAP { tail.len() } else { MAX_HOUR_GAP }
+    while pos < limit {
+        let prev_ok = if pos == 0 {
+            true
+        } else {
+            let prev = tail.byte(pos - 1)
+            !(prev >= '0' && prev <= '9') && prev != ':'
+        }
+        if prev_ok {
+            match try_hour_at(tail, pos) {
+                .Valid((hour, minute, zone)) => {
+                    let offset_secs = zone_offset(year, month, day, zone)
+                    let local_secs = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60
+                    let utc_secs = local_secs - offset_secs
+                    let utc_days = floor_div_i64(utc_secs, 86_400)
+                    let rem = utc_secs - utc_days * 86_400
+                    let (uy, um, ud) = civil_from_days(utc_days)
+                    let uh = rem / 3600
+                    let umin = (rem % 3600) / 60
+                    return format_rfc3339(uy, um, ud, uh, umin)
+                },
+                .Invalid => return "",
+                .NoMatch => {},
+            }
+        }
+        pos += 1
+    }
+    ""
+}
+
+priv fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a - q * b
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn format_rfc3339(y: i64, m: i64, d: i64, h: i64, min: i64) -> str {
+    let s = format_ymd(y, m, d)
+    s.push("T")
+    if h < 10 { s.push("0") }
+    std.text.push_i64(mut s, h)
+    s.push(":")
+    if min < 10 { s.push("0") }
+    std.text.push_i64(mut s, min)
+    s.push(":00Z")
+    s
+}
+
+/// US Eastern DST rule (2nd Sunday of March to 1st Sunday of November) for ET.
+priv fn zone_offset(year: i64, month: i64, day: i64, zone: str) -> i64 {
+    match zone {
+        "KST" | "JST" => 9 * 3600,
+        "CST" => 8 * 3600,
+        "UTC" | "GMT" => 0,
+        "EST" => -5 * 3600,
+        "EDT" => -4 * 3600,
+        "ET" => {
+            if month > 3 && month < 11 {
+                -4 * 3600
+            } else if month < 3 || month > 11 {
+                -5 * 3600
+            } else if month == 3 {
+                let first_dow = day_of_week(year, 3, 1)
+                let second_sun = 1 + ((7 - first_dow) % 7) + 7
+                if day >= second_sun { -4 * 3600 } else { -5 * 3600 }
+            } else {
+                let first_dow = day_of_week(year, 11, 1)
+                let first_sun = 1 + ((7 - first_dow) % 7)
+                if day < first_sun { -4 * 3600 } else { -5 * 3600 }
+            }
+        },
+        _ => 0,
+    }
+}
+
+enum HourAttempt {
+    NoMatch,
+    Invalid,
+    Valid((i64, i64, str)),
+}
+
+priv fn try_hour_at(tail: str, h_start: u64) -> HourAttempt {
+    let .Some((hour_raw, after_h)) = parse_digits(tail, h_start, 1, 2) else { return .NoMatch }
+    let has_min = false
+    let minute: i64 = 0
+    let p = after_h
+    if p < tail.len() && tail.byte(p) == ':' {
+        if parse_digits(tail, p + 1, 2, 2) is .Some((m, after_m)) {
+            has_min = true
+            minute = m
+            p = after_m
+        }
+    }
+    p = skip_spaces(tail, p)
+    let half = ""
+    if match_fold_at(tail, p, "AM") {
+        half = "AM"
+        p += 2
+    } else if match_fold_at(tail, p, "PM") {
+        half = "PM"
+        p += 2
+    }
+    p = skip_spaces(tail, p)
+    let .Some((zone, _zlen)) = match_zone(tail, p) else { return .NoMatch }
+    if (half.is_empty() && !has_min) || hour_raw > 23 || minute > 59 || (!half.is_empty() && hour_raw > 12) {
+        return .Invalid
+    }
+    let hour = hour_raw
+    if half == "PM" && hour < 12 { hour += 12 }
+    else if half == "AM" && hour == 12 { hour = 0 }
+    .Valid((hour, minute, zone))
+}
+
+priv fn match_zone(s: str, pos: u64) -> Option<(str, u64)> {
+    let candidates: [(str, u64); 8] = [
+        ("KST", 3), ("JST", 3), ("CST", 3), ("EST", 3),
+        ("EDT", 3), ("UTC", 3), ("GMT", 3), ("ET", 2),
+    ]
+    for (z, zl) in candidates {
+        if match_fold_at(s, pos, z) && is_word_right(s, pos + zl) {
+            return .Some((z.clone(), zl))
+        }
+    }
+    .None
+}
+
+priv fn match_date_at(s: str, pos: u64) -> Option<(i64, i64, i64, u64)> {
+    let .Some((month, mlen)) = match_month(s, pos) else { return .None }
+    let p = skip_spaces(s, pos + mlen)
+    if p == pos + mlen { return .None }
+    let .Some((day, after_day)) = parse_digits(s, p, 1, 2) else { return .None }
+    let p2 = after_day
+    if p2 < s.len() && s.byte(p2) == ',' { p2 += 1 }
+    let p3 = skip_spaces(s, p2)
+    if p3 == p2 { return .None }
+    let .Some((year, after_year)) = parse_digits(s, p3, 4, 4) else { return .None }
+    if day < 1 || day > days_in_month(year, month) { return .None }
+    .Some((year, month, day, after_year))
+}
+
+priv fn match_month(s: str, pos: u64) -> Option<(i64, u64)> {
+    if match_fold_at(s, pos, "january") { return .Some((1, 7)) }
+    if match_fold_at(s, pos, "february") { return .Some((2, 8)) }
+    if match_fold_at(s, pos, "march") { return .Some((3, 5)) }
+    if match_fold_at(s, pos, "april") { return .Some((4, 5)) }
+    if match_fold_at(s, pos, "may") { return .Some((5, 3)) }
+    if match_fold_at(s, pos, "june") { return .Some((6, 4)) }
+    if match_fold_at(s, pos, "july") { return .Some((7, 4)) }
+    if match_fold_at(s, pos, "august") { return .Some((8, 6)) }
+    if match_fold_at(s, pos, "september") { return .Some((9, 9)) }
+    if match_fold_at(s, pos, "october") { return .Some((10, 7)) }
+    if match_fold_at(s, pos, "november") { return .Some((11, 8)) }
+    if match_fold_at(s, pos, "december") { return .Some((12, 8)) }
+    .None
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if leap { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+priv fn parse_digits(s: str, start: u64, min_len: u64, max_len: u64) -> Option<(i64, u64)> {
+    let pos = start
+    let val: i64 = 0
+    while pos < s.len() && pos - start < max_len && s.byte(pos) >= '0' && s.byte(pos) <= '9' {
+        val = val * 10 + (s.byte(pos) - '0').to_i64()
+        pos += 1
+    }
+    if pos - start < min_len { return .None }
+    .Some((val, pos))
+}
+
+priv fn skip_spaces(s: str, start: u64) -> u64 {
+    let pos = start
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        if d.c == ' ' || d.c == '\t' || d.c == '\n' || d.c == '\r' || d.c == 0xa0 {
+            pos += d.len
+        } else {
+            break
+        }
+    }
+    pos
+}
+
+priv fn match_fold_at(s: str, pos: u64, target: str) -> bool {
+    if pos + target.len() > s.len() { return false }
+    for i in 0..target.len() {
+        let a = ascii_lower_byte(s.byte(pos + i))
+        let b = ascii_lower_byte(target.byte(i))
+        if a != b { return false }
+    }
+    true
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn is_word_right(s: str, pos: u64) -> bool {
+    if pos >= s.len() { return true }
+    let b = s.byte(pos)
+    !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_')
+}
+
+priv fn find_youtube_link(nodes: [Node], root: u64) -> str {
+    let iframes = collect_by_tag(nodes, root, "iframe")
+    for id in iframes {
+        let src = node_attr(nodes[id], "src")
+        if !src.contains("youtube") { continue }
+        let at = src.find("/embed/") catch { NotFound {} => continue }
+        let tail: view str = src[at + 7..src.len()]
+        let end = tail.find("?") catch { NotFound {} => tail.len() }
+        let vid: view str = tail[0..end]
+        if vid == "videoseries" {
+            if end < tail.len() {
+                let list_id = query_get(tail[end + 1..tail.len()].clone(), "list")
+                if is_yt_id(list_id) {
+                    return "https://www.youtube.com/playlist?list=$list_id"
+                }
+            }
+            return ""
+        }
+        if is_yt_id(vid) {
+            return "https://www.youtube.com/watch?v=$vid"
+        }
+        return ""
+    }
+    ""
+}
+
+priv fn find_spotify_link(nodes: [Node], root: u64) -> str {
+    let links = collect_by_tag(nodes, root, "a")
+    for id in links {
+        let out = normalize_spotify(node_attr(nodes[id], "href"))
+        if !out.is_empty() { return out }
+    }
+    let iframes = collect_by_tag(nodes, root, "iframe")
+    for id in iframes {
+        let out = normalize_spotify(node_attr(nodes[id], "src"))
+        if !out.is_empty() { return out }
+    }
+    ""
+}
+
+priv fn normalize_spotify(raw: str) -> str {
+    let s = raw.trim().clone()
+    let prefix = "https://open.spotify.com"
+    if !s.starts_with(prefix) { return "" }
+    let path: view str = s[prefix.len()..s.len()]
+    let q_at = path.find("?") catch { NotFound {} => path.len() }
+    let clean_path: view str = path[0..q_at]
+    if clean_path.starts_with("/embed/") {
+        clean_path = clean_path[6..clean_path.len()]
+    }
+    if clean_path.contains("/album/") || clean_path.contains("/track/") || clean_path.contains("/playlist/") {
+        return "$prefix$clean_path"
+    }
+    ""
+}
+
+priv fn is_yt_id(s: str) -> bool {
+    let n = s.len()
+    if n < 6 || n > 64 { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn plain(s: str) -> str {
+    rooms.normalize_line(s)
+}
+
+priv fn split_title(raw_title: str) -> (str, str) {
+    let t = strip_trailing_year(raw_title.trim())
+    match find_title_dash(t) {
+        .Some((start, end)) => (t[0..start].trim().clone(), t[end..t.len()].trim().clone()),
+        .None => (t, ""),
+    }
+}
+
+priv fn strip_trailing_year(s: str) -> str {
+    let n = s.len()
+    if n >= 6 && s.byte(n - 1) == ')' && s.byte(n - 6) == '(' {
+        let y: view str = s[n - 5..n - 1]
+        if (y.starts_with("19") || y.starts_with("20")) && is_all_digits(y) {
+            return s[0..n - 6].trim().clone()
+        }
+    }
+    s.clone()
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn find_title_dash(s: str) -> Option<(u64, u64)> {
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        if d.c == ' ' || d.c == '\t' {
+            let sp_end = skip_spaces(s, pos)
+            if sp_end < s.len() {
+                let dc = std.text.decode_char(s, sp_end)
+                if dc.c == '-' || dc.c == 0x2013 || dc.c == 0x2014 {
+                    let after_dash = sp_end + dc.len
+                    let sp2 = skip_spaces(s, after_dash)
+                    if sp2 > after_dash {
+                        return .Some((pos, sp2))
+                    }
+                }
+            }
+            pos = sp_end
+        } else {
+            pos += d.len
+        }
+    }
+    .None
+}
+
+priv fn split_kind(raw_album: str) -> (str, str) {
+    let t = raw_album.trim().clone()
+    if t.ends_with("[]") { t = t[0..t.len() - 2].trim().clone() }
+    let album = unquote(t)
+    if find_title_dash(album) is .Some((start, end)) {
+        let left: view str = album[0..start]
+        if has_kind_word(left) {
+            return (left.trim().clone(), unquote(album[end..album.len()]))
+        }
+    }
+    // Match `.*(album|single|ep|ost|mixtape) “Title”`.
+    if split_quoted_album(album) is .Some((k, v)) {
+        return (k, v)
+    }
+    ("", album)
+}
+
+priv fn split_quoted_album(s: str) -> Option<(str, str)> {
+    let openers: [(str, str); 3] = [("“", "”"), ("‘", "’"), ("[", "]")]
+    for (op, cl) in openers {
+        if !s.ends_with(cl) { continue }
+        match (try s.find(op)) {
+            .Ok(at) => {
+                let left = s[0..at].trim().clone()
+                if ends_with_album_kind(left) {
+                    let inner = s[at + op.len()..s.len() - cl.len()].trim().clone()
+                    return .Some((left, inner))
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    .None
+}
+
+priv fn ends_with_album_kind(s: str) -> bool {
+    let low = rooms.ascii_lower(s)
+    let words: [str; 5] = ["album", "single", "ep", "ost", "mixtape"]
+    for w in words {
+        if low == w || low.ends_with(" $w") { return true }
+    }
+    false
+}
+
+priv fn has_kind_word(s: str) -> bool {
+    let low = rooms.ascii_lower(s)
+    let words: [str; 11] = ["album", "single", "ep", "ost", "mixtape", "lp", "digital", "pre-release", "project", "remake", "collaboration"]
+    for w in words {
+        if contains_word(low, w) { return true }
+    }
+    false
+}
+
+priv fn contains_word(hay: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < hay.len() {
+        let at = hay.find_from(needle, from) catch { NotFound {} => return false }
+        let left_ok = at == 0 || !is_word_byte(hay.byte(at - 1))
+        let right = at + needle.len()
+        let right_ok = right >= hay.len() || !is_word_byte(hay.byte(right))
+        if left_ok && right_ok { return true }
+        from = at + 1
+    }
+    false
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn unquote(raw: str) -> str {
+    let s = trim_braces(raw.trim())
+    let pairs: [(str, str); 4] = [("“", "”"), ("\"", "\""), ("'", "'"), ("[", "]")]
+    for (op, cl) in pairs {
+        if s.starts_with(op) && s.ends_with(cl) && s.len() >= op.len() + cl.len() {
+            let inner: view str = s[op.len()..s.len() - cl.len()]
+            if !inner.contains(op) {
+                return inner.trim().clone()
+            }
+        }
+    }
+    s
+}
+
+priv fn trim_braces(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() && (s.byte(start) == '{' || s.byte(start) == '}') { start += 1 }
+    let end = s.len()
+    while end > start && (s.byte(end - 1) == '{' || s.byte(end - 1) == '}') { end -= 1 }
+    s[start..end].clone()
+}
+
+priv fn track_name(s: str) -> str {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        if d.c == 0x201c || d.c == 0x201d {
+            let seg = trim_track(s[start..pos])
+            if !is_track_empty(seg) { parts.push(seg) }
+            start = pos + d.len
+        }
+        pos += d.len
+    }
+    if start < s.len() {
+        let seg = trim_track(s[start..s.len()])
+        if !is_track_empty(seg) { parts.push(seg) }
+    }
+    std.text.join(parts, " / ")
+}
+
+priv fn trim_track(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() {
+        let b = s.byte(start)
+        if b == ' ' || b == '"' || b == '\'' || b == '[' || b == ']' { start += 1 } else { break }
+    }
+    let end = s.len()
+    while end > start {
+        let b = s.byte(end - 1)
+        if b == ' ' || b == '"' || b == '\'' || b == '[' || b == ']' { end -= 1 } else { break }
+    }
+    s[start..end].clone()
+}
+
+priv fn is_track_empty(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != ',' && b != '/' && b != '&' && b != ' ' { return false }
+    }
+    true
+}
+
+priv fn is_placeholder(s: str) -> bool {
+    let low = rooms.ascii_lower(s.trim())
+    low == "tba" || low == "n/a" || low.starts_with("to be announced")
+}
+
+pub fn clean_name(s: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        if d.c == 0x2018 || d.c == 0x2019 {
+            out.push("'")
+        } else if d.c < 0x20 || d.c == 0x7f || d.c == 0x200b || d.c == 0x200c || d.c == 0x200d || d.c == 0xfeff {
+            // Strip control and zero-width format characters.
+        } else {
+            out.push(s[pos..pos + d.len])
+        }
+        pos += d.len
+    }
+    out.trim().clone()
+}
+
+priv fn cut_str(s: str, sep: str) -> (str, str) {
+    match (try s.find(sep)) {
+        .Ok(at) => (s[0..at].clone(), s[at + sep.len()..s.len()].clone()),
+        .Err(_) => (s.clone(), ""),
+    }
+}
+
+// Minimal bounds-safe HTML tree parser sufficient for release post markup.
+priv fn parse_html(input: str) -> Vec<Node> {
+    let nodes: Vec<Node> = [Node { tag: "#root", attrs: [], text: "", children: [] }]
+    let stack: Vec<u64> = [0]
+    let pos: u64 = 0
+    let n = input.len()
+    while pos < n {
+        let lt = input.find_from("<", pos) catch { NotFound {} => n }
+        if lt > pos {
+            let txt = rooms.unescape_html(input[pos..lt].clone())
+            let id = nodes.len()
+            nodes.push(Node { tag: "#text", attrs: [], text: txt, children: [] })
+            let parent = stack[stack.len() - 1]
+            nodes[parent].children.push(id)
+        }
+        if lt >= n { break }
+        if input[lt..n].starts_with("<!--") {
+            let close = input.find_from("-->", lt + 4) catch { NotFound {} => n - 3 }
+            pos = if close + 3 <= n { close + 3 } else { n }
+            continue
+        }
+        let gt = input.find_from(">", lt + 1) catch { NotFound {} => n }
+        if gt >= n { break }
+        let raw_tag: view str = input[lt + 1..gt]
+        let trimmed = raw_tag.trim().clone()
+        pos = gt + 1
+        if trimmed.is_empty() || trimmed.starts_with("!") || trimmed.starts_with("?") {
+            continue
+        }
+        if trimmed.starts_with("/") {
+            let cname = read_tag_name(trimmed[1..trimmed.len()])
+            let k = stack.len()
+            while k > 1 {
+                k -= 1
+                if nodes[stack[k]].tag == cname {
+                    stack.truncate(k)
+                    break
+                }
+            }
+            continue
+        }
+        let self_close = trimmed.ends_with("/")
+        let inner = if self_close { trimmed[0..trimmed.len() - 1].trim().clone() } else { trimmed }
+        let name = read_tag_name(inner)
+        if name.is_empty() { continue }
+        let attrs = parse_attrs(inner[name.len()..inner.len()])
+        let id = nodes.len()
+        nodes.push(Node { tag: name.clone(), attrs, text: "", children: [] })
+        let parent = stack[stack.len() - 1]
+        nodes[parent].children.push(id)
+        // The readers below recurse, so deeper tags stay flat instead of overflowing the stack.
+        if !self_close && !is_void_tag(name) && stack.len() < MAX_DEPTH {
+            stack.push(id)
+        }
+    }
+    nodes
+}
+
+priv fn is_void_tag(tag: str) -> bool {
+    match tag {
+        "br" | "img" | "hr" | "input" | "meta" | "link" | "source" | "area" | "base" | "col" | "embed" | "param" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+priv fn read_tag_name(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    rooms.ascii_lower(s[0..i].clone())
+}
+
+priv fn parse_attrs(s: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let pos: u64 = 0
+    let n = s.len()
+    while pos < n {
+        while pos < n && is_attr_ws(s.byte(pos)) { pos += 1 }
+        if pos >= n { break }
+        let name_start = pos
+        while pos < n && s.byte(pos) != '=' && !is_attr_ws(s.byte(pos)) { pos += 1 }
+        let name = rooms.ascii_lower(s[name_start..pos].clone())
+        while pos < n && is_attr_ws(s.byte(pos)) { pos += 1 }
+        if pos >= n || s.byte(pos) != '=' {
+            if !name.is_empty() { out.push((name, "")) }
+            continue
+        }
+        pos += 1
+        while pos < n && is_attr_ws(s.byte(pos)) { pos += 1 }
+        let val = ""
+        if pos < n && (s.byte(pos) == '"' || s.byte(pos) == '\'') {
+            let q = s.byte(pos)
+            pos += 1
+            let vs = pos
+            while pos < n && s.byte(pos) != q { pos += 1 }
+            val = rooms.unescape_html(s[vs..pos].clone())
+            if pos < n { pos += 1 }
+        } else {
+            let vs = pos
+            while pos < n && !is_attr_ws(s.byte(pos)) { pos += 1 }
+            val = rooms.unescape_html(s[vs..pos].clone())
+        }
+        if !name.is_empty() { out.push((name, val)) }
+    }
+    out
+}
+
+priv fn is_attr_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn node_attr(node: Node, name: str) -> str {
+    for (k, v) in node.attrs {
+        if k == name { return v.clone() }
+    }
+    ""
+}
+
+priv fn node_has_class(node: Node, cls: str) -> bool {
+    let c = node_attr(node, "class")
+    if c.is_empty() { return false }
+    for part in c.split(" ") {
+        if part.trim() == cls { return true }
+    }
+    false
+}
+
+priv fn node_text(nodes: [Node], id: u64) -> str {
+    let out = ""
+    append_node_text(nodes, id, mut out, false, false)
+    out
+}
+
+priv fn node_text_with_br(nodes: [Node], id: u64) -> str {
+    let out = ""
+    append_node_text(nodes, id, mut out, true, false)
+    out
+}
+
+priv fn cell_text(nodes: [Node], id: u64) -> str {
+    let out = ""
+    append_node_text(nodes, id, mut out, false, true)
+    let cleaned = out.replace("( )", "").replace("()", "")
+    plain(cleaned)
+}
+
+priv fn append_node_text(nodes: [Node], id: u64, mut out: str, br_newline: bool, skip_shop_links: bool) {
+    let node = nodes[id]
+    if node.tag == "#text" {
+        out.push(node.text)
+        return
+    }
+    if br_newline && node.tag == "br" {
+        out.push("\n")
+        return
+    }
+    if skip_shop_links && node.tag == "a" {
+        let low = rooms.ascii_lower(node_text(nodes, id))
+        if low.contains("view") || low.contains("details") || low.contains("amazon") || low.contains("shop") {
+            return
+        }
+    }
+    for ch in node.children {
+        append_node_text(nodes, ch, mut out, br_newline, skip_shop_links)
+    }
+}
+
+priv fn find_first_tag(nodes: [Node], root: u64, tag: str) -> Option<u64> {
+    if nodes[root].tag == tag { return .Some(root) }
+    for ch in nodes[root].children {
+        if find_first_tag(nodes, ch, tag) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+priv fn find_first_class(nodes: [Node], root: u64, tag: str, cls: str) -> Option<u64> {
+    if nodes[root].tag == tag && node_has_class(nodes[root], cls) { return .Some(root) }
+    for ch in nodes[root].children {
+        if find_first_class(nodes, ch, tag, cls) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+priv fn collect_matching(nodes: [Node], root: u64, tag: str, cls: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    collect_matching_into(nodes, root, tag, cls, mut out)
+    out
+}
+
+priv fn collect_matching_into(nodes: [Node], root: u64, tag: str, cls: str, mut out: Vec<u64>) {
+    if nodes[root].tag == tag && node_has_class(nodes[root], cls) {
+        out.push(root)
+    }
+    for ch in nodes[root].children {
+        collect_matching_into(nodes, ch, tag, cls, mut out)
+    }
+}
+
+priv fn collect_by_tag(nodes: [Node], root: u64, tag: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    collect_by_tag_into(nodes, root, tag, mut out)
+    out
+}
+
+priv fn collect_by_tag_into(nodes: [Node], root: u64, tag: str, mut out: Vec<u64>) {
+    if nodes[root].tag == tag {
+        out.push(root)
+    }
+    for ch in nodes[root].children {
+        collect_by_tag_into(nodes, ch, tag, mut out)
+    }
+}
+
+priv fn collect_direct_or_desc_tag(nodes: [Node], root: u64, tag: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for ch in nodes[root].children {
+        collect_by_tag_into(nodes, ch, tag, mut out)
+    }
+    out
+}
+
+priv fn find_parent(nodes: [Node], target: u64) -> Option<u64> {
+    for i in 0..nodes.len() {
+        for ch in nodes[i].children {
+            if ch == target { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn find_grandparent(nodes: [Node], target: u64) -> Option<u64> {
+    let p = find_parent(nodes, target)?
+    find_parent(nodes, p)
+}

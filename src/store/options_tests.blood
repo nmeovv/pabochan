@@ -1,0 +1,5 @@
+namespace store
+test "missing keys take defaults and unknown keys are ignored" {
+    let s = std.json.decode<Settings>("{\"polls\":true,\"old\":{\"a\":1},\"max_file_mb\":7}")?
+    assert s == Settings { polls: true, max_file_mb: 7 }
+}

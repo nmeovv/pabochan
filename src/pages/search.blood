@@ -1,0 +1,229 @@
+/// Search page handler and renderer.
+namespace pages
+
+/// Snippet around the first match, cut to 210 Unicode code points matching `view.snippet`.
+fn search_snippet(body: str, q: str) -> str {
+    let offsets: Vec<u64> = []
+    let pos: u64 = 0
+    while pos < body.len() {
+        let dec = std.text.decode_char(body, pos)
+        offsets.push(pos)
+        pos += dec.len
+    }
+    if offsets.len() <= 210 {
+        return body.clone()
+    }
+    let start: u64 = 0
+    if !q.is_empty() {
+        let lower_body = std.text.lower(body)
+        let lower_q = std.text.lower(q)
+        if (try lower_body.find(lower_q)) is .Ok(byte_off) && byte_off > 0 {
+            let match_cp = rune_count(lower_body[0..byte_off])
+            start = if match_cp > 45 { match_cp - 45 } else { 0 }
+        }
+    }
+    let end = if start + 210 < offsets.len() { start + 210 } else { offsets.len() }
+    let byte_start = if start < offsets.len() { offsets[start] } else { body.len() }
+    let byte_end = if end < offsets.len() { offsets[end] } else { body.len() }
+    let out = ""
+    if start > 0 { out.push("…") }
+    out.push(body[byte_start..byte_end])
+    if end < offsets.len() { out.push("…") }
+    out
+}
+
+priv fn rune_count(s: str) -> u64 {
+    let n: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let dec = std.text.decode_char(s, pos)
+        n += 1
+        pos += dec.len
+    }
+    n
+}
+
+priv fn has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 { return true }
+    }
+    false
+}
+
+/// Renders the `/posts/search` HTML page matching `view.Search`.
+pub fn render_search(p: Page, scope: str, q: str, hits: [store.SearchHit], next: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<main id=\"content\" class=\"search-page\"><h1>")
+    esc_into(mut out, tr(p.lang, "Search"))
+    out.push("</h1><form method=\"get\" action=\"/posts/search\" class=\"search-form\">")
+    if p.thread_id > 0 {
+        out.push("<input type=\"hidden\" name=\"thread\" value=\"")
+        push_i64(mut out, p.thread_id)
+        out.push("\"/>")
+    }
+    out.push("<input type=\"search\" name=\"q\" value=\"")
+    esc_into(mut out, q)
+    out.push("\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Text or subject"))
+    out.push("\" placeholder=\"")
+    esc_into(mut out, tr(p.lang, "Post text or thread subject"))
+    out.push("\" maxlength=\"120\" required autofocus/><select name=\"scope\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Scope"))
+    out.push("\">")
+    if p.thread_id > 0 {
+        out.push("<option value=\"thread\"")
+        if scope == "thread" { out.push(" selected") }
+        out.push(">")
+        esc_into(mut out, tr(p.lang, "In this thread"))
+        out.push("</option>")
+    }
+    out.push("<option value=\"all\"")
+    if scope == "all" { out.push(" selected") }
+    out.push(">")
+    esc_into(mut out, tr(p.lang, "All public boards"))
+    out.push("</option>")
+    for b in p.boards {
+        if can_view_in_page(p, b) {
+            out.push("<option value=\"")
+            esc_into(mut out, b.slug)
+            out.push("\"")
+            if scope == b.slug { out.push(" selected") }
+            out.push(">/")
+            esc_into(mut out, b.slug)
+            out.push("/ ")
+            esc_into(mut out, b.title)
+            out.push("</option>")
+        }
+    }
+    out.push("</select><button>")
+    esc_into(mut out, tr(p.lang, "Search"))
+    out.push("</button></form>")
+    if !q.is_empty() && hits.is_empty() {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "Nothing found."))
+        out.push("</p>")
+    }
+    for hit in hits {
+        out.push("<article><a href=\"")
+        push_safe_href(mut out, hit.path())
+        out.push("\">/")
+        esc_into(mut out, hit.board)
+        out.push("/ · ")
+        esc_into(mut out, hit.subject)
+        out.push(" · #")
+        push_i64(mut out, hit.post_id)
+        out.push("</a><time datetime=\"")
+        esc_into(mut out, hit.created_iso)
+        out.push("\">")
+        esc_into(mut out, hit.created_date)
+        out.push(" ")
+        esc_into(mut out, weekday_name(p.lang, hit.created_dow))
+        out.push(" ")
+        esc_into(mut out, hit.created_hm)
+        out.push("</time><p>")
+        esc_into(mut out, search_snippet(hit.body, q))
+        out.push("</p></article>")
+    }
+    if !next.is_empty() {
+        out.push("<a href=\"")
+        push_safe_href(mut out, next)
+        out.push("\">")
+        esc_into(mut out, tr(p.lang, "Older results ↓"))
+        out.push("</a>")
+    }
+    out.push("</main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+// Sorted by name with one `before`, so following pages keep one address.
+priv fn encode_search_next(pairs: [(str, str)], last_id: i64) -> str {
+    let keys: Vec<str> = []
+    for (k, _) in pairs {
+        if k != "before" && !keys.contains(k) { keys.push(k.clone()) }
+    }
+    keys.push("before")
+    keys.sort()
+    let out = "/posts/search"
+    let mark = "?"
+    for key in keys {
+        if key == "before" {
+            out.push("${mark}before=$last_id")
+            mark = "&"
+            continue
+        }
+        for (k, v) in pairs {
+            if k != key { continue }
+            out.push("$mark${query_escape(k)}=${query_escape(v)}")
+            mark = "&"
+        }
+    }
+    out
+}
+
+/// Handles `GET /posts/search`.
+pub fn web.search_page(v: web.Visitor, req: http.Request) -> http.Response
+    needs { rooms.Service, web.Site, web.Limiters, web.Gate, sql.Db, std.sys.Clock, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    let settings = store.load_settings()?
+    if !settings.search {
+        fail board.Failure.NotFound
+    }
+    let raw_q = query_str(req)
+    let pairs = parse_pairs(raw_q)
+    let q = posts.trim_unicode_space(pair_get(pairs.view_of(), "q"))
+    if has_nul(q) || rune_count(q) > 120 {
+        fail board.Failure.Invalid("The search text is longer than 120 characters.")
+    }
+    let cfg = web.Site.config()
+    let site = make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let boards = store.boards()?
+    let p = build_page(v, tr(v.lang, "Search"), site, settings, move boards, watched_cards())
+    let scope_raw = pair_get(pairs.view_of(), "scope")
+    let scope = if scope_raw.is_empty() { "all" } else { scope_raw }
+    let thread_id: i64 = 0
+    let before: i64 = 0
+    if pair_has(pairs.view_of(), "thread") {
+        let .Some(id) = parse_i64_opt(pair_get(pairs.view_of(), "thread")) else { fail board.Failure.NotFound }
+        if id < 1 { fail board.Failure.NotFound }
+        let t = store.thread_info(id, settings.mask_mentions)? ?? fail board.Failure.NotFound
+        let _ = find_board_for(v.staff, p.boards.view_of(), settings, t.board) ?? fail board.Failure.NotFound
+        p.thread_id = id
+        if scope == "thread" {
+            thread_id = id
+            p.current = t.board.clone()
+        }
+    }
+    if thread_id == 0 {
+        let b = find_board_for(v.staff, p.boards.view_of(), settings, scope) ?? fail board.Failure.NotFound
+        p.current = b.slug.clone()
+    }
+    if pair_has(pairs.view_of(), "before") {
+        let .Some(id) = parse_i64_opt(pair_get(pairs.view_of(), "before")) else { fail board.Failure.NotFound }
+        if id < 1 { fail board.Failure.NotFound }
+        before = id
+    }
+    let hits: Vec<store.SearchHit> = []
+    let next = ""
+    if !q.is_empty() {
+        web.enter_search(v)?
+        defer web.Gate.leave()
+        hits = store.search(p.current, thread_id, before, q, settings.mask_mentions, cfg.timezone) catch {
+            sql.Error.Timeout => fail board.Failure.Invalid("The search took too long. Use a more specific text."),
+            e => fail e,
+        }
+        let page_size = store.SEARCH_PAGE_SIZE.to_u64()
+        if hits.len() > page_size {
+            let trimmed: Vec<store.SearchHit> = []
+            for i in 0..page_size {
+                trimmed.push(hits[i].clone())
+            }
+            let last_id = trimmed[trimmed.len() - 1].post_id
+            hits = trimmed
+            next = encode_search_next(pairs.view_of(), last_id)
+        }
+    }
+    html_response(200, render_search(p, scope, q, hits.view_of(), next))
+}

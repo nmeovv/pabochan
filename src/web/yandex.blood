@@ -1,0 +1,236 @@
+/// Yandex reverse image search handler (GET /media/yandex/{name}) using http.Client.
+namespace web
+
+const YANDEX_UPLOAD_URL: str = "https://yandex.ru/images/search?rpt=imageview&format=json&request=%7B%22blocks%22%3A%5B%7B%22block%22%3A%22b-page_type_search-by-image__link%22%7D%5D%7D"
+const YANDEX_MAX_CACHED: u64 = 512
+const YANDEX_MAX_BYTES: u64 = 2_097_152
+const YANDEX_MAX_RESPONSE: u64 = 1_048_576
+const YANDEX_TTL_NS: u64 = 3_600_000_000_000
+const YANDEX_TIMEOUT_MS: u64 = 15_000
+
+priv struct YandexEntry {
+    cbir_id: str,
+    expires_ns: u64,
+}
+
+priv struct YandexState {
+    by_name: Map<str, YandexEntry>,
+    endpoint: str,
+}
+
+/// Search ids by file. Requests for one file at the same time share one upload.
+pub shareable service YandexCache {
+    fn get_cached(name: str) -> Option<str>;
+    fn upload(name: str, filename: str, data: [u8]) -> str fails { board.Failure };
+}
+
+pub layer YandexCache.Memory(endpoint: str): YandexCache needs { http.Client, std.sys.Clock } {
+    let state: std.sync.Mutex<YandexState> = new_yandex_state(endpoint)
+    let flights: std.sync.SingleFlight<str, str, board.Failure> = new_yandex_flights()
+    defer end_yandex_flights(move flights)
+
+    fn get_cached(name: str) -> Option<str> {
+        yandex_cached(state, name)
+    }
+
+    fn upload(name: str, filename: str, data: [u8]) -> str fails { board.Failure } {
+        let sent = flights.run_cloned(name.clone(), || -> Result<str, board.Failure> {
+            // An upload that ended after the caller looked has the answer.
+            if yandex_cached(state, name) is .Some(id) { return .Ok(id) }
+            let to = state.with(|mut st: YandexState| st.endpoint.clone())
+            let result = try yandex_upload(to, filename, data)
+            if result is .Ok(id) {
+                let entry = YandexEntry { cbir_id: id.clone(), expires_ns: std.sys.Clock.now() + YANDEX_TTL_NS }
+                state.with(|mut st: YandexState| {
+                    if st.by_name.len() >= YANDEX_MAX_CACHED { st.by_name = Map.new() }
+                    st.by_name.insert(name.clone(), move entry)
+                })
+            }
+            result
+        }) catch { _ => fail .Internal("yandex upload cancelled") }
+        sent?
+    }
+}
+
+priv fn new_yandex_state(endpoint: str) -> std.sync.Mutex<YandexState> {
+    std.sync.Mutex.new(YandexState {
+        by_name: Map.new(),
+        endpoint: if endpoint.is_empty() { YANDEX_UPLOAD_URL } else { endpoint.clone() },
+    })
+}
+
+priv fn new_yandex_flights() -> std.sync.SingleFlight<str, str, board.Failure> {
+    std.sync.SingleFlight.new<str, str, board.Failure>()
+}
+
+priv fn end_yandex_flights(move flights: std.sync.SingleFlight<str, str, board.Failure>) {
+    std.sync.SingleFlight.release(move flights)
+}
+
+priv fn yandex_cached(state: std.sync.Mutex<YandexState>, name: str) -> Option<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    state.with(|mut st: YandexState| -> Option<str> {
+        let entry = st.by_name.get_view(name) ?? return .None
+        if now <= entry.expires_ns { .Some(entry.cbir_id.clone()) } else { .None }
+    })
+}
+
+pub fn yandex_result_url(cbir_id: str) -> str {
+    "https://yandex.ru/images/search?rpt=imageview&cbir_id=${url_query_escape(cbir_id)}"
+}
+
+/// Handles GET /media/yandex/{name}: uploads image (or thumbnail fallback) to Yandex and redirects.
+pub fn yandex_search(v: Visitor, mut req: http.Request) -> http.Response needs { Site, YandexCache, sql.Db, std.sys.Fs, std.sys.Stdio, Limiters } fails { sql.Error, board.Failure } {
+    let name = req.param(0) ?? fail board.Failure.NotFound
+    if !is_yandex_image_ext(name) || !media.valid_stored_name(name) {
+        fail board.Failure.NotFound
+    }
+    let root = Site.config().data_dir
+    let (name, src_path, size) = find_stored(root, name, false)? ?? fail board.Failure.NotFound
+
+    if YandexCache.get_cached(name) is .Some(cbir_id) {
+        return redirect_found(yandex_result_url(cbir_id))
+    }
+
+    if !Limiters.allow_yandex(v.actor.view_of()) {
+        fail board.Failure.TooManyRequests
+    }
+
+    let (upload_name, data) = match read_for_yandex(root, name, src_path, size)? {
+        .Some(pair) => pair,
+        .None => return http.Response.text(502, "Yandex image search is unavailable for this image."),
+    }
+
+    let cbir_id = YandexCache.upload(name, upload_name, data.view_of()) catch { e => {
+        std.sys.Stdio.eprintln("{\"level\":\"WARN\",\"msg\":\"yandex search\",\"err\":${std.json.encode("$e")}}")
+        return http.Response.text(502, "Yandex image search is temporarily unavailable. Try again.")
+    } }
+    redirect_found(yandex_result_url(cbir_id))
+}
+
+priv fn redirect_found(location: str) -> http.Response {
+    http.Response.status(302).with_header("Location", location)
+}
+
+priv fn is_yandex_image_ext(name: str) -> bool {
+    let dot = (try name.find(".")).ok() ?? return false
+    let ext = to_lower_ascii(name[dot..name.len()].clone())
+    ext == ".jpg" || ext == ".png" || ext == ".gif" || ext == ".webp"
+}
+
+priv fn to_lower_ascii(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' { b.push_byte(c + 32) } else { b.push_byte(c) }
+    }
+    std.text.from_utf8(b.into_vec()) catch { _ => s.clone() }
+}
+
+/// A file that was replaced by a cleaned copy keeps its old name as an alias. Returns the present name, the path and the size.
+priv fn find_stored(root: str, name: str, thumb: bool) -> Option<(str, str, u64)> needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let kind = if thumb { "thumb" } else { "media" }
+    let path = media.shard_path(root, kind, name)
+    if (try std.sys.Fs.stat(path)) is .Ok(info) { return .Some((name.clone(), path, info.len)) }
+    let other = store.media_alias(name, thumb)? ?? return .None
+    if !media.valid_stored_name(other) { return .None }
+    let path = media.shard_path(root, kind, other)
+    let info = std.sys.Fs.stat(path) catch { _ => return .None }
+    .Some((other, path, info.len))
+}
+
+/// The picture, or its thumbnail when the picture is larger than Yandex accepts.
+priv fn read_for_yandex(root: str, name: str, path: str, size: u64) -> Option<(str, Vec<u8>)> needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    if size <= YANDEX_MAX_BYTES {
+        return .Some((name.clone(), std.sys.Fs.read(path) catch { _ => return .None }))
+    }
+    let dot = (try name.find(".")).ok() ?? return .None
+    for ext in [".jpg", ".png"] {
+        let (thumb, place, len) = find_stored(root, "${name[0..dot]}$ext", true)? ?? continue
+        if len == 0 || len > YANDEX_MAX_BYTES { continue }
+        return .Some((thumb, std.sys.Fs.read(place) catch { _ => continue }))
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct YandexBlockParams {
+    cbirId: Option<str>,
+}
+
+@derive(std.Json)
+priv struct YandexBlock {
+    params: Option<YandexBlockParams>,
+}
+
+@derive(std.Json)
+priv struct YandexPayload {
+    blocks: Option<Vec<YandexBlock>>,
+}
+
+priv fn yandex_upload(endpoint: str, filename: str, data: [u8]) -> str needs { http.Client } fails { board.Failure } {
+    let boundary = "----pabochanYandexBoundary7MA4YWxkTrZu0gW"
+    let body = std.bytes.Bytes.with_capacity(data.len() + 256)
+    body.push_str("--$boundary\r\n")
+    body.push_str("Content-Disposition: form-data; name=\"upfile\"; filename=\"$filename\"\r\n")
+    body.push_str("Content-Type: application/octet-stream\r\n\r\n")
+    body.push_bytes(data)
+    body.push_str("\r\n--$boundary--\r\n")
+
+    let req = http.ClientRequest.post(endpoint).with_header("Content-Type", "multipart/form-data; boundary=$boundary") catch { _ => fail .Internal("yandex header") }
+    let req2 = req.with_bytes_body(body.into_vec())
+    let req3 = http.ClientRequest {
+        method: req2.method,
+        url: req2.url,
+        headers: req2.headers,
+        body: req2.body,
+        timeout: http.ClientTimeout {
+            connect_ms: YANDEX_TIMEOUT_MS,
+            headers_ms: YANDEX_TIMEOUT_MS,
+            total_ms: YANDEX_TIMEOUT_MS,
+            idle_ms: YANDEX_TIMEOUT_MS,
+        },
+        max_response_bytes: YANDEX_MAX_RESPONSE,
+    }
+    let resp = http.Client.execute(req3) catch { _ => fail .Internal("yandex upload failed") }
+    if resp.status != 200 {
+        fail .Internal("yandex status ${resp.status}")
+    }
+    let text = std.text.from_utf8(resp.body) catch { _ => fail .Internal("yandex response utf8") }
+    let payload = std.json.decode<YandexPayload>(text) catch { _ => fail .Internal("yandex json decode") }
+    if payload.blocks is .Some(blocks) {
+        for block in blocks {
+            if block.params is .Some(params) {
+                if params.cbirId is .Some(id) {
+                    if !id.is_empty() {
+                        return id.clone()
+                    }
+                }
+            }
+        }
+    }
+    fail .Internal("yandex response missing cbirId")
+}
+
+priv fn url_query_escape(s: str) -> str {
+    let hex: [u8; 16] = [
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+    ]
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let safe = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if safe {
+            out.push_byte(b)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex[(b >> 4).to_u64()])
+            out.push_byte(hex[(b & 0x0f).to_u64()])
+        }
+    }
+    std.text.from_utf8(out.into_vec()) catch { _ => "" }
+}

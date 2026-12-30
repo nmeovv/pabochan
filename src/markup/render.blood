@@ -1,0 +1,235 @@
+/// HTML rendering for parsed post markup.
+namespace markup
+
+const SHARED_ROOM_TEXT: str = "In the shared room everyone takes turns adding videos, up to 15 minutes each."
+const SHARED_ROOM_TEXT_RU: str = "Общая комната: видео добавляют все по очереди, каждое до 15 минут."
+
+/// Visitor display language matching `view.LangOf`.
+@derive(Copy, std.Eq)
+pub enum Lang {
+    En,
+    Ru,
+}
+
+/// Target link metadata for a resolved `>>id` reference, matching `board.Link`.
+pub struct PostLink {
+    pub post_id: i64,
+    pub thread_id: i64,
+    pub board: str,
+}
+
+/// Formats the thread path and anchor.
+pub fn PostLink.path(l: PostLink) -> str {
+    let out = "/"
+    out.push(l.board)
+    out.push("/")
+    std.text.push_i64(mut out, l.thread_id)
+    out.push("?post=")
+    std.text.push_i64(mut out, l.post_id)
+    out.push("#p")
+    std.text.push_i64(mut out, l.post_id)
+    out
+}
+
+/// Context needed to render references, dice results, and localized labels.
+pub struct RenderContext {
+    pub thread_id: i64,
+    pub board: str,
+    pub rolls: Vec<i32>,
+    pub links: Map<i64, PostLink>,
+    pub lang: Lang,
+}
+
+/// Escapes HTML special characters.
+pub fn escape_html(s: str) -> str {
+    let out = ""
+    push_escaped_html(mut out, s)
+    out
+}
+
+priv fn push_escaped_html(mut out: str, s: str) {
+    let i: u64 = 0
+    let n = s.len()
+    let start: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        let esc = ""
+        if b == '&' {
+            esc = "&amp;"
+        } else if b == '\'' {
+            esc = "&#39;"
+        } else if b == '<' {
+            esc = "&lt;"
+        } else if b == '>' {
+            esc = "&gt;"
+        } else if b == '"' {
+            esc = "&#34;"
+        }
+        if !esc.is_empty() {
+            if i > start {
+                out.push(s[start..i])
+            }
+            out.push(esc)
+            start = i + 1
+        }
+        i += 1
+    }
+    if n > start {
+        out.push(s[start..n])
+    }
+}
+
+priv fn op_label(lang: Lang) -> str {
+    match lang {
+        .En => "OP",
+        .Ru => "ОП",
+    }
+}
+
+priv fn hit_label(lang: Lang) -> str {
+    match lang {
+        .En => "hit",
+        .Ru => "выпало",
+    }
+}
+
+priv fn miss_label(lang: Lang) -> str {
+    match lang {
+        .En => "miss",
+        .Ru => "мимо",
+    }
+}
+
+priv fn write_ref(mut out: str, ctx: RenderContext, id: i64) {
+    if ctx.links.get_view(id) is .Some(link) {
+        out.push("<a class=\"ref\" data-ref=\"")
+        std.text.push_i64(mut out, id)
+        out.push("\" href=\"")
+        out.push(link.path())
+        out.push("\">&gt;&gt;")
+        std.text.push_i64(mut out, id)
+        if link.thread_id != ctx.thread_id {
+            out.push(" →")
+        } else if id == ctx.thread_id {
+            out.push(" (")
+            out.push(op_label(ctx.lang))
+            out.push(")")
+        }
+        out.push("</a>")
+        return
+    }
+    out.push("<span class=\"ref-dead\">&gt;&gt;")
+    std.text.push_i64(mut out, id)
+    out.push("</span>")
+}
+
+priv fn write_dice(mut out: str, ctx: RenderContext, is_flip: bool, id: i64, spec: str) {
+    if id < 0 || id.to_u64() >= ctx.rolls.len() {
+        push_escaped_html(mut out, spec)
+        return
+    }
+    let val = ctx.rolls[id.to_u64()]
+    out.push("<span class=\"dice\">")
+    push_escaped_html(mut out, spec)
+    out.push(": <b>")
+    if is_flip {
+        if val == 1 {
+            out.push(hit_label(ctx.lang))
+        } else {
+            out.push(miss_label(ctx.lang))
+        }
+    } else {
+        std.text.push_i64(mut out, val.to_i64())
+    }
+    out.push("</b></span>")
+}
+
+priv fn write_html_nodes(mut out: str, ctx: RenderContext, nodes: [Node]) {
+    let i: u64 = 0
+    while i < nodes.len() {
+        match nodes[i] {
+            .Text(s) => push_escaped_html(mut out, s),
+            .Break => out.push("<br>"),
+            .Code(s) => {
+                out.push("<code>")
+                push_escaped_html(mut out, s)
+                out.push("</code>")
+            }
+            .CodeBlock(s) => {
+                out.push("<pre><code>")
+                push_escaped_html(mut out, s)
+                out.push("</code></pre>")
+            }
+            .Url(s) => {
+                out.push("<a")
+                let preview = media_preview(s)
+                if !preview.kind.is_empty() {
+                    out.push(" data-media=\"")
+                    out.push(preview.kind)
+                    out.push("/")
+                    out.push(preview.id)
+                    out.push("\"")
+                }
+                out.push(" href=\"")
+                push_escaped_html(mut out, s)
+                out.push("\" rel=\"nofollow ugc noopener noreferrer\" target=\"_blank\">")
+                push_escaped_html(mut out, s)
+                out.push("</a>")
+            }
+            .Ref(id) => write_ref(mut out, ctx, id),
+            .Roll { text, id } => write_dice(mut out, ctx, false, id, text),
+            .Flip { text, id } => write_dice(mut out, ctx, true, id, text),
+            .Bold(children) => {
+                out.push("<strong>")
+                write_html_nodes(mut out, ctx, children)
+                out.push("</strong>")
+            }
+            .Italic(children) => {
+                out.push("<em>")
+                write_html_nodes(mut out, ctx, children)
+                out.push("</em>")
+            }
+            .Strike(children) => {
+                out.push("<s>")
+                write_html_nodes(mut out, ctx, children)
+                out.push("</s>")
+            }
+            .Quote(children) => {
+                out.push("<span class=\"quote\">")
+                write_html_nodes(mut out, ctx, children)
+                out.push("</span>")
+            }
+            .Spoiler(children) => {
+                out.push("<span class=\"spoiler\" tabindex=\"0\">")
+                write_html_nodes(mut out, ctx, children)
+                out.push("</span>")
+            }
+        }
+        i += 1
+    }
+}
+
+/// Appends rendered HTML for parsed AST nodes into `out`.
+pub fn render_nodes_into(mut out: str, nodes: [Node], ctx: RenderContext) {
+    write_html_nodes(mut out, ctx, nodes)
+}
+
+/// Renders parsed AST nodes to HTML.
+pub fn render_nodes(nodes: [Node], ctx: RenderContext) -> str {
+    let out = ""
+    write_html_nodes(mut out, ctx, nodes)
+    out
+}
+
+/// Parses and renders a post body to HTML.
+pub fn render_html(body: str, ctx: RenderContext) -> str {
+    let text = body
+    if ctx.board == "rooms" && body == SHARED_ROOM_TEXT {
+        if ctx.lang is .Ru {
+            text = SHARED_ROOM_TEXT_RU
+        }
+    }
+    let out = ""
+    write_html_nodes(mut out, ctx, parse(text))
+    out
+}

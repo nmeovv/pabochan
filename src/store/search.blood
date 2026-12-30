@@ -1,0 +1,146 @@
+/// Search, own-post lookup, and self-delete queries.
+namespace store
+
+pub const SEARCH_PAGE_SIZE: i64 = 25
+
+@derive(sql.Row)
+pub struct SearchHit {
+    pub post_id: i64,
+    pub thread_id: i64,
+    pub board: str,
+    pub subject: str,
+    pub body: str,
+    pub created_iso: str,
+    pub created_date: str,
+    pub created_dow: i64,
+    pub created_hm: str,
+}
+
+@derive(sql.Row)
+priv struct SearchTextRow {
+    pub val: str,
+}
+
+@derive(sql.Row)
+priv struct OwnPostRow {
+    pub found: bool,
+}
+
+pub fn SearchHit.path(h: SearchHit) -> str {
+    let out = "/"
+    out.push(h.board)
+    out.push("/")
+    std.text.push_i64(mut out, h.thread_id)
+    out.push("?post=")
+    std.text.push_i64(mut out, h.post_id)
+    out.push("#p")
+    std.text.push_i64(mut out, h.post_id)
+    out
+}
+
+priv fn escape_like(s: str) -> str {
+    s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+}
+
+/// Fails with `Timeout` after three seconds, so a costly text cannot hold a connection.
+pub fn search(slug: str, thread_id: i64, before: i64, query: str, mask_mentions: bool, tz: str) -> Vec<SearchHit> needs { sql.Db } fails { sql.Error } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec("SET LOCAL statement_timeout = 3000", [])?
+            find_posts(slug, thread_id, before, query, mask_mentions, tz)?
+        }
+    }?
+}
+
+/// Literal substring search limited separately on body and subject scans, matching `Store.Search`.
+priv fn find_posts(slug: str, thread_id: i64, before: i64, query: str, mask_mentions: bool, tz: str) -> Vec<SearchHit> needs { sql.Db } fails { sql.Error } {
+    let body = vis_expr("p.body", mask_mentions)
+    let subject = vis_expr("t.subject", mask_mentions)
+    let body_match = if mask_mentions && !query.contains("*") {
+        let s = "lower(p.body) LIKE lower($4) AND (strpos(p.body, '@') = 0 OR lower("
+        s.push(body)
+        s.push(") LIKE lower($4))")
+        s
+    } else {
+        let s = "lower("
+        s.push(body)
+        s.push(") LIKE lower($4)")
+        s
+    }
+    let subj_match = if mask_mentions && !query.contains("*") {
+        let s = "lower(t.subject) LIKE lower($4) AND (strpos(t.subject, '@') = 0 OR lower("
+        s.push(subject)
+        s.push(") LIKE lower($4))")
+        s
+    } else {
+        let s = "lower("
+        s.push(subject)
+        s.push(") LIKE lower($4)")
+        s
+    }
+    let q = "WITH hits AS ((SELECT p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board WHERE (($1 = 'all' AND NOT b.staff_only AND b.slug <> 'rooms') OR t.board = $1) AND ($2::bigint = 0 OR t.id = $2) AND ($3::bigint = 0 OR p.id < $3) AND "
+    q.push(body_match)
+    q.push(" ORDER BY p.id DESC LIMIT $5) UNION (SELECT t.id FROM threads t JOIN boards b ON b.slug = t.board WHERE (($1 = 'all' AND NOT b.staff_only AND b.slug <> 'rooms') OR t.board = $1) AND ($2::bigint = 0 OR t.id = $2) AND ($3::bigint = 0 OR t.id < $3) AND ")
+    q.push(subj_match)
+    q.push(" ORDER BY t.id DESC LIMIT $5)) SELECT p.id AS post_id, p.thread_id, t.board, ")
+    q.push(subject)
+    q.push(" AS subject, ")
+    q.push(body)
+    q.push(" AS body, ")
+    q.push("to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, ")
+    q.push("to_char(p.created_at AT TIME ZONE $6, 'DD/MM/YY') AS created_date, ")
+    q.push("extract(dow FROM p.created_at AT TIME ZONE $6)::bigint AS created_dow, ")
+    q.push("to_char(p.created_at AT TIME ZONE $6, 'HH24:MI') AS created_hm")
+    q.push(" FROM hits JOIN posts p USING(id) JOIN threads t ON t.id = p.thread_id ORDER BY p.id DESC LIMIT $5")
+    let pattern = "%"
+    pattern.push(escape_like(query))
+    pattern.push("%")
+    sql.query_as<SearchHit>(
+        q,
+        [
+            sql.Val.Text(slug.clone()),
+            sql.Val.Int(thread_id),
+            sql.Val.Int(before),
+            sql.Val.Text(pattern),
+            sql.Val.Int(SEARCH_PAGE_SIZE + 1),
+            sql.Val.Text(safe_tz(tz)),
+        ],
+    )?
+}
+
+/// Returns only post ID strings owned by the browser's poster hash on the given boards.
+pub fn own_posts(poster: [u8], board_slugs: [str]) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if board_slugs.is_empty() {
+        return []
+    }
+    let csv = ""
+    for i in 0..board_slugs.len() {
+        if i > 0 { csv.push(",") }
+        csv.push(board_slugs[i])
+    }
+    let rows = sql.query_as<SearchTextRow>(
+        "SELECT p.id::text AS val FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.poster = $1 AND t.board = ANY(string_to_array($2, ','))",
+        [sql.Val.Bytes(poster.to_vec()), sql.Val.Text(csv)],
+    )?
+    let out: Vec<str> = []
+    for r in rows {
+        out.push(r.val.clone())
+    }
+    out
+}
+
+/// Checks whether the visitor can delete their own post within the 1-hour window.
+pub fn can_delete_own(post_id: i64, thread_id: i64, created_unix: i64, now_unix: i64, post_count: i64, poster: Option<Vec<u8>>) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(hash) = poster else { return false }
+    if now_unix - created_unix > 3600 {
+        return false
+    }
+    if post_id == thread_id && post_count > 1 {
+        return false
+    }
+    let r = sql.query_one<OwnPostRow>(
+        "SELECT EXISTS (SELECT 1 FROM posts WHERE id = $1 AND poster = $2) AS found",
+        [sql.Val.Int(post_id), sql.Val.Bytes(hash.clone())],
+    )?
+    r.found
+}

@@ -1,0 +1,1564 @@
+namespace pages
+
+// Escape HTML text and attribute values.
+fn esc_into(mut out: str, s: str) {
+    out.push(markup.escape_html(s))
+}
+
+fn push_i64(mut out: str, n: i64) {
+    std.text.push_i64(mut out, n)
+}
+
+fn num_i64(n: i64) -> str {
+    let out = ""
+    std.text.push_i64(mut out, n)
+    out
+}
+
+// Reject unsafe URL schemes for href attributes derived from external data.
+fn is_safe_url(u: str) -> bool {
+    u.starts_with("/") || u.starts_with("#") || u.starts_with("?") || u.starts_with("https://") || u.starts_with("http://")
+}
+
+fn push_safe_href(mut out: str, u: str) {
+    if is_safe_url(u) {
+        esc_into(mut out, u)
+    }
+}
+
+fn push_glyph(mut out: str, path: str) {
+    out.push("<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"")
+    esc_into(mut out, path)
+    out.push("\"></path></svg>")
+}
+
+fn push_telegram_icon(mut out: str, label: str) {
+    out.push("<span class=\"chat\" role=\"img\" aria-label=\"")
+    esc_into(mut out, label)
+    out.push("\" title=\"")
+    esc_into(mut out, label)
+    out.push("\">")
+    push_glyph(mut out, "M21 4 3 11l6 2 2 6 3-4 5 4zM9 13l7-5")
+    out.push("</span>")
+}
+
+fn push_board_link(mut out: str, slug: str, title: str, current: str) {
+    out.push("<a href=\"/")
+    esc_into(mut out, slug)
+    out.push("/\" title=\"")
+    esc_into(mut out, title)
+    out.push("\" aria-label=\"/")
+    esc_into(mut out, slug)
+    out.push("/ ")
+    esc_into(mut out, title)
+    out.push("\"")
+    if slug == current {
+        out.push(" aria-current=\"page\"")
+    }
+    out.push(">")
+    esc_into(mut out, slug)
+    out.push("</a>")
+}
+
+fn push_page_link(mut out: str, path: str, text: str, current: bool) {
+    out.push("<a href=\"")
+    push_safe_href(mut out, path)
+    out.push("\"")
+    if current {
+        out.push(" aria-current=\"page\"")
+    }
+    out.push(">")
+    esc_into(mut out, text)
+    out.push("</a>")
+}
+
+fn thread_path(slug: str, id: i64) -> str {
+    let s = "/"
+    s.push(slug)
+    s.push("/")
+    std.text.push_i64(mut s, id)
+    s
+}
+
+fn thread_page_path(slug: str, id: i64, number: i64) -> str {
+    let s = thread_path(slug, id)
+    if number != 0 {
+        s.push("?page=")
+        std.text.push_i64(mut s, number)
+    }
+    s
+}
+
+fn board_page_path(slug: str, number: i64) -> str {
+    let s = "/"
+    s.push(slug)
+    s.push("/")
+    if number != 1 {
+        s.push("?page=")
+        std.text.push_i64(mut s, number)
+    }
+    s
+}
+
+fn post_link_path(board_slug: str, thread_id: i64, post_id: i64) -> str {
+    let s = "/"
+    s.push(board_slug)
+    s.push("/")
+    std.text.push_i64(mut s, thread_id)
+    s.push("?post=")
+    std.text.push_i64(mut s, post_id)
+    s.push("#p")
+    std.text.push_i64(mut s, post_id)
+    s
+}
+
+fn answer_path(board_slug: str, thread_id: i64, post_id: i64) -> str {
+    let s = thread_path(board_slug, thread_id)
+    s.push("?reply=")
+    std.text.push_i64(mut s, post_id)
+    s.push("#reply")
+    s
+}
+
+fn accent_of(boards: [store.Board], slug: str) -> str {
+    for b in boards {
+        if b.slug == slug {
+            let cls = "accent-"
+            cls.push(b.accent)
+            return cls
+        }
+    }
+    ""
+}
+
+/// Escapes a query value.
+fn query_escape(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push(s[i..(i + 1)])
+        } else if b == ' ' {
+            out.push("+")
+        } else {
+            out.push("%")
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 0x0f).to_u64()
+            out.push(hex[hi..(hi + 1)])
+            out.push(hex[lo..(lo + 1)])
+        }
+    }
+    out
+}
+
+fn can_view_board_for(staff: Option<board.Staff>, b: store.Board) -> bool {
+    if !b.staff_only {
+        return true
+    }
+    posts.role_rank(board.role_on(staff, b.slug)) >= posts.role_rank(.Janitor)
+}
+
+fn can_view_in_page(p: Page, b: store.Board) -> bool {
+    can_view_board_for(p.staff, b)
+}
+
+fn module_url(p: Page, name: str) -> str {
+    if !p.js_url.ends_with("app.js") {
+        return ""
+    }
+    let prefix = p.js_url[0..p.js_url.len() - 6]
+    "${prefix}${name}"
+}
+
+fn total_viewers(rooms: [store.RoomCard]) -> i64 {
+    let n: i64 = 0
+    for r in rooms {
+        n += r.viewers
+    }
+    n
+}
+
+fn search_link(p: Page) -> str {
+    if p.thread_id > 0 {
+        let s = "/posts/search?scope=thread&thread="
+        std.text.push_i64(mut s, p.thread_id)
+        return s
+    }
+    if !p.current.is_empty() && p.current != "rooms" {
+        let s = "/posts/search?scope="
+        s.push(p.current)
+        return s
+    }
+    "/posts/search"
+}
+
+/// Returns the opening document shell and top header for a page.
+pub fn layout_open(p: Page) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out
+}
+
+/// Returns the closing reaction picker (if enabled) and document tail.
+pub fn layout_close(p: Page) -> str {
+    let out = ""
+    push_layout_close(mut out, p)
+    out
+}
+
+fn push_layout_open(mut out: str, p: Page) {
+    out.push("<!DOCTYPE html><html lang=\"")
+    out.push(lang_code(p.lang))
+    out.push("\"")
+    if p.theme == "light" || p.theme == "dark" {
+        out.push(" data-theme=\"")
+        esc_into(mut out, p.theme)
+        out.push("\"")
+    }
+    out.push("><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content\"/><meta name=\"color-scheme\" content=\"light dark\"/><title>")
+    if !p.title.is_empty() {
+        esc_into(mut out, p.title)
+        out.push(" · ")
+    }
+    esc_into(mut out, p.name)
+    out.push("</title>")
+    if !p.description.is_empty() {
+        out.push("<meta name=\"description\" content=\"")
+        esc_into(mut out, p.description)
+        out.push("\"/><meta property=\"og:title\" content=\"")
+        esc_into(mut out, p.title)
+        out.push("\"/><meta property=\"og:description\" content=\"")
+        esc_into(mut out, p.description)
+        out.push("\"/>")
+    }
+    if !p.image.is_empty() {
+        out.push("<meta property=\"og:image\" content=\"")
+        esc_into(mut out, p.base_url)
+        esc_into(mut out, p.image)
+        out.push("\"/>")
+    }
+    out.push("<link rel=\"icon\" href=\"")
+    esc_into(mut out, p.icon_url)
+    out.push("\" type=\"image/svg+xml\"/><link rel=\"stylesheet\" href=\"")
+    esc_into(mut out, p.css_url)
+    out.push("\"/>")
+    if p.live {
+        let live_js = module_url(p, "live.js")
+        if !live_js.is_empty() {
+            out.push("<link rel=\"modulepreload\" href=\"")
+            esc_into(mut out, live_js)
+            out.push("\"/>")
+        }
+    }
+    out.push("<script type=\"module\" src=\"")
+    esc_into(mut out, p.js_url)
+    out.push("\"></script></head><body")
+    if p.players { out.push(" data-players") }
+    if p.youtube_nocookie { out.push(" data-yt-nocookie") }
+    if p.framed { out.push(" data-framed") }
+    out.push(" id=\"top\" class=\"accent-")
+    if p.accent.is_empty() {
+        out.push("rose")
+    } else {
+        esc_into(mut out, p.accent)
+    }
+    out.push("\"><a class=\"skip\" href=\"#content\">")
+    esc_into(mut out, tr(p.lang, "Skip to content"))
+    out.push("</a><header class=\"top\"><a class=\"home\" href=\"/\" aria-label=\"")
+    esc_into(mut out, p.name)
+    out.push("\"><img src=\"")
+    esc_into(mut out, p.icon_url)
+    out.push("\" width=\"24\" height=\"24\" alt=\"\"/></a><nav class=\"boards\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Boards"))
+    out.push("\"><span>")
+    push_board_link(mut out, "all", tr(p.lang, "All boards"), p.current)
+    out.push("</span>")
+    let has_visible = false
+    for b in p.boards {
+        if can_view_in_page(p, b) { has_visible = true }
+    }
+    if has_visible {
+        out.push("<span>")
+        for b in p.boards {
+            if can_view_in_page(p, b) {
+                push_board_link(mut out, b.slug, b.title, p.current)
+            }
+        }
+        out.push("</span>")
+    }
+    out.push("</nav>")
+    if p.rooms {
+        let rooms_busy = !p.watched.is_empty()
+        out.push("<a class=\"rooms-link")
+        if rooms_busy { out.push(" playing-now") }
+        out.push("\" href=\"/rooms/\" title=\"")
+        esc_into(mut out, tr(p.lang, "Rooms"))
+        out.push("\" aria-label=\"")
+        if rooms_busy {
+            esc_into(mut out, tr(p.lang, "Rooms, people are watching now"))
+        } else {
+            esc_into(mut out, tr(p.lang, "Rooms"))
+        }
+        out.push("\"")
+        if p.current == "rooms" { out.push(" aria-current=\"page\"") }
+        out.push(">")
+        let viewers = total_viewers(p.watched.view_of())
+        if viewers > 0 {
+            push_glyph(mut out, "M3 5h18v12H3zM8 21h8M9 6v10l8-5z")
+            out.push("<b title=\"")
+            esc_into(mut out, tr(p.lang, "Viewers now"))
+            out.push("\">")
+            push_i64(mut out, viewers)
+            out.push("</b>")
+        } else {
+            push_glyph(mut out, "M3 5h18v12H3zM8 21h8M10 8.5v5l4-2.5z")
+        }
+        out.push("</a>")
+    }
+    if p.releases {
+        out.push("<a class=\"releases-link\" href=\"/releases/\" title=\"")
+        esc_into(mut out, tr(p.lang, "Releases"))
+        out.push("\" aria-label=\"")
+        esc_into(mut out, tr(p.lang, "Releases"))
+        out.push("\"")
+        if p.current == "releases" { out.push(" aria-current=\"page\"") }
+        out.push(">")
+        push_glyph(mut out, "M4 5h16v16H4zM4 10h16M8 2.5V7m8-4.5V7M11 18.500v-5l3-.8v4.500M11 18.500a1 1 0 1 1-2 0 1 1 0 0 1 2 0")
+        out.push("</a>")
+    }
+    if p.search_enabled {
+        out.push("<a class=\"search-link\" href=\"")
+        push_safe_href(mut out, search_link(p))
+        out.push("\" aria-label=\"")
+        esc_into(mut out, tr(p.lang, "Search"))
+        out.push("\" title=\"")
+        esc_into(mut out, tr(p.lang, "Search"))
+        out.push("\">")
+        push_glyph(mut out, "M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")
+        out.push("</a>")
+    }
+    if p.staff is .Some(st) {
+        out.push("<a class=\"staff-link\" href=\"/staff\" aria-label=\"")
+        esc_into(mut out, st.name)
+        out.push("\" title=\"")
+        esc_into(mut out, st.name)
+        out.push("\">")
+        push_glyph(mut out, "M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6")
+        out.push("</a>")
+    }
+    out.push("<details class=\"lang-switch\"><summary aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Language"))
+    out.push("\">")
+    match p.lang {
+        .En => out.push("EN"),
+        .Ru => out.push("RU"),
+    }
+    out.push(" <span>▾</span></summary><form method=\"post\" action=\"/lang\"><button name=\"lang\" value=\"ru\"")
+    if p.lang is .Ru { out.push(" aria-current") }
+    out.push(">Русский</button><button name=\"lang\" value=\"en\"")
+    if p.lang is .En { out.push(" aria-current") }
+    out.push(">English</button></form></details><button type=\"button\" class=\"work-mode\" hidden title=\"")
+    esc_into(mut out, tr(p.lang, "Work mode"))
+    out.push("\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Work mode"))
+    out.push("\">")
+    push_glyph(mut out, "M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q6 10 15 6M9 9a4 4 0 0 0 6 6")
+    out.push("</button><label class=\"theme\" title=\"")
+    esc_into(mut out, tr(p.lang, "Toggle theme"))
+    out.push("\"><input type=\"checkbox\"")
+    if p.theme == "light" { out.push(" checked") }
+    out.push(" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Toggle theme"))
+    out.push("\"/><span class=\"moon\">")
+    push_glyph(mut out, "M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")
+    out.push("</span><span class=\"sun\">")
+    push_glyph(mut out, "M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")
+    out.push("</span></label></header>")
+}
+
+fn push_layout_close(mut out: str, p: Page) {
+    if p.reactions {
+        push_reaction_picker(mut out, p.lang, 0)
+    }
+    out.push("</body></html>")
+}
+
+fn push_reaction_picker(mut out: str, lang: markup.Lang, post_id: i64) {
+    out.push("<form class=\"choices\" id=\"react\" method=\"post\" aria-label=\"")
+    esc_into(mut out, tr(lang, "Add reaction"))
+    out.push("\"")
+    if post_id != 0 {
+        out.push(" action=\"/posts/")
+        push_i64(mut out, post_id)
+        out.push("/react\"")
+    } else {
+        out.push(" popover")
+    }
+    out.push(">")
+    let choices = reaction_choices()
+    for emoji in choices {
+        out.push("<button name=\"emoji\" value=\"")
+        esc_into(mut out, emoji)
+        out.push("\">")
+        esc_into(mut out, emoji)
+        out.push("</button>")
+    }
+    out.push("<small>")
+    esc_into(mut out, tr(lang, "Click again to remove."))
+    out.push("</small></form>")
+}
+
+fn push_thread_tags(mut out: str, lang: markup.Lang, t: store.Thread) {
+    if t.topic {
+        out.push("<span class=\"tag\">Telegram</span>")
+    }
+    if t.chat {
+        push_telegram_icon(mut out, tr(lang, "Telegram chat"))
+    }
+    if t.sticky {
+        out.push("<span class=\"tag\">")
+        esc_into(mut out, tr(lang, "sticky"))
+        out.push("</span>")
+    }
+    if t.archived {
+        out.push("<span class=\"tag\">")
+        esc_into(mut out, tr(lang, "archived"))
+        out.push("</span>")
+    } else if t.locked {
+        out.push("<span class=\"tag\">")
+        esc_into(mut out, tr(lang, "locked"))
+        out.push("</span>")
+    }
+}
+
+fn thumb_dims(w_in: i64, h_in: i64) -> (i64, i64) {
+    let max_w: i64 = 240
+    let max_h: i64 = 200
+    let w = w_in
+    let h = h_in
+    if h > max_h && h > 0 {
+        let scaled = w * max_h / h
+        w = if scaled < 1 { 1 } else { scaled }
+        h = max_h
+    }
+    if w > max_w && w > 0 {
+        let scaled = h * max_w / w
+        h = if scaled < 1 { 1 } else { scaled }
+        w = max_w
+    }
+    (w, h)
+}
+
+fn push_thumb(mut out: str, lang: markup.Lang, f: store.File, eager: bool, priority: bool) {
+    let tname = store.file_thumb_name(f)
+    if f.spoiler || tname.is_empty() {
+        out.push("<span class=\"cover\">")
+        if f.kind == "audio" {
+            esc_into(mut out, tr(lang, "Audio"))
+        } else {
+            esc_into(mut out, tr(lang, "Spoiler"))
+        }
+        out.push("</span>")
+    } else {
+        let (w, h) = thumb_dims(f.thumb_width, f.thumb_height)
+        out.push("<img src=\"/thumb/")
+        esc_into(mut out, tname)
+        out.push("\"")
+        if w > 0 && h > 0 {
+            out.push(" width=\"")
+            push_i64(mut out, w)
+            out.push("\" height=\"")
+            push_i64(mut out, h)
+            out.push("\"")
+        }
+        out.push(" alt=\"\"")
+        if !eager { out.push(" loading=\"lazy\"") }
+        if priority { out.push(" fetchpriority=\"high\"") }
+        out.push(" decoding=\"async\"/>")
+    }
+    if f.kind == "video" {
+        out.push("<span class=\"play\" role=\"img\" aria-label=\"")
+        esc_into(mut out, tr(lang, "Video"))
+        out.push("\">")
+        push_glyph(mut out, "M7 4l13 8-13 8z")
+        out.push("</span>")
+    }
+}
+
+fn push_file_length(mut out: str, duration_ms: i64) {
+    let sec = duration_ms / 1000
+    push_i64(mut out, sec / 60)
+    out.push(":")
+    let rem = sec % 60
+    if rem < 10 { out.push("0") }
+    push_i64(mut out, rem)
+}
+
+fn push_file(mut out: str, lang: markup.Lang, f: store.File, base_url: str, priority: bool) {
+    let src_name = store.file_source_name(f)
+    out.push("<figure><figcaption><a href=\"/media/")
+    esc_into(mut out, src_name)
+    out.push("\" download=\"")
+    esc_into(mut out, f.name)
+    out.push("\" title=\"")
+    esc_into(mut out, f.name)
+    out.push("\">")
+    esc_into(mut out, f.name)
+    out.push("</a>")
+    if !base_url.is_empty() && f.kind == "image" {
+        let src_url = query_escape("${base_url}/media/${src_name}")
+        out.push("<span class=\"image-search\"><a href=\"https://lens.google.com/uploadbyurl?url=")
+        esc_into(mut out, src_url)
+        out.push("\" target=\"_blank\" rel=\"noopener noreferrer\">Google</a><a href=\"/media/yandex/")
+        esc_into(mut out, src_name)
+        out.push("\" target=\"_blank\" rel=\"nofollow noopener noreferrer\">Yandex</a></span>")
+    }
+    out.push("<span class=\"facts\">")
+    if f.has_audio || f.kind == "audio" {
+        out.push("<span role=\"img\" aria-label=\"")
+        esc_into(mut out, tr(lang, "Has sound"))
+        out.push("\" title=\"")
+        esc_into(mut out, tr(lang, "Has sound"))
+        out.push("\">")
+        push_glyph(mut out, "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+        out.push("</span>")
+    }
+    if f.duration_ms > 0 {
+        out.push("<span>")
+        if f.kind == "video" {
+            push_glyph(mut out, "M3 5h18v14H3zM8 5v14M16 5v14M3 12h18")
+            out.push(" ")
+        }
+        push_file_length(mut out, f.duration_ms)
+        out.push("</span>")
+    }
+    out.push("<span>")
+    push_glyph(mut out, "M6 2h8l5 5v15H6zM14 2v5h5")
+    out.push(" ")
+    esc_into(mut out, file_size_lang(lang, f.size))
+    out.push("</span>")
+    if f.width > 0 {
+        out.push("<span>")
+        push_glyph(mut out, "M4 10V4h6M20 14v6h-6M4 4l16 16")
+        out.push(" ")
+        push_i64(mut out, f.width)
+        out.push("×")
+        push_i64(mut out, f.height)
+        out.push("</span>")
+    }
+    out.push("<span title=\"")
+    esc_into(mut out, tr(lang, "Format"))
+    out.push("\">")
+    push_glyph(mut out, "M12 2l9 5v10l-9 5-9-5V7zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7")
+    out.push(" ")
+    if !f.codec.is_empty() {
+        esc_into(mut out, std.text.upper(f.codec))
+    } else {
+        esc_into(mut out, std.text.upper(f.ext))
+    }
+    out.push("</span></span></figcaption>")
+    if f.kind == "audio" {
+        out.push("<audio controls preload=\"none\" src=\"/media/")
+        esc_into(mut out, src_name)
+        out.push("\"></audio>")
+    } else {
+        out.push("<a href=\"/media/")
+        esc_into(mut out, src_name)
+        out.push("\" aria-label=\"")
+        esc_into(mut out, tr(lang, "Open"))
+        out.push(" ")
+        esc_into(mut out, f.name)
+        out.push("\" target=\"_blank\" data-expand=\"")
+        esc_into(mut out, f.kind)
+        out.push("\" data-width=\"")
+        push_i64(mut out, f.width)
+        out.push("\" data-height=\"")
+        push_i64(mut out, f.height)
+        out.push("\">")
+        push_thumb(mut out, lang, f, priority, priority)
+        out.push("</a>")
+    }
+    out.push("</figure>")
+}
+
+fn push_poll(mut out: str, lang: markup.Lang, post_id: i64, poll: store.Poll) {
+    out.push("<form class=\"poll\" action=\"/posts/")
+    push_i64(mut out, post_id)
+    out.push("/poll\" method=\"post\" aria-label=\"")
+    esc_into(mut out, tr(lang, "Poll"))
+    out.push("\"><p class=\"poll-question\">")
+    esc_into(mut out, poll.question)
+    out.push("</p><div class=\"poll-options\" aria-live=\"polite\">")
+    let max_votes: i64 = if poll.total > 0 { poll.total } else { 1 }
+    for o in poll.options {
+        let pct: i64 = if poll.total > 0 { (o.votes * 100 + poll.total / 2) / poll.total } else { 0 }
+        out.push("<button class=\"poll-option\" name=\"option\" value=\"")
+        push_i64(mut out, o.id)
+        out.push("\"><span class=\"poll-row\"><span class=\"poll-label\">")
+        esc_into(mut out, o.label)
+        out.push("</span><span class=\"poll-stat\">")
+        push_i64(mut out, o.votes)
+        out.push(" (")
+        push_i64(mut out, pct)
+        out.push("%)</span></span><progress class=\"poll-bar\" value=\"")
+        push_i64(mut out, o.votes)
+        out.push("\" max=\"")
+        push_i64(mut out, max_votes)
+        out.push("\"></progress></button>")
+    }
+    out.push("</div><p class=\"poll-total\">")
+    esc_into(mut out, plural(lang, poll.total, "vote"))
+    out.push("</p><small role=\"alert\" hidden></small></form>")
+}
+
+/// Renders a single post HTML fragment (used by live events and `/posts/{id}/embed`).
+pub fn render_post_fragment(p: store.Post, lang: markup.Lang, origin: str) -> str {
+    let out = ""
+    push_post(mut out, lang, p, origin, false)
+    out
+}
+
+fn push_post(mut out: str, lang: markup.Lang, p: store.Post, base_url: str, lcp: bool) {
+    let is_op = p.id == p.thread_id
+    out.push("<section class=\"post")
+    if is_op { out.push(" op") }
+    out.push("\" id=\"p")
+    push_i64(mut out, p.id)
+    out.push("\"><div class=\"post-content\"><header>")
+    if !p.icon.is_empty() {
+        let lbl = icon_label(p.icon)
+        if !lbl.is_empty() {
+            out.push("<img class=\"post-icon\" src=\"/static/icons/")
+            esc_into(mut out, p.icon)
+            out.push(".png\" width=\"20\" height=\"20\" alt=\"")
+            esc_into(mut out, lbl)
+            out.push("\" title=\"")
+            esc_into(mut out, lbl)
+            out.push("\" loading=\"lazy\" decoding=\"async\"/>")
+        }
+    }
+    if !p.author.is_empty() {
+        out.push("<b class=\"author\">")
+        esc_into(mut out, p.author)
+        out.push("</b>")
+    } else {
+        out.push("<span class=\"author\">")
+        esc_into(mut out, tr(lang, "Anonymous"))
+        out.push("</span>")
+    }
+    if !p.tripcode.is_empty() {
+        out.push("<span class=\"tripcode\">")
+        esc_into(mut out, p.tripcode)
+        out.push("</span>")
+    }
+    if p.by_op {
+        out.push("<span class=\"tag\">")
+        esc_into(mut out, tr(lang, "OP"))
+        out.push("</span>")
+    }
+    if !p.capcode.is_empty() {
+        out.push("<span class=\"tag capcode\">")
+        esc_into(mut out, tr(lang, p.capcode))
+        out.push("</span>")
+    }
+    if p.source == "telegram" {
+        push_telegram_icon(mut out, "Telegram")
+    }
+    if p.sage {
+        out.push("<span class=\"tag\">sage</span>")
+    }
+    out.push("<time datetime=\"")
+    esc_into(mut out, p.created_iso)
+    out.push("\">")
+    esc_into(mut out, p.created_date)
+    out.push(" ")
+    esc_into(mut out, weekday_name(lang, p.created_dow))
+    out.push(" ")
+    esc_into(mut out, p.created_hm)
+    out.push("</time><a class=\"number\" href=\"")
+    push_safe_href(mut out, post_link_path(p.board, p.thread_id, p.id))
+    out.push("\">#")
+    push_i64(mut out, p.id)
+    out.push("</a><a class=\"answer\" href=\"")
+    push_safe_href(mut out, answer_path(p.board, p.thread_id, p.id))
+    out.push("\" rel=\"nofollow\" data-quote=\"")
+    push_i64(mut out, p.id)
+    out.push("\" aria-label=\"")
+    esc_into(mut out, tr(lang, "Reply"))
+    out.push(" ")
+    push_i64(mut out, p.id)
+    out.push("\">")
+    push_glyph(mut out, "M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")
+    out.push("<span>")
+    esc_into(mut out, tr(lang, "Reply"))
+    out.push("</span></a>")
+    if p.reactions_enabled {
+        out.push("<a class=\"react\" href=\"/posts/")
+        push_i64(mut out, p.id)
+        out.push("#react\" rel=\"nofollow\" aria-label=\"")
+        esc_into(mut out, tr(lang, "Add reaction"))
+        out.push("\" title=\"")
+        esc_into(mut out, tr(lang, "Click again to remove"))
+        out.push("\">")
+        push_glyph(mut out, "M21 13a9 9 0 1 1-10-10M8 14q4 5 8 0M9 10h.1m5.9 0h.1M19 2v6m-3-3h6")
+        out.push("</a>")
+    }
+    out.push("<a class=\"actions\" href=\"/posts/")
+    push_i64(mut out, p.id)
+    out.push("\" rel=\"nofollow\" aria-label=\"")
+    esc_into(mut out, tr(lang, "Post actions"))
+    out.push(" ")
+    push_i64(mut out, p.id)
+    out.push("\">")
+    push_glyph(mut out, "M7 5l12 7-12 7z")
+    out.push("</a></header>")
+    if !p.files.is_empty() {
+        out.push("<div class=\"files\">")
+        let hero_set = false
+        for f in p.files {
+            let priority = lcp && !hero_set && f.kind != "audio" && !f.spoiler && !f.thumb_ext.is_empty()
+            if priority { hero_set = true }
+            push_file(mut out, lang, f, base_url, priority)
+        }
+        out.push("</div>")
+    }
+    if !p.sticker_id.is_empty() {
+        out.push("<div class=\"post-sticker\"><img src=\"/sticker/")
+        esc_into(mut out, p.sticker_id)
+        out.push(".webp\" width=\"144\" height=\"144\" alt=\"\" loading=\"lazy\" decoding=\"async\"/></div>")
+    }
+    if !p.body.is_empty() {
+        let ctx = markup.RenderContext {
+            thread_id: p.thread_id,
+            board: p.board.clone(),
+            rolls: p.rolls.clone(),
+            links: p.links.clone(),
+            lang: lang,
+        }
+        out.push("<div class=\"body\">")
+        out.push(markup.render_html(p.body, ctx))
+        out.push("</div>")
+    }
+    if p.has_poll {
+        push_poll(mut out, lang, p.id, p.poll)
+    }
+    out.push("<footer class=\"replies\">")
+    for r in p.replies {
+        out.push("<a class=\"ref\" data-ref=\"")
+        push_i64(mut out, r.post_id)
+        out.push("\" href=\"")
+        push_safe_href(mut out, r.path())
+        out.push("\">&gt;&gt;")
+        push_i64(mut out, r.post_id)
+        out.push("</a>")
+    }
+    out.push("</footer>")
+    if p.reactions_enabled {
+        out.push("<form class=\"reactions\" action=\"/posts/")
+        push_i64(mut out, p.id)
+        out.push("/react\" method=\"post\" aria-label=\"")
+        esc_into(mut out, tr(lang, "Reactions"))
+        out.push("\"><div class=\"totals\" aria-live=\"polite\">")
+        for c in p.reactions {
+            out.push("<button name=\"emoji\" value=\"")
+            esc_into(mut out, c.emoji)
+            out.push("\"")
+            if !can_react(c.emoji) { out.push(" disabled") }
+            out.push(" title=\"")
+            esc_into(mut out, tr(lang, "Web"))
+            out.push(" ")
+            push_i64(mut out, c.total - c.telegram)
+            out.push(" · Telegram ")
+            push_i64(mut out, c.telegram)
+            out.push("\">")
+            esc_into(mut out, c.emoji)
+            out.push(" ")
+            push_i64(mut out, c.total)
+            out.push("</button>")
+        }
+        out.push("</div><small role=\"alert\" hidden></small></form>")
+    }
+    out.push("</div></section>")
+}
+
+/// Empty stamp of a page shared by all visitors. `web.fill_form` writes the visitor's own over it.
+pub const EMPTY_STAMP: str = "name=\"form_ts\" value=\"\""
+
+/// The captcha of a form. An empty id gives the hidden box that scripts can open.
+pub fn captcha_box(lang: markup.Lang, id: str) -> str {
+    let out = ""
+    out.push("<fieldset class=\"captcha\" data-captcha")
+    if id.is_empty() { out.push(" hidden disabled") }
+    out.push("><legend>")
+    esc_into(mut out, tr(lang, "Captcha"))
+    out.push("</legend><img")
+    if !id.is_empty() {
+        out.push(" src=\"/captcha/")
+        esc_into(mut out, id)
+        out.push(".png\"")
+    }
+    out.push(" width=\"220\" height=\"80\" alt=\"")
+    esc_into(mut out, tr(lang, "Digits from image"))
+    out.push("\" loading=\"lazy\"/><a")
+    if !id.is_empty() {
+        out.push(" href=\"/captcha/")
+        esc_into(mut out, id)
+        out.push(".wav\"")
+    }
+    out.push(">")
+    esc_into(mut out, tr(lang, "Listen"))
+    out.push("</a><button type=\"button\" class=\"link\" hidden>")
+    esc_into(mut out, tr(lang, "New picture"))
+    out.push("</button><input type=\"hidden\" name=\"captcha_id\" value=\"")
+    esc_into(mut out, id)
+    out.push("\"/><label>")
+    esc_into(mut out, tr(lang, "Digits"))
+    out.push(" <input name=\"captcha\" inputmode=\"numeric\" autocomplete=\"off\" maxlength=\"6\" required/></label></fieldset>")
+    out
+}
+
+fn push_post_form(mut out: str, lang: markup.Lang, f: Form) {
+    let action = if f.thread_id == 0 {
+        let s = "/"
+        s.push(f.board.slug)
+        s.push("/")
+        s
+    } else {
+        thread_path(f.board.slug, f.thread_id)
+    }
+    out.push("<form class=\"post-form\" method=\"post\" action=\"")
+    push_safe_href(mut out, action)
+    out.push("\" enctype=\"multipart/form-data\" data-form><p class=\"error\" role=\"alert\"")
+    if f.error.is_empty() { out.push(" hidden") }
+    out.push(">")
+    esc_into(mut out, f.error)
+    out.push("</p><label class=\"hp\" aria-hidden=\"true\">Website<input name=\"website\" tabindex=\"-1\" autocomplete=\"off\"/></label><input type=\"hidden\" name=\"form_ts\" value=\"")
+    esc_into(mut out, f.stamp)
+    out.push("\"/>")
+    if f.thread_id == 0 {
+        out.push("<label>")
+        esc_into(mut out, tr(lang, "Subject"))
+        out.push(" <input name=\"subject\" required maxlength=\"100\" value=\"")
+        esc_into(mut out, f.subject)
+        out.push("\" autocomplete=\"off\"/></label>")
+    }
+    out.push("<label class=\"message\"><span>")
+    esc_into(mut out, tr(lang, "Comment"))
+    out.push("</span><textarea name=\"body\" rows=\"4\" maxlength=\"5000\" placeholder=\"")
+    esc_into(mut out, tr(lang, "Message"))
+    out.push("\">")
+    esc_into(mut out, f.body)
+    out.push("</textarea></label>")
+    if f.files {
+        out.push("<label class=\"attach\"><span>")
+        match lang {
+            .En => {
+                out.push("Files: up to ")
+                push_i64(mut out, f.board.max_files)
+                out.push(", max ")
+                push_i64(mut out, f.max_file_mb)
+                out.push(" MB each")
+            }
+            .Ru => {
+                out.push("Файлы: до ")
+                push_i64(mut out, f.board.max_files)
+                out.push(", каждый до ")
+                push_i64(mut out, f.max_file_mb)
+                out.push(" МБ")
+            }
+        }
+        out.push("</span>")
+        push_glyph(mut out, "M12 5v14M5 12h14")
+        out.push("<input type=\"file\" name=\"files\" multiple accept=\"")
+        if f.audio_video {
+            out.push("image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg")
+        } else {
+            out.push("image/jpeg,image/png,image/gif,image/webp")
+        }
+        out.push("\" data-max-files=\"")
+        push_i64(mut out, f.board.max_files)
+        out.push("\" data-max-file-mb=\"")
+        push_i64(mut out, f.max_file_mb)
+        out.push("\"/></label>")
+    }
+    if !f.is_staff {
+        out.push(captcha_box(lang, f.captcha_id))
+    }
+    out.push("<details class=\"extras\"><summary>")
+    esc_into(mut out, tr(lang, "Name, formatting"))
+    out.push(" <span data-identity></span></summary>")
+    if f.stickers {
+        out.push("<input type=\"hidden\" name=\"sticker\" value=\"")
+        esc_into(mut out, f.sticker)
+        out.push("\"/>")
+    }
+    out.push("<details class=\"hint\"><summary>")
+    esc_into(mut out, tr(lang, "Markup"))
+    out.push("</summary><p><code>")
+    esc_into(mut out, tr(lang, ">quote"))
+    out.push("</code> <code>&gt;&gt;123</code> <code>")
+    esc_into(mut out, tr(lang, "**bold**"))
+    out.push("</code> <code>")
+    esc_into(mut out, tr(lang, "*italic*"))
+    out.push("</code> <code>")
+    esc_into(mut out, tr(lang, "~~strike~~"))
+    out.push("</code> <code>")
+    esc_into(mut out, tr(lang, "||spoiler||"))
+    out.push("</code> <code>")
+    esc_into(mut out, tr(lang, "`code`"))
+    out.push("</code> <code>/roll 1-100</code> <code>/flip 50%</code>")
+    if f.polls {
+        out.push(" <code>")
+        esc_into(mut out, tr(lang, "#poll Question | Option 1 | Option 2"))
+        out.push("</code>")
+    }
+    out.push("</p></details>")
+    if f.names {
+        out.push("<label>")
+        esc_into(mut out, tr(lang, "Name, with tripcode: name#password"))
+        out.push(" <input name=\"name\" maxlength=\"100\" value=\"")
+        esc_into(mut out, f.name)
+        out.push("\" placeholder=\"")
+        esc_into(mut out, tr(lang, "Anonymous"))
+        out.push("\" autocomplete=\"off\"/></label>")
+    }
+    if f.icons {
+        out.push("<label>")
+        esc_into(mut out, tr(lang, "Icon"))
+        out.push(" <select name=\"icon\"><option value=\"\">")
+        esc_into(mut out, tr(lang, "No icon"))
+        out.push("</option>")
+        let icons = all_icons()
+        for ic in icons {
+            out.push("<option value=\"")
+            esc_into(mut out, ic.slug)
+            out.push("\"")
+            if ic.slug == f.icon { out.push(" selected") }
+            out.push(">")
+            esc_into(mut out, ic.label)
+            out.push("</option>")
+        }
+        out.push("</select></label>")
+    }
+    if f.files {
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"spoiler\" value=\"1\"/> ")
+        esc_into(mut out, tr(lang, "Hide under spoiler"))
+        out.push("</label>")
+    }
+    if f.url_uploads {
+        out.push("<div class=\"url-upload\"><label>")
+        esc_into(mut out, tr(lang, "Video from a link (TikTok, Shorts, X)"))
+        out.push(" <input type=\"url\" name=\"video_url\" maxlength=\"500\" value=\"")
+        esc_into(mut out, f.video_url)
+        out.push("\" placeholder=\"https://...\" autocomplete=\"off\"/></label><label>")
+        esc_into(mut out, tr(lang, "Rotation"))
+        out.push(" <select name=\"video_rotate\"><option value=\"0\"")
+        if f.video_rotate == 0 { out.push(" selected") }
+        out.push(">0°</option><option value=\"90\"")
+        if f.video_rotate == 90 { out.push(" selected") }
+        out.push(">90°</option><option value=\"180\"")
+        if f.video_rotate == 180 { out.push(" selected") }
+        out.push(">180°</option><option value=\"270\"")
+        if f.video_rotate == 270 { out.push(" selected") }
+        out.push(">270°</option></select></label></div>")
+    }
+    if f.thread_id != 0 && f.board.slug != "rooms" {
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"sage\" value=\"1\"")
+        if f.sage { out.push(" checked") }
+        out.push("/> ")
+        esc_into(mut out, tr(lang, "Don't bump the thread (sage)"))
+        out.push("</label>")
+    }
+    if f.is_staff {
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"capcode\" value=\"1\"/> ")
+        esc_into(mut out, tr(lang, "Show capcode"))
+        out.push("</label>")
+    }
+    out.push("</details><button>")
+    if f.thread_id == 0 {
+        esc_into(mut out, tr(lang, "New thread"))
+    } else {
+        out.push("<span>")
+        esc_into(mut out, tr(lang, "Reply"))
+        out.push("</span>")
+        push_glyph(mut out, "M12 20V4m-7 7 7-7 7 7")
+    }
+    out.push("</button></form>")
+}
+
+fn push_cards(mut out: str, lang: markup.Lang, cards: [store.Card], boards: [store.Board], show_board: bool) {
+    if cards.is_empty() {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(lang, "No threads yet."))
+        out.push("</p>")
+        return
+    }
+    let hero_set = false
+    out.push("<ul class=\"cards\">")
+    for i in 0..cards.len() {
+        let c = cards[i]
+        out.push("<li class=\"")
+        esc_into(mut out, accent_of(boards, c.thread.board))
+        out.push("\"><a href=\"")
+        push_safe_href(mut out, thread_path(c.thread.board, c.thread.id))
+        out.push("\">")
+        if c.has_cover {
+            let tname = store.file_thumb_name(c.cover)
+            let priority = !hero_set && !c.cover.spoiler && !tname.is_empty()
+            if priority { hero_set = true }
+            push_thumb(mut out, lang, c.cover, i < 4, priority)
+        } else {
+            out.push("<span class=\"blank\" aria-hidden=\"true\">/")
+            esc_into(mut out, c.thread.board)
+            out.push("/</span>")
+        }
+        out.push("<strong>")
+        esc_into(mut out, c.thread.subject)
+        out.push("</strong></a><p class=\"meta\">")
+        if show_board {
+            out.push("<b class=\"slug\">/")
+            esc_into(mut out, c.thread.board)
+            out.push("/</b> ")
+        }
+        out.push("<abbr title=\"")
+        esc_into(mut out, tr(lang, "Replies"))
+        out.push("\">")
+        esc_into(mut out, tr(lang, "R"))
+        out.push("</abbr>:&nbsp;")
+        push_i64(mut out, store.thread_replies(c.thread))
+        out.push(" <abbr title=\"")
+        esc_into(mut out, tr(lang, "Files"))
+        out.push("\">")
+        esc_into(mut out, tr(lang, "F"))
+        out.push("</abbr>:&nbsp;")
+        push_i64(mut out, c.thread.file_count)
+        push_thread_tags(mut out, lang, c.thread)
+        out.push("</p><p>")
+        esc_into(mut out, markup.excerpt(c.body, 140))
+        out.push("</p></li>")
+    }
+    out.push("</ul>")
+}
+
+fn push_release_cards(mut out: str, lang: markup.Lang, found: [store.ReleaseRow], today_iso: str) {
+    out.push("<ul class=\"releases\">")
+    let prev_day = ""
+    for r in found {
+        if r.day != prev_day {
+            prev_day = r.day.clone()
+            out.push("<li class=\"day\">")
+            match lang {
+                .Ru => {
+                    push_i64(mut out, r.day_num)
+                    out.push(" ")
+                    esc_into(mut out, month_name(lang, r.month_num))
+                    out.push(", ")
+                    esc_into(mut out, weekday_long_ru(r.dow))
+                }
+                .En => {
+                    esc_into(mut out, month_name(lang, r.month_num))
+                    out.push(" ")
+                    push_i64(mut out, r.day_num)
+                    out.push(", ")
+                    esc_into(mut out, weekday_long_en(r.dow))
+                }
+            }
+            out.push(" ")
+            if r.day == today_iso {
+                out.push("<span class=\"tag\">")
+                esc_into(mut out, tr(lang, "today"))
+                out.push("</span>")
+            }
+            out.push("</li>")
+        }
+        out.push("<li>")
+        if !r.cover.is_empty() {
+            out.push("<img src=\"/releases/cover/")
+            esc_into(mut out, r.cover)
+            out.push("\" width=\"48\" height=\"48\" alt=\"\" loading=\"lazy\" decoding=\"async\"/>")
+        } else {
+            out.push("<span class=\"no-cover\" aria-hidden=\"true\">♪</span>")
+        }
+        out.push("<div><span class=\"name\">")
+        if r.first_artist_id > 0 {
+            out.push("<a href=\"/releases/?artist=")
+            push_i64(mut out, r.first_artist_id)
+            out.push("\">")
+            esc_into(mut out, r.artist)
+            out.push("</a>")
+        } else {
+            esc_into(mut out, r.artist)
+        }
+        out.push(" - <strong>")
+        esc_into(mut out, r.title)
+        out.push("</strong>")
+        if !r.kind.is_empty() {
+            out.push(" <small>")
+            esc_into(mut out, r.kind)
+            out.push("</small>")
+        }
+        out.push("</span>")
+        if !r.track.is_empty() {
+            out.push("<small class=\"track\">")
+            esc_into(mut out, tr(lang, "Track:"))
+            out.push(" ")
+            esc_into(mut out, r.track)
+            out.push("</small>")
+        }
+        out.push("<small class=\"when\">")
+        if !r.at_iso.is_empty() {
+            esc_into(mut out, r.at_kst)
+            out.push(" ")
+            esc_into(mut out, tr(lang, "KST"))
+            out.push(" <time datetime=\"")
+            esc_into(mut out, r.at_iso)
+            out.push("\" data-korean-day=\"")
+            esc_into(mut out, r.day)
+            out.push("\" hidden></time>")
+        } else {
+            esc_into(mut out, tr(lang, "time not announced"))
+        }
+        out.push("</small><span class=\"where\">")
+        if !r.youtube.is_empty() && is_safe_url(r.youtube) {
+            out.push("<a href=\"")
+            esc_into(mut out, r.youtube)
+            out.push("\" rel=\"nofollow noopener\">YouTube</a>")
+        }
+        if !r.spotify.is_empty() && is_safe_url(r.spotify) {
+            out.push("<a href=\"")
+            esc_into(mut out, r.spotify)
+            out.push("\" rel=\"nofollow noopener\">Spotify</a>")
+        }
+        if !r.source_url.is_empty() && is_safe_url(r.source_url) {
+            out.push("<a href=\"")
+            esc_into(mut out, r.source_url)
+            out.push("\" rel=\"nofollow noopener\">")
+            esc_into(mut out, tr(lang, "Source"))
+            out.push("</a>")
+        }
+        out.push("</span></div></li>")
+    }
+    out.push("</ul>")
+}
+
+fn push_room_cards(mut out: str, lang: markup.Lang, rooms: [store.RoomCard]) {
+    out.push("<ul class=\"cards rooms\">")
+    for i in 0..rooms.len() {
+        let r = rooms[i]
+        out.push("<li><a href=\"/rooms/")
+        push_i64(mut out, r.id)
+        out.push("\">")
+        if r.playing_id != 0 {
+            out.push("<img src=\"/posts/player/youtube/")
+            esc_into(mut out, r.video)
+            out.push("/cover\" alt=\"\" width=\"480\" height=\"270\"")
+            if i >= 4 { out.push(" loading=\"lazy\"") }
+            out.push(" decoding=\"async\"/>")
+        }
+        out.push("<strong>")
+        if r.shared {
+            esc_into(mut out, tr(lang, r.name))
+        } else {
+            esc_into(mut out, r.name)
+        }
+        out.push("</strong></a><p class=\"meta\">")
+        esc_into(mut out, tr(lang, "Viewers"))
+        out.push(": ")
+        push_i64(mut out, r.viewers)
+        out.push(" / ")
+        if r.shared {
+            esc_into(mut out, tr(lang, "For everyone"))
+        } else if !r.host.is_empty() || !r.host_trip.is_empty() {
+            esc_into(mut out, r.host)
+            out.push("<span class=\"tripcode\">")
+            esc_into(mut out, r.host_trip)
+            out.push("</span>")
+        } else {
+            esc_into(mut out, tr(lang, "Anonymous"))
+        }
+        out.push("</p><p class=\"now\" title=\"")
+        esc_into(mut out, r.title)
+        out.push("\">")
+        if r.playing_id == 0 {
+            esc_into(mut out, tr(lang, "Nothing is playing"))
+        } else if r.paused {
+            out.push("❚❚ ")
+            esc_into(mut out, r.title)
+        } else {
+            out.push("▶ ")
+            esc_into(mut out, r.title)
+        }
+        out.push("</p></li>")
+    }
+    out.push("</ul>")
+}
+
+pub fn render_home(p: Page, latest: [store.Card], upcoming: [store.ReleaseRow], today_iso: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>")
+    esc_into(mut out, p.name)
+    out.push("</h1><p>")
+    esc_into(mut out, tr(p.lang, "Anonymous imageboard about K-pop and everything else"))
+    out.push("</p></div><main id=\"content\">")
+    let has_visible = false
+    for b in p.boards {
+        if can_view_in_page(p, b) { has_visible = true }
+    }
+    if has_visible {
+        out.push("<section class=\"panel directory\"><h2>")
+        esc_into(mut out, tr(p.lang, "Boards"))
+        out.push("</h2><ul>")
+        for b in p.boards {
+            if can_view_in_page(p, b) {
+                out.push("<li class=\"accent-")
+                esc_into(mut out, b.accent)
+                out.push("\"><a href=\"/")
+                esc_into(mut out, b.slug)
+                out.push("/\"><b class=\"slug\">/")
+                esc_into(mut out, b.slug)
+                out.push("/</b> ")
+                esc_into(mut out, b.title)
+                out.push("</a>")
+                if b.nsfw { out.push("<span class=\"tag\">18+</span>") }
+                if !b.description.is_empty() {
+                    out.push("<small>")
+                    esc_into(mut out, b.description)
+                    out.push("</small>")
+                }
+                out.push("</li>")
+            }
+        }
+        out.push("</ul></section>")
+    }
+    if p.boards.is_empty() {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "No boards yet. An admin creates them in the "))
+        out.push("<a href=\"/staff/boards\">")
+        esc_into(mut out, tr(p.lang, "panel"))
+        out.push("</a>.</p>")
+    }
+    if !p.watched.is_empty() {
+        out.push("<section class=\"panel\"><h2>")
+        esc_into(mut out, tr(p.lang, "Watching now"))
+        out.push("</h2>")
+        let n = if p.watched.len() < 3 { p.watched.len() } else { 3 }
+        push_room_cards(mut out, p.lang, p.watched.view_of()[0..n])
+        out.push("<p class=\"links\"><a href=\"/rooms/\">")
+        esc_into(mut out, tr(p.lang, "All rooms"))
+        out.push("</a></p></section>")
+    }
+    if !upcoming.is_empty() {
+        out.push("<section class=\"panel\"><h2>")
+        esc_into(mut out, tr(p.lang, "Upcoming releases"))
+        out.push("</h2>")
+        push_release_cards(mut out, p.lang, upcoming, today_iso)
+        out.push("<p class=\"links\"><a href=\"/releases/\">")
+        esc_into(mut out, tr(p.lang, "All releases"))
+        out.push("</a></p></section>")
+    }
+    out.push("<section class=\"panel\"><h2>")
+    esc_into(mut out, tr(p.lang, "Active threads"))
+    out.push("</h2>")
+    push_cards(mut out, p.lang, latest, p.boards, true)
+    out.push("<p class=\"links\"><a href=\"/all/\">")
+    esc_into(mut out, tr(p.lang, "All boards feed"))
+    out.push("</a> <a href=\"/all/catalog\">")
+    esc_into(mut out, tr(p.lang, "Global catalog"))
+    out.push("</a></p></section></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+fn push_thread_preview(mut out: str, lang: markup.Lang, t: store.Thread, base_url: str, lcp: bool) {
+    out.push("<article class=\"thread")
+    if t.locked || t.archived { out.push(" closed") }
+    out.push("\"><h2><a href=\"")
+    push_safe_href(mut out, thread_path(t.board, t.id))
+    out.push("\">")
+    esc_into(mut out, t.subject)
+    out.push("</a>")
+    push_thread_tags(mut out, lang, t)
+    out.push("</h2>")
+    for i in 0..t.posts.len() {
+        push_post(mut out, lang, t.posts[i], base_url, lcp && i == 0)
+        if i == 0 {
+            out.push("<p class=\"links\">")
+            let om = store.thread_omitted(t)
+            if om > 0 {
+                esc_into(mut out, tr(lang, "Omitted"))
+                out.push(" ")
+                esc_into(mut out, plural(lang, om, "reply"))
+                out.push(" ")
+            }
+            out.push("<a href=\"")
+            push_safe_href(mut out, thread_path(t.board, t.id))
+            out.push("\">")
+            esc_into(mut out, tr(lang, "Open thread"))
+            out.push("</a></p>")
+        }
+    }
+    out.push("</article>")
+}
+
+pub fn render_board(p: Page, b: store.Board, number: i64, total: i64, threads: [store.Thread], has_form: bool, form: Form) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>/")
+    esc_into(mut out, b.slug)
+    out.push("/ - ")
+    esc_into(mut out, b.title)
+    out.push("</h1>")
+    if !b.description.is_empty() {
+        out.push("<p>")
+        esc_into(mut out, b.description)
+        out.push("</p>")
+    }
+    out.push("</div><main id=\"content\">")
+    if has_form {
+        out.push("<details class=\"new-thread\"")
+        if !form.error.is_empty() { out.push(" open") }
+        out.push("><summary>")
+        esc_into(mut out, tr(p.lang, "New thread"))
+        out.push("</summary>")
+        push_post_form(mut out, p.lang, form)
+        out.push("</details>")
+    }
+    out.push("<nav class=\"links\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Board view"))
+    out.push("\"><a href=\"/")
+    esc_into(mut out, b.slug)
+    out.push("/catalog\">")
+    esc_into(mut out, tr(p.lang, "Catalog"))
+    out.push("</a> <a href=\"#bottom\">")
+    esc_into(mut out, tr(p.lang, "Bottom"))
+    out.push("</a></nav>")
+    if threads.is_empty() {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "No threads yet."))
+        out.push("</p>")
+    } else {
+        for i in 0..threads.len() {
+            push_thread_preview(mut out, p.lang, threads[i], p.base_url, i == 0)
+        }
+    }
+    out.push("<nav class=\"links pages\" id=\"bottom\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Pages"))
+    out.push("\">")
+    if total > 1 {
+        for idx in 0..total {
+            let n = idx + 1
+            push_page_link(mut out, board_page_path(b.slug, n), num_i64(n), n == number)
+        }
+    }
+    out.push("<a href=\"/")
+    esc_into(mut out, b.slug)
+    out.push("/catalog\">")
+    esc_into(mut out, tr(p.lang, "Catalog"))
+    out.push("</a><a href=\"#top\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Top"))
+    out.push("\">")
+    push_glyph(mut out, "M12 20V4m-7 7 7-7 7 7")
+    out.push("<span>")
+    esc_into(mut out, tr(p.lang, "Top"))
+    out.push("</span></a></nav></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+pub fn render_catalog(p: Page, b: store.Board, cards: [store.Card]) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>/")
+    esc_into(mut out, b.slug)
+    out.push("/ - ")
+    esc_into(mut out, b.title)
+    out.push("</h1></div><main id=\"content\"><nav class=\"links\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Board view"))
+    out.push("\"><a href=\"/")
+    esc_into(mut out, b.slug)
+    out.push("/\">")
+    esc_into(mut out, tr(p.lang, "Back to board"))
+    out.push("</a><input class=\"catalog-filter\" type=\"search\" placeholder=\"")
+    esc_into(mut out, tr(p.lang, "Filter threads…"))
+    out.push("\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Filter threads"))
+    out.push("\" data-catalog-filter hidden/></nav>")
+    push_cards(mut out, p.lang, cards, p.boards, b.slug == "all")
+    out.push("</main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+fn pager_near(number: i64, total: i64) -> Vec<i64> {
+    let around: i64 = 2
+    let current = if number == 0 { total } else { number }
+    let out: Vec<i64> = []
+    for idx in 0..total {
+        let n = idx + 1
+        if n == 1 || n == total || (n >= current - around && n <= current + around) {
+            out.push(n)
+        } else if !out.is_empty() && out[out.len() - 1] != 0 {
+            out.push(0)
+        }
+    }
+    out
+}
+
+fn push_thread_pages(mut out: str, lang: markup.Lang, t: store.Thread, number: i64, total: i64) {
+    if total <= 1 { return }
+    out.push("<nav class=\"links pages\" aria-label=\"")
+    esc_into(mut out, tr(lang, "Thread pages"))
+    out.push("\">")
+    let near = pager_near(number, total)
+    for n in near {
+        if n == 0 {
+            out.push("<span>…</span>")
+        } else {
+            push_page_link(mut out, thread_page_path(t.board, t.id, n), num_i64(n), n == number)
+        }
+    }
+    push_page_link(mut out, thread_page_path(t.board, t.id, 0), tr(lang, "Latest"), number == 0)
+    out.push("</nav>")
+}
+
+pub fn render_thread(p_in: Page, b: store.Board, t: store.Thread, number: i64, size: i64, total: i64, has_form: bool, form: Form, live_enabled: bool) -> str {
+    let is_live = live_enabled && number == 0 && !t.archived
+    let p = p_in
+    p.live = is_live
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<div class=\"banner small\"><p><a href=\"/")
+    esc_into(mut out, b.slug)
+    out.push("/\">/")
+    esc_into(mut out, b.slug)
+    out.push("/ - ")
+    esc_into(mut out, b.title)
+    out.push("</a></p></div><main id=\"content\" class=\"discussion\"><div class=\"feed\"><nav class=\"links\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Navigation"))
+    out.push("\"><a href=\"/")
+    esc_into(mut out, b.slug)
+    out.push("/\">")
+    esc_into(mut out, tr(p.lang, "Back"))
+    out.push("</a>")
+    if b.slug != "rooms" {
+        out.push("<a href=\"/")
+        esc_into(mut out, b.slug)
+        out.push("/catalog\">")
+        esc_into(mut out, tr(p.lang, "Catalog"))
+        out.push("</a>")
+    }
+    out.push("<button type=\"button\" class=\"gallery-toggle\" hidden aria-pressed=\"false\">")
+    esc_into(mut out, tr(p.lang, "Gallery"))
+    out.push("</button><span class=\"count\">")
+    esc_into(mut out, plural(p.lang, store.thread_replies(t), "reply"))
+    out.push("</span></nav>")
+    push_thread_pages(mut out, p.lang, t, number, total)
+    out.push("<article class=\"thread")
+    if !has_form { out.push(" closed") }
+    out.push("\" data-thread=\"")
+    push_i64(mut out, t.id)
+    out.push("\"")
+    if t.chat && p.chat_feed && !t.archived { out.push(" data-chat-feed") }
+    out.push(" data-replies=\"")
+    push_i64(mut out, store.thread_replies(t))
+    out.push("\"")
+    if number == 0 { out.push(" data-newest") }
+    if is_live { out.push(" data-live") }
+    out.push("><h1>")
+    esc_into(mut out, t.subject)
+    push_thread_tags(mut out, p.lang, t)
+    out.push("</h1>")
+    for i in 0..t.posts.len() {
+        push_post(mut out, p.lang, t.posts[i], p.base_url, i == 0)
+        if i == 0 {
+            let replies = store.thread_replies(t)
+            let count: i64 = if number == 0 {
+                let c = replies - size
+                if c > 0 { c } else { 0 }
+            } else {
+                (number - 1) * size
+            }
+            if count > 0 && size > 0 {
+                let earlier_page = (count + size - 1) / size
+                out.push("<p class=\"links\"><a href=\"")
+                push_safe_href(mut out, thread_page_path(t.board, t.id, earlier_page))
+                out.push("\" data-earlier>")
+                esc_into(mut out, tr(p.lang, "Omitted"))
+                out.push(": ")
+                push_i64(mut out, count)
+                out.push("</a></p>")
+            }
+        }
+    }
+    out.push("</article>")
+    push_thread_pages(mut out, p.lang, t, number, total)
+    out.push("<div id=\"bottom\"></div><nav class=\"jump links\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Thread controls"))
+    out.push("\"><a href=\"#top\" aria-label=\"")
+    esc_into(mut out, tr(p.lang, "Top"))
+    out.push("\">")
+    push_glyph(mut out, "M12 20V4m-7 7 7-7 7 7")
+    out.push("<span>")
+    esc_into(mut out, tr(p.lang, "Top"))
+    out.push("</span></a>")
+    if t.chat && p.chat_feed && number != 0 {
+        out.push("<a href=\"")
+        push_safe_href(mut out, thread_page_path(t.board, t.id, 0))
+        out.push("\">")
+        esc_into(mut out, tr(p.lang, "Latest"))
+        out.push("</a>")
+    } else {
+        out.push("<a href=\"#bottom\" aria-label=\"")
+        esc_into(mut out, tr(p.lang, "Bottom"))
+        out.push("\">")
+        push_glyph(mut out, "M12 4v16m-7-7 7 7 7-7")
+        out.push("<span>")
+        esc_into(mut out, tr(p.lang, "Bottom"))
+        out.push("</span></a>")
+    }
+    out.push("<a href=\"#reply\" class=\"unread\" aria-live=\"polite\" hidden></a>")
+    if has_form {
+        out.push("<a href=\"#reply\" class=\"respond\" aria-label=\"")
+        esc_into(mut out, tr(p.lang, "Reply"))
+        out.push("\">")
+        push_glyph(mut out, "M4 20h4L21 7l-4-4L4 16zM14 6l4 4")
+        out.push("<span>")
+        esc_into(mut out, tr(p.lang, "Reply"))
+        out.push("</span></a>")
+    }
+    out.push("</nav></div><div id=\"reply\">")
+    if has_form {
+        push_post_form(mut out, p.lang, form)
+    } else if t.archived && b.slug == "rooms" {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "This room is archived. You can read it, but not write or add videos."))
+        out.push("</p>")
+    } else if t.archived {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "This thread is archived. It will be deleted a week after it was closed."))
+        out.push("</p>")
+    } else {
+        out.push("<p class=\"empty\">")
+        esc_into(mut out, tr(p.lang, "You cannot reply in this thread."))
+        out.push("</p>")
+    }
+    out.push("</div></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+pub fn render_message(p: Page, heading: str, text: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<main id=\"content\"><section class=\"narrow\"><h1>")
+    esc_into(mut out, tr(p.lang, heading))
+    out.push("</h1><p>")
+    esc_into(mut out, tr(p.lang, text))
+    out.push("</p><p class=\"links\"><a href=\"/\">")
+    esc_into(mut out, tr(p.lang, "Home"))
+    out.push("</a></p></section></main>")
+    push_layout_close(mut out, p)
+    out
+}

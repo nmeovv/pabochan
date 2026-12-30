@@ -1,0 +1,704 @@
+/// Post markup parser, ref extraction, plain text, and dice handling.
+namespace markup
+
+const MAX_REFS: u64 = 30
+const MAX_ROLLS: i64 = 5
+const FENCE: str = "```"
+
+/// Tagged AST node without invalid field states.
+pub enum Node {
+    Text(str),
+    Break,
+    Quote(Vec<Node>),
+    Bold(Vec<Node>),
+    Italic(Vec<Node>),
+    Strike(Vec<Node>),
+    Spoiler(Vec<Node>),
+    Code(str),
+    CodeBlock(str),
+    Url(str),
+    Ref(i64),
+    Roll { text: str, id: i64 },
+    Flip { text: str, id: i64 },
+}
+
+@derive(Copy)
+priv enum InlineContainer {
+    Bold,
+    Italic,
+    Strike,
+    Spoiler,
+}
+
+@derive(Copy)
+priv enum DiceKind {
+    Roll,
+    Flip,
+}
+
+fn wrap_inline(kind: InlineContainer, move children: Vec<Node>) -> Node {
+    match kind {
+        .Bold => .Bold(move children),
+        .Italic => .Italic(move children),
+        .Strike => .Strike(move children),
+        .Spoiler => .Spoiler(move children),
+    }
+}
+
+fn make_dice(kind: DiceKind, move text: str, id: i64) -> Node {
+    match kind {
+        .Roll => .Roll { text: move text, id },
+        .Flip => .Flip { text: move text, id },
+    }
+}
+
+fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+fn is_ascii_ident(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || is_ascii_digit(b)
+        || b == '_'
+}
+
+/// Matches RE2's `\s` class: ASCII space, tab, LF, FF, CR.
+fn is_re2_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == 12 || b == '\r'
+}
+
+/// Unicode white space.
+fn is_go_space(cp: u32) -> bool {
+    if cp <= 255 {
+        return cp == 9 || cp == 10 || cp == 11 || cp == 12 || cp == 13 || cp == 32 || cp == 133 || cp == 160
+    }
+    cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200A)
+        || cp == 0x2028
+        || cp == 0x2029
+        || cp == 0x202F
+        || cp == 0x205F
+        || cp == 0x3000
+}
+
+fn trim_go_space(s: str) -> str {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(s, i)
+        if !is_go_space(d.c) {
+            break
+        }
+        i += d.len
+    }
+    let j: u64 = n
+    while j > i {
+        let prev = std.text.char_start_before(s, j)
+        let d = std.text.decode_char(s, prev)
+        if !is_go_space(d.c) {
+            break
+        }
+        j = prev
+    }
+    s[i..j].clone()
+}
+
+fn is_letter_or_digit(cp: u32) -> bool {
+    if cp < 128 {
+        let b = cp.to_u8()
+        return (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || is_ascii_digit(b)
+    }
+    if std.text.Char.check(cp) is .Some(ch) {
+        return std.text.is_alphanumeric(ch)
+    }
+    false
+}
+
+/// Whether the line is only a code fence.
+fn is_closing_fence(line: str) -> bool {
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(line, i)
+        if !is_go_space(d.c) {
+            break
+        }
+        i += d.len
+    }
+    let j: u64 = n
+    while j > i {
+        let prev = std.text.char_start_before(line, j)
+        let d = std.text.decode_char(line, prev)
+        if !is_go_space(d.c) {
+            break
+        }
+        j = prev
+    }
+    j - i == 3 && line.matches_at(i, FENCE)
+}
+
+fn find_closing_fence(lines: [str], start: u64) -> Option<u64> {
+    let i = start
+    while i < lines.len() {
+        if is_closing_fence(lines[i]) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Matches `^@[A-Za-z0-9_]{2}\*+[A-Za-z0-9_]` starting at byte `at`.
+fn match_masked_name(s: str, at: u64) -> u64 {
+    let n = s.len()
+    if at + 5 > n {
+        return 0
+    }
+    if s.byte(at) != '@' {
+        return 0
+    }
+    if !is_ascii_ident(s.byte(at + 1)) || !is_ascii_ident(s.byte(at + 2)) {
+        return 0
+    }
+    if s.byte(at + 3) != '*' {
+        return 0
+    }
+    let j = at + 4
+    while j < n && s.byte(j) == '*' {
+        j += 1
+    }
+    if j < n && is_ascii_ident(s.byte(j)) {
+        return j + 1 - at
+    }
+    0
+}
+
+/// Matches `^>>(\d{1,18})` at `at`. Returns `(matched_len, id)` or `(0, 0)`.
+fn match_ref_start(s: str, at: u64) -> (u64, i64) {
+    let n = s.len()
+    if at + 3 > n {
+        return (0, 0)
+    }
+    if s.byte(at) != '>' || s.byte(at + 1) != '>' {
+        return (0, 0)
+    }
+    let j = at + 2
+    let digits: u64 = 0
+    let id: i64 = 0
+    let zero: u8 = '0'
+    while j < n && digits < 18 && is_ascii_digit(s.byte(j)) {
+        id = id * 10 + (s.byte(j) - zero).to_i64()
+        j += 1
+        digits += 1
+    }
+    if digits == 0 {
+        return (0, 0)
+    }
+    (j - at, id)
+}
+
+/// Matches `/roll (\d{1,3})-(\d{1,3})` or `/flip (\d{1,2})%`.
+fn match_dice(line: str) -> Option<DiceKind> {
+    let n = line.len()
+    let zero: u8 = '0'
+    if line.starts_with("/roll ") {
+        let i: u64 = 6
+        let from: i64 = 0
+        let d1: u64 = 0
+        while i < n && d1 < 3 && is_ascii_digit(line.byte(i)) {
+            from = from * 10 + (line.byte(i) - zero).to_i64()
+            i += 1
+            d1 += 1
+        }
+        if d1 == 0 || i >= n || line.byte(i) != '-' {
+            return .None
+        }
+        i += 1
+        let to: i64 = 0
+        let d2: u64 = 0
+        while i < n && d2 < 3 && is_ascii_digit(line.byte(i)) {
+            to = to * 10 + (line.byte(i) - zero).to_i64()
+            i += 1
+            d2 += 1
+        }
+        if d2 == 0 || i != n {
+            return .None
+        }
+        if from < to {
+            return .Some(.Roll)
+        }
+        return .None
+    }
+    if line.starts_with("/flip ") {
+        let i: u64 = 6
+        let d: u64 = 0
+        while i < n && d < 2 && is_ascii_digit(line.byte(i)) {
+            i += 1
+            d += 1
+        }
+        if d > 0 && i + 1 == n && line.byte(i) == '%' {
+            return .Some(.Flip)
+        }
+    }
+    .None
+}
+
+fn is_inline_trigger(b: u8) -> bool {
+    b == '@'
+        || b == '`'
+        || b == '>'
+        || b == 'h'
+        || b == '*'
+        || b == '~'
+        || b == '|'
+        || b == '%'
+}
+
+fn find_next_trigger(s: str, from: u64) -> Option<u64> {
+    let i = from
+    let n = s.len()
+    while i < n {
+        if is_inline_trigger(s.byte(i)) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn cut_end(s: str, at: u64, end: u64, sep: str) -> u64 {
+    let idx = s.find_from(sep, at) catch { NotFound => return end }
+    if idx < end {
+        return idx
+    }
+    end
+}
+
+fn is_url_trail_trim(b: u8) -> bool {
+    b == '.'
+        || b == ','
+        || b == ':'
+        || b == ';'
+        || b == '!'
+        || b == '?'
+        || b == '\''
+        || b == '*'
+        || b == '`'
+}
+
+fn is_url_paren_trim(b: u8) -> bool {
+    b == ')' || b == '.' || b == ','
+}
+
+fn find_url(s: str, at: u64, limit: u64) -> str {
+    if at > 0 {
+        let prev = std.text.char_start_before(s, at)
+        let d = std.text.decode_char(s, prev)
+        if is_letter_or_digit(d.c) {
+            return ""
+        }
+    }
+    let rest_len = limit - at
+    let scheme_len: u64 = 0
+    if rest_len >= 7 && s.matches_at(at, "http://") {
+        scheme_len = 7
+    } else if rest_len >= 8 && s.matches_at(at, "https://") {
+        scheme_len = 8
+    } else {
+        return ""
+    }
+    let end = at + scheme_len
+    while end < limit {
+        let b = s.byte(end)
+        if is_re2_space(b) || b == '<' || b == '>' || b == '"' {
+            break
+        }
+        end += 1
+    }
+    end = cut_end(s, at, end, "**")
+    end = cut_end(s, at, end, "~~")
+    end = cut_end(s, at, end, "||")
+    end = cut_end(s, at, end, "%%")
+    while end > at && is_url_trail_trim(s.byte(end - 1)) {
+        end -= 1
+    }
+    if end > at && s.byte(end - 1) == ')' {
+        let open_paren = s.find_from("(", at) catch { NotFound => end }
+        if open_paren >= end {
+            while end > at && is_url_paren_trim(s.byte(end - 1)) {
+                end -= 1
+            }
+        }
+    }
+    if end - at <= scheme_len {
+        return ""
+    }
+    let candidate = s[at..end].clone()
+    if !is_valid_url(candidate) {
+        return ""
+    }
+    candidate
+}
+
+/// Stars inside masked usernames cannot close surrounding emphasis.
+fn closing_mark(s: str, from: u64, limit: u64, mark: str) -> Option<u64> {
+    let start = from
+    let star = mark.byte(0) == '*'
+    while start < limit {
+        let idx = s.find_from(mark, start) catch { NotFound => return .None }
+        if idx + mark.len() > limit {
+            return .None
+        }
+        let rel = idx - from
+        if !star || rel < 3 || s.byte(idx - 3) != '@' {
+            return .Some(idx)
+        }
+        let masked_len = match_masked_name(s, idx - 3)
+        if masked_len == 0 {
+            return .Some(idx)
+        }
+        start = idx - 3 + masked_len
+    }
+    .None
+}
+
+fn try_pair(
+    s: str,
+    at: u64,
+    limit: u64,
+    open: u64,
+    mark: str,
+    kind: InlineContainer,
+    bit: u64,
+) -> Option<(Node, u64)> {
+    if (open & bit) != 0 || !s.matches_at(at, mark) {
+        return .None
+    }
+    let mlen = mark.len()
+    let inner_start = at + mlen
+    if inner_start >= limit {
+        return .None
+    }
+    let .Some(close_at) = closing_mark(s, inner_start, limit, mark) else {
+        return .None
+    }
+    if close_at <= inner_start {
+        return .None
+    }
+    let first = std.text.decode_char(s, inner_start)
+    let last_at = std.text.char_start_before(s, close_at)
+    let last = std.text.decode_char(s, last_at)
+    if is_go_space(first.c) || is_go_space(last.c) {
+        return .None
+    }
+    let children: Vec<Node> = []
+    parse_inline(mut children, s, inner_start, close_at, open | bit)
+    .Some((wrap_inline(kind, move children), (close_at - inner_start) + 2 * mlen))
+}
+
+fn match_at(s: str, at: u64, limit: u64, open: u64) -> Option<(Node, u64)> {
+    let b = s.byte(at)
+    if b == '`' {
+        let idx = s.find_from("`", at + 1) catch { NotFound => limit }
+        if idx < limit && idx > at + 1 {
+            return .Some((.Code(s[at + 1..idx].clone()), idx - at + 1))
+        }
+    } else if b == '>' {
+        let (mlen, id) = match_ref_start(s, at)
+        if mlen > 0 && at + mlen <= limit {
+            return .Some((.Ref(id), mlen))
+        }
+    } else if b == 'h' {
+        let link = find_url(s, at, limit)
+        if !link.is_empty() {
+            let l = link.len()
+            return .Some((.Url(move link), l))
+        }
+    }
+    if try_pair(s, at, limit, open, "**", .Bold, 1) is .Some(res) {
+        return .Some(move res)
+    }
+    if try_pair(s, at, limit, open, "~~", .Strike, 2) is .Some(res) {
+        return .Some(move res)
+    }
+    if try_pair(s, at, limit, open, "||", .Spoiler, 4) is .Some(res) {
+        return .Some(move res)
+    }
+    if try_pair(s, at, limit, open, "%%", .Spoiler, 8) is .Some(res) {
+        return .Some(move res)
+    }
+    try_pair(s, at, limit, open, "*", .Italic, 16)
+}
+
+fn parse_inline(mut out: Vec<Node>, s: str, from: u64, limit: u64, open: u64) {
+    let start = from
+    let i = from
+    while i < limit {
+        let .Some(next) = find_next_trigger(s, i) else {
+            break
+        }
+        if next >= limit {
+            break
+        }
+        i = next
+        if s.byte(i) == '@' {
+            let mlen = match_masked_name(s, i)
+            if mlen > 0 {
+                i += mlen
+                continue
+            }
+        }
+        if match_at(s, i, limit, open) is .Some((node, size)) {
+            if i > start {
+                out.push(.Text(s[start..i].clone()))
+            }
+            out.push(move node)
+            i += size
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if limit > start {
+        out.push(.Text(s[start..limit].clone()))
+    }
+}
+
+fn parse_line(mut out: Vec<Node>, line: str, mut rolls: i64) {
+    if rolls < MAX_ROLLS {
+        if match_dice(line) is .Some(kind) {
+            out.push(make_dice(kind, line[6..line.len()].clone(), rolls))
+            rolls += 1
+            return
+        }
+    }
+    let (ref_len, _) = match_ref_start(line, 0)
+    if line.starts_with(">") && ref_len == 0 {
+        let children: Vec<Node> = []
+        parse_inline(mut children, line, 0, line.len(), 0)
+        out.push(.Quote(move children))
+        return
+    }
+    parse_inline(mut out, line, 0, line.len(), 0)
+}
+
+/// Parses a post body into AST nodes.
+pub fn parse(body: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    if body.is_empty() {
+        return out
+    }
+    let lines = body.split("\n")
+    let rolls: i64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with(FENCE) {
+            if find_closing_fence(lines, i + 1) is .Some(end) {
+                let block = ""
+                let j = i + 1
+                while j < end {
+                    if j > i + 1 {
+                        block.push("\n")
+                    }
+                    block.push(lines[j])
+                    j += 1
+                }
+                out.push(.CodeBlock(move block))
+                i = end + 1
+                continue
+            }
+        }
+        parse_line(mut out, line, mut rolls)
+        if i + 1 < lines.len() {
+            out.push(.Break)
+        }
+        i += 1
+    }
+    out
+}
+
+fn collect_refs(nodes: [Node], mut seen: Set<i64>, mut out: Vec<i64>) {
+    let i: u64 = 0
+    while i < nodes.len() {
+        if out.len() >= MAX_REFS {
+            return
+        }
+        match nodes[i] {
+            .Ref(id) => {
+                if !seen.contains(id) {
+                    let _ = seen.insert(id)
+                    out.push(id)
+                }
+            }
+            .Quote(children) => collect_refs(children, mut seen, mut out),
+            .Bold(children) => collect_refs(children, mut seen, mut out),
+            .Italic(children) => collect_refs(children, mut seen, mut out),
+            .Strike(children) => collect_refs(children, mut seen, mut out),
+            .Spoiler(children) => collect_refs(children, mut seen, mut out),
+            .Text(_) | .Break | .Code(_) | .CodeBlock(_) | .Url(_) | .Roll { .. } | .Flip { .. } => (),
+        }
+        i += 1
+    }
+}
+
+/// Returns the distinct post numbers referenced by the body, up to `MAX_REFS`.
+pub fn refs(nodes: [Node]) -> Vec<i64> {
+    let seen: Set<i64> = Set.new()
+    let out: Vec<i64> = []
+    collect_refs(nodes, mut seen, mut out)
+    out
+}
+
+fn write_plain(nodes: [Node], mut out: str) {
+    let i: u64 = 0
+    while i < nodes.len() {
+        match nodes[i] {
+            .Text(s) => out.push(s),
+            .Break => out.push(" "),
+            .Quote(children) => write_plain(children, mut out),
+            .Bold(children) => write_plain(children, mut out),
+            .Italic(children) => write_plain(children, mut out),
+            .Strike(children) => write_plain(children, mut out),
+            .Spoiler(children) => write_plain(children, mut out),
+            .Code(s) => out.push(s),
+            .CodeBlock(s) => out.push(s),
+            .Url(s) => out.push(s),
+            .Ref(id) => {
+                out.push(">>")
+                std.text.push_i64(mut out, id)
+            }
+            .Roll { text, .. } => out.push(text),
+            .Flip { text, .. } => out.push(text),
+        }
+        i += 1
+    }
+}
+
+/// Returns the post body text without markup.
+pub fn plain(nodes: [Node]) -> str {
+    let out = ""
+    write_plain(nodes, mut out)
+    trim_go_space(out)
+}
+
+/// Cuts a post body to one plain line of at most `limit` runes.
+pub fn excerpt(body: str, limit: i64) -> str {
+    let text = plain(parse(body))
+    if limit <= 0 {
+        if text.is_empty() {
+            return ""
+        }
+        return "…"
+    }
+    let rem = limit
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if rem == 0 {
+            let cut = trim_go_space(text[0..i])
+            cut.push("…")
+            return cut
+        }
+        let d = std.text.decode_char(text, i)
+        i += d.len
+        rem -= 1
+    }
+    text
+}
+
+fn parse_small_uint(s: str) -> i64 {
+    let val: i64 = 0
+    let zero: u8 = '0'
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if !is_ascii_digit(b) {
+            break
+        }
+        val = val * 10 + (b - zero).to_i64()
+        i += 1
+    }
+    val
+}
+
+fn roll_one(text: str) -> i32 needs { std.sys.Random } fails { std.os.Errno } {
+    let dash = text.find("-") catch { NotFound => return 0 }
+    let lo = parse_small_uint(text[0..dash])
+    let hi = parse_small_uint(text[dash + 1..text.len()])
+    if hi < lo {
+        return lo.to_i32()
+    }
+    let span = (hi - lo + 1).to_u64()
+    if span < 1 {
+        return lo.to_i32()
+    }
+    let draw = std.rand.below(span)?
+    (lo + draw.to_i64()).to_i32()
+}
+
+fn flip_one(text: str) -> i32 needs { std.sys.Random } fails { std.os.Errno } {
+    let pct_end = if text.ends_with("%") { text.len() - 1 } else { text.len() }
+    let chance = parse_small_uint(text[0..pct_end])
+    let draw = std.rand.below(100)?
+    if draw.to_i64() < chance {
+        return 1
+    }
+    0
+}
+
+priv struct Dice {
+    flip: bool,
+    text: str,
+}
+
+fn Dice.throw(d: Dice) -> i32 needs { std.sys.Random } fails { std.os.Errno } {
+    if d.flip { flip_one(d.text)? } else { roll_one(d.text)? }
+}
+
+// Dice in reading order, so the position in the list is the id of the line.
+fn collect_dice(nodes: [Node], mut out: Vec<Dice>) {
+    for n in nodes {
+        match n {
+            .Roll { text, .. } => out.push(Dice { flip: false, text: text.clone() }),
+            .Flip { text, .. } => out.push(Dice { flip: true, text: text.clone() }),
+            .Quote(children) | .Bold(children) | .Italic(children) | .Strike(children) | .Spoiler(children) => collect_dice(children, mut out),
+            .Text(_) | .Break | .Code(_) | .CodeBlock(_) | .Url(_) | .Ref(_) => (),
+        }
+    }
+}
+
+/// Draws a result for each dice line; a flip gives 1 for hit and 0 for miss.
+pub fn throw_dice(nodes: [Node]) -> Vec<i32> needs { std.sys.Random } fails { std.os.Errno } {
+    let dice: Vec<Dice> = []
+    collect_dice(nodes, mut dice)
+    let out: Vec<i32> = []
+    for d in dice {
+        out.push(d.throw()?)
+    }
+    out
+}
+
+/// Keeps matching dice expressions in occurrence order across edits, rolling only new ones.
+pub fn edit_rolls(nodes: [Node], old_body: str, old: [i32]) -> Vec<i32> needs { std.sys.Random } fails { std.os.Errno } {
+    let before: Vec<Dice> = []
+    collect_dice(parse(old_body), mut before)
+    let used: Vec<bool> = Vec.filled(before.len(), false)
+    let dice: Vec<Dice> = []
+    collect_dice(nodes, mut dice)
+    let out: Vec<i32> = []
+    for d in dice {
+        let kept: Option<i32> = .None
+        for i in 0..before.len() {
+            if kept.is_none() && !used[i] && i < old.len() && before[i].flip == d.flip && before[i].text == d.text {
+                used[i] = true
+                kept = .Some(old[i])
+            }
+        }
+        out.push(match kept { .Some(n) => n, .None => d.throw()? })
+    }
+    out
+}

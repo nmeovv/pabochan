@@ -1,0 +1,1039 @@
+/// Checks of uploaded files, removal of their metadata, thumbnails and compression of pictures.
+namespace media
+
+pub const THUMB_BOX: u64 = 400
+pub const COVER_BOX: u64 = 320
+pub const MAX_PIXELS: u64 = 50_000_000
+pub const MAX_SIDE: u64 = 20_000
+pub const MAX_IMAGE_MB: u64 = 90
+pub const MAX_NAME: u64 = 100
+pub const MAX_STICKER_BYTES: u64 = 2_097_152
+pub const THUMB_JPEG_QUALITY: u32 = 82
+pub const COVER_JPEG_QUALITY: u32 = 82
+
+const WORTHWHILE_NUM: u64 = 9
+const WORTHWHILE_DEN: u64 = 10
+const TAG_ORIENTATION: u16 = 0x0112
+const VP8X_ANIM_FLAG: u8 = 0x02
+const VP8X_XMP_FLAG: u8 = 0x04
+const VP8X_EXIF_FLAG: u8 = 0x08
+
+/// Visitor-facing errors from the media pipeline.
+@derive(Eq, Show, Copy)
+pub enum Error {
+    Corrupt
+    OnlyImages
+    Dimensions
+    Unsupported
+    AnimatedWebP
+    TooLarge { max_mb: u64 }
+    InvalidRotate
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Corrupt => "The file is damaged or cannot be read."
+        .OnlyImages => "Video and audio are disabled. You can attach only pictures."
+        .Dimensions => "The resolution is too high."
+        .Unsupported => "You can attach JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 and OGG."
+        .AnimatedWebP => "Animated WebP is not supported. Upload a GIF or WebM."
+        .TooLarge { max_mb } => "The file is larger than $max_mb MB."
+        .InvalidRotate => "Invalid rotation."
+    }
+}
+
+/// Logical media category matching board.FileKind.
+@derive(Eq, Show, Copy)
+pub enum FileKind {
+    Image
+    Video
+    Audio
+}
+
+/// Accepted container format detected from magic bytes.
+@derive(Eq, Show)
+pub struct Format {
+    pub ext: str
+    pub kind: FileKind
+    pub demuxer: str
+    pub muxer: str
+    pub convert: bool
+}
+
+/// Processed file metadata matching board.File.
+@derive(Eq, Show)
+pub struct FileInfo {
+    pub original_sha: str
+    pub sha256: str
+    pub kind: FileKind
+    pub ext: str
+    pub size: u64
+    pub width: u64
+    pub height: u64
+    pub thumb_ext: str
+    pub thumb_width: u64
+    pub thumb_height: u64
+    pub duration_ms: u64
+    pub codec: str
+    pub has_audio: bool
+    pub name: str
+    pub fingerprint: u64
+}
+
+pub fn FileInfo.source_name(f: FileInfo) -> str {
+    "${f.sha256}.${f.ext}"
+}
+
+pub fn FileInfo.thumb_name(f: FileInfo) -> str {
+    if f.thumb_ext.is_empty() {
+        return ""
+    }
+    "${f.sha256}.${f.thumb_ext}"
+}
+
+/// Output of the native image pipeline.
+pub struct ImageResult {
+    pub file: FileInfo
+    pub clean: Vec<u8>
+    pub thumb: Vec<u8>
+}
+
+/// One source contribution entry matching x/image/draw.contrib.
+@derive(Copy)
+priv struct Contrib {
+    coord: u64
+    weight: f64
+}
+
+/// Range of contribs and inverse weight factors matching x/image/draw.source.
+@derive(Copy)
+priv struct SourceSpan {
+    start: u64
+    end: u64
+    inv_total: f64
+    inv_total_ffff: f64
+}
+
+/// Axis resampling plan for separable bilinear scaling.
+priv struct Distrib {
+    sources: Vec<SourceSpan>
+    contribs: Vec<Contrib>
+}
+
+/// Detects an accepted media container from content magic, never the filename.
+pub fn sniff(head: [u8]) -> Option<Format> {
+    if has_prefix(head, b"\xff\xd8\xff") {
+        return .Some(Format { ext: "jpg", kind: .Image, demuxer: "", muxer: "", convert: false })
+    }
+    if has_prefix(head, b"\x89PNG\r\n\x1a\n") {
+        return .Some(Format { ext: "png", kind: .Image, demuxer: "", muxer: "", convert: false })
+    }
+    if has_prefix(head, b"GIF87a") || has_prefix(head, b"GIF89a") {
+        return .Some(Format { ext: "gif", kind: .Image, demuxer: "", muxer: "", convert: false })
+    }
+    if head.len() >= 12 && eq_bytes(head[0..4], b"RIFF") {
+        if eq_bytes(head[8..12], b"WEBP") {
+            return .Some(Format { ext: "webp", kind: .Image, demuxer: "", muxer: "", convert: false })
+        }
+        if eq_bytes(head[8..12], b"AVI ") {
+            return .Some(Format { ext: "mp4", kind: .Video, demuxer: "avi", muxer: "mp4", convert: true })
+        }
+    }
+    if head.len() >= 12 && eq_bytes(head[4..8], b"ftyp") {
+        let brand = head[8..12]
+        if is_still_ftyp_brand(brand) {
+            return .None
+        }
+        return .Some(Format { ext: "mp4", kind: .Video, demuxer: "mov", muxer: "mp4", convert: false })
+    }
+    if has_prefix(head, b"\x1a\x45\xdf\xa3") {
+        if contains_bytes(head, b"webm") {
+            return .Some(Format { ext: "webm", kind: .Video, demuxer: "matroska", muxer: "webm", convert: false })
+        }
+        return .Some(Format { ext: "mp4", kind: .Video, demuxer: "matroska", muxer: "mp4", convert: true })
+    }
+    if has_prefix(head, [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c]) {
+        return .Some(Format { ext: "mp4", kind: .Video, demuxer: "asf", muxer: "mp4", convert: true })
+    }
+    if has_prefix(head, b"FLV\x01") {
+        return .Some(Format { ext: "mp4", kind: .Video, demuxer: "flv", muxer: "mp4", convert: true })
+    }
+    if has_prefix(head, b"OggS") {
+        return .Some(Format { ext: "ogg", kind: .Audio, demuxer: "ogg", muxer: "ogg", convert: false })
+    }
+    if has_prefix(head, b"ID3") || (head.len() > 1 && head[0] == 0xff && (head[1] & 0xe6) == 0xe2) {
+        return .Some(Format { ext: "mp3", kind: .Audio, demuxer: "mp3", muxer: "mp3", convert: false })
+    }
+    .None
+}
+
+/// Checks whether a rotation angle in degrees is supported.
+pub fn valid_rotation(deg: i64) -> bool {
+    deg == 0 || deg == 90 || deg == 180 || deg == 270
+}
+
+/// Computes lowercase SHA-256 hex digest.
+pub fn sha256_hex(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+/// Checks whether a filename matches the library's content-addressed format.
+pub fn valid_stored_name(name: str) -> bool {
+    if name.len() < 68 {
+        return false
+    }
+    for i in 0..64 {
+        if !std.enc.is_lower_hex_byte(name.byte(i)) {
+            return false
+        }
+    }
+    if name.byte(64) != '.' {
+        return false
+    }
+    let ext = name[65..name.len()]
+    ext == "jpg" || ext == "png" || ext == "gif" || ext == "webp"
+        || ext == "mp4" || ext == "webm" || ext == "ogg" || ext == "mp3"
+}
+
+/// Checks whether a Telegram sticker ID is safe to use as a filename.
+pub fn valid_sticker_id(id: str) -> bool {
+    let n = id.len()
+    if n < 4 || n > 64 {
+        return false
+    }
+    for i in 0..n {
+        let b = id.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Strips directory prefixes and replaces the extension while capping Unicode length.
+pub fn clean_name(raw_name: str, ext: str) -> str {
+    let normalized = raw_name.replace("\\", "/")
+    while normalized.ends_with("/") { normalized = normalized[0..normalized.len() - 1].clone() }
+    let base = basename(normalized)
+    let stem = strip_ext(posts.normalize_line(base))
+    let safe = if stem.is_empty() { "file" } else { stem }
+    let capped = posts.take_chars(safe, MAX_NAME)
+    "$capped.$ext"
+}
+
+/// Validates upload header and byte limit against current settings.
+pub fn validate_upload(head: [u8], size: u64, settings: store.Settings) -> Format fails { Error } {
+    let .Some(spec) = sniff(head) else {
+        fail .Unsupported
+    }
+    if spec.kind != .Image && !settings.audio_video {
+        fail .OnlyImages
+    }
+    let allowed = std.num.max(settings.max_file_mb, 1).to_u64()
+    let max_mb = if spec.kind == .Image { std.num.min(allowed, MAX_IMAGE_MB) } else { allowed }
+    let limit = max_mb * 1_048_576
+    if size > limit {
+        fail .TooLarge { max_mb }
+    }
+    spec
+}
+
+/// Checks whether an upload contains an animated WebP VP8X header.
+pub fn is_animated_webp(src: [u8]) -> bool {
+    src.len() > 20 && eq_bytes(src[12..16], b"VP8X") && (src[20] & VP8X_ANIM_FLAG) != 0
+}
+
+/// Runs the native image validation, metadata stripping, thumbnail and compression pipeline.
+pub fn process_image(src: [u8], name: str, settings: store.Settings) -> ImageResult fails { Error } {
+    let spec = validate_upload(src, src.len(), settings)?
+    if spec.kind != .Image {
+        fail .Unsupported
+    }
+    let original_sha = sha256_hex(src)
+    let ext = spec.ext
+    let (clean, orientation) = strip_image_metadata(src, ext)?
+
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let header = image.inspect(clean.view_of(), caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+    let w = header.w.to_u64()
+    let h = header.h.to_u64()
+    if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
+        fail .Dimensions
+    }
+
+    let decoded = image.decode(clean.view_of(), caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+
+    let small = orient_image(thumbnail_pixels(decoded), orientation)
+    let fp = fingerprint_rgba(small.pixels.view_of(), small.w.to_u64(), small.h.to_u64())
+
+    let out_w = if orientation > 4 { h } else { w }
+    let out_h = if orientation > 4 { w } else { h }
+
+    let final_ext = ext.clone()
+    let final_w = out_w
+    let final_h = out_h
+    let final_clean = clean
+
+    if settings.compress_images && ext != "gif" {
+        let (comp_bytes, comp_ext, comp_w, comp_h, replaced) =
+            compress_image(final_clean.view_of(), decoded, orientation, out_w, out_h, settings)?
+        if replaced {
+            final_clean = move comp_bytes
+            final_ext = comp_ext
+            final_w = comp_w
+            final_h = comp_h
+        }
+    }
+
+    let thumb_w = small.w.to_u64()
+    let thumb_h = small.h.to_u64()
+    let thumb_opaque = is_opaque_rgba(small.pixels.view_of())
+    let (thumb_ext, thumb_bytes) = if thumb_opaque {
+        let jpg = image.jpeg_encode_420(small, THUMB_JPEG_QUALITY) catch { _ => fail .Corrupt }
+        ("jpg", move jpg)
+    } else {
+        let png = image.png_encode(straight_alpha(small)) catch { _ => fail .Corrupt }
+        ("png", move png)
+    }
+
+    let sha256 = sha256_hex(final_clean.view_of())
+    let file = FileInfo {
+        original_sha,
+        sha256,
+        kind: .Image,
+        ext: final_ext.clone(),
+        size: final_clean.len(),
+        width: final_w,
+        height: final_h,
+        thumb_ext,
+        thumb_width: thumb_w,
+        thumb_height: thumb_h,
+        duration_ms: 0,
+        codec: "",
+        has_audio: false,
+        name: clean_name(name, final_ext),
+        fingerprint: fp,
+    }
+    ImageResult { file, clean: move final_clean, thumb: move thumb_bytes }
+}
+
+/// Re-encodes any supported image as a bounded JPEG cover so no original metadata survives.
+pub fn process_cover(src: [u8]) -> (str, Vec<u8>) fails { Error } {
+    let .Some(spec) = sniff(src) else {
+        fail .Corrupt
+    }
+    if spec.kind != .Image {
+        fail .Corrupt
+    }
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let header = image.inspect(src, caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+    if header.w.to_u64() > MAX_SIDE || header.h.to_u64() > MAX_SIDE {
+        fail .Dimensions
+    }
+    let decoded = image.decode(src, caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+    let small = shrink_image(decoded, COVER_BOX)?
+    let out = image.jpeg_encode_420(small, COVER_JPEG_QUALITY) catch { _ => fail .Corrupt }
+    let name = "${sha256_hex(out.view_of())}.jpg"
+    (name, move out)
+}
+
+/// Re-encodes a thumbnail image as a JPEG fitting within side pixels.
+pub fn thumb_jpeg(src: [u8], side: u64) -> Vec<u8> fails { Error } {
+    if side == 0 {
+        fail .Dimensions
+    }
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let decoded = image.decode(src, caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+    let small = shrink_image(decoded, side)?
+    image.jpeg_encode_420(small, THUMB_JPEG_QUALITY) catch { _ => fail .Corrupt }
+}
+
+/// Strips metadata according to detected image extension.
+pub fn strip_image_metadata(src: [u8], ext: str) -> (Vec<u8>, u8) fails { Error } {
+    match ext {
+        "jpg" => strip_jpeg(src)?
+        "png" => (strip_png(src)?, 1)
+        "gif" => (strip_gif(src)?, 1)
+        "webp" => {
+            if is_animated_webp(src) {
+                fail .AnimatedWebP
+            }
+            (strip_webp(src)?, 1)
+        }
+        _ => fail .Unsupported
+    }
+}
+
+/// Removes EXIF, XMP, comments and trailing data from a JPEG without recompressing.
+pub fn strip_jpeg(src: [u8]) -> (Vec<u8>, u8) fails { Error } {
+    if src.len() < 4 || src[0] != 0xff || src[1] != 0xd8 {
+        fail .Corrupt
+    }
+    let orientation: u8 = 1
+    let body = std.bytes.Bytes.with_capacity(src.len())
+    let i: u64 = 2
+    let closed = false
+    while !closed {
+        if i + 2 > src.len() || src[i] != 0xff {
+            fail .Corrupt
+        }
+        let marker = src[i + 1]
+        if marker == 0xff {
+            i += 1
+            continue
+        }
+        if marker == 0xd9 {
+            body.push_byte(0xff)
+            body.push_byte(0xd9)
+            closed = true
+            break
+        }
+        if i + 4 > src.len() {
+            fail .Corrupt
+        }
+        let seg_len = std.bytes.load_u16_be(src, i + 2).to_u64()
+        let end = i + 2 + seg_len
+        if seg_len < 2 || end > src.len() {
+            fail .Corrupt
+        }
+        let payload = src[i + 4..end]
+        if marker == 0xe1 && has_prefix(payload, b"Exif\x00\x00") {
+            orientation = exif_orientation(payload[6..payload.len()])
+        }
+        let seg_end = if marker == 0xda { scan_end(src, end) } else { end }
+        if keep_jpeg_segment(marker, payload) {
+            body.push_bytes(src[i..seg_end])
+        }
+        i = seg_end
+    }
+    let out = std.bytes.Bytes.with_capacity(2 + 36 + body.len())
+    out.push_byte(0xff)
+    out.push_byte(0xd8)
+    if orientation != 1 {
+        push_orientation_segment(mut out, orientation)
+    }
+    out.push_bytes(body.view_of())
+    (out.into_vec(), orientation)
+}
+
+/// Keeps only PNG chunks required for rendering and drops bytes after IEND.
+pub fn strip_png(src: [u8]) -> Vec<u8> fails { Error } {
+    if !has_prefix(src, b"\x89PNG\r\n\x1a\n") {
+        fail .Corrupt
+    }
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let i: u64 = 8
+    while i + 12 <= src.len() {
+        let data_len = std.bytes.load_u32_be(src, i).to_u64()
+        let size = data_len + 12
+        if size > src.len() - i {
+            fail .Corrupt
+        }
+        let name = src[i + 4..i + 8]
+        if keep_png_chunk(name) {
+            out.push_bytes(src[i..i + size])
+        }
+        if eq_bytes(name, b"IEND") {
+            return out.into_vec()
+        }
+        i += size
+    }
+    fail .Corrupt
+}
+
+/// Drops EXIF and XMP chunks from WebP and clears their VP8X header flags.
+pub fn strip_webp(src: [u8]) -> Vec<u8> fails { Error } {
+    if src.len() < 12 || !eq_bytes(src[0..4], b"RIFF") || !eq_bytes(src[8..12], b"WEBP") {
+        fail .Corrupt
+    }
+    let riff_len = std.bytes.load_u32_le(src, 4).to_u64()
+    if riff_len > src.len() - 8 {
+        fail .Corrupt
+    }
+    let end = riff_len + 8
+    let out = std.bytes.Bytes.with_capacity(end)
+    out.push_bytes(src[0..12])
+    let i: u64 = 12
+    while i + 8 <= end {
+        let chunk_len = std.bytes.load_u32_le(src, i + 4).to_u64()
+        let size = chunk_len + 8 + (chunk_len & 1)
+        if size > end - i {
+            fail .Corrupt
+        }
+        let name = src[i..i + 4]
+        let keep = eq_bytes(name, b"VP8X")
+            || eq_bytes(name, b"VP8 ")
+            || eq_bytes(name, b"VP8L")
+            || eq_bytes(name, b"ALPH")
+            || eq_bytes(name, b"ICCP")
+        if keep {
+            let start = out.len()
+            out.push_bytes(src[i..i + size])
+            if eq_bytes(name, b"VP8X") && size > 8 {
+                let mask: u8 = 0xff ^ (VP8X_EXIF_FLAG | VP8X_XMP_FLAG)
+                let flags = out.view_of()[start + 8] & mask
+                out.set(start + 8, flags)
+            }
+        }
+        i += size
+    }
+    let payload_len = out.len() - 8
+    if payload_len > std.u32.MAX.to_u64() {
+        fail .Corrupt
+    }
+    out.put_u32_le(4, payload_len.to_u32())
+    out.into_vec()
+}
+
+/// Copies compressed GIF frames and timing extensions while dropping metadata and trailing bytes.
+pub fn strip_gif(src: [u8]) -> Vec<u8> fails { Error } {
+    if src.len() < 13 || (!has_prefix(src, b"GIF87a") && !has_prefix(src, b"GIF89a")) {
+        fail .Corrupt
+    }
+    let i: u64 = 13 + gif_palette_bytes(src[10])
+    if i > src.len() {
+        fail .Corrupt
+    }
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    out.push_bytes(src[0..i])
+    while i < src.len() {
+        let start = i
+        let keep = true
+        let intro = src[i]
+        if intro == 0x3b {
+            out.push_byte(0x3b)
+            return out.into_vec()
+        } else if intro == 0x2c {
+            if i + 10 > src.len() {
+                fail .Corrupt
+            }
+            i += 10 + gif_palette_bytes(src[i + 9]) + 1
+        } else if intro == 0x21 {
+            if i + 2 > src.len() {
+                fail .Corrupt
+            }
+            let label = src[i + 1]
+            i += 2
+            keep = label == 0xf9 && i + 6 <= src.len() && src[i] == 4 && src[i + 5] == 0
+            if label == 0xff && i + 17 <= src.len() {
+                let app = src[i..i + 12]
+                let is_loop = eq_bytes(app, b"\x0bNETSCAPE2.0") || eq_bytes(app, b"\x0bANIMEXTS1.0")
+                keep = is_loop && src[i + 12] == 3 && src[i + 13] == 1 && src[i + 16] == 0
+            }
+        } else {
+            fail .Corrupt
+        }
+        let done_blocks = false
+        while !done_blocks {
+            if i >= src.len() {
+                fail .Corrupt
+            }
+            let n = src[i].to_u64()
+            i += 1 + n
+            if n == 0 {
+                done_blocks = true
+            }
+        }
+        if i > src.len() {
+            fail .Corrupt
+        }
+        if keep {
+            out.push_bytes(src[start..i])
+        }
+    }
+    fail .Corrupt
+}
+
+/// Applies EXIF orientation (values 2..=8) to a tightly packed RGBA buffer.
+pub fn orient_rgba(src: [u8], w: u64, h: u64, orientation: u8) -> Vec<u8> {
+    let total = w * h * 4
+    let dst = std.bytes.Bytes.zeroed(total)
+    let dst_w = if orientation > 4 { h } else { w }
+    let out = dst.slice_mut(0, total)
+    for y in 0..h {
+        let row = y * w
+        for x in 0..w {
+            let si = (row + x) * 4
+            let tx: u64 = match orientation {
+                2 => w - 1 - x
+                3 => w - 1 - x
+                4 => x
+                5 => y
+                6 => h - 1 - y
+                7 => h - 1 - y
+                8 => y
+                _ => x
+            }
+            let ty: u64 = match orientation {
+                2 => y
+                3 => h - 1 - y
+                4 => h - 1 - y
+                5 => x
+                6 => x
+                7 => w - 1 - x
+                8 => w - 1 - x
+                _ => y
+            }
+            let di = (ty * dst_w + tx) * 4
+            out[di] = src[si]
+            out[di + 1] = src[si + 1]
+            out[di + 2] = src[si + 2]
+            out[di + 3] = src[si + 3]
+        }
+    }
+    dst.into_vec()
+}
+
+/// Kernel scaling into premultiplied 16-bit RGBA. `straight` says that src is not premultiplied yet.
+priv fn scale_like_go(src: [u8], sw: u64, sh: u64, dw: u64, dh: u64, cubic: bool, straight: bool) -> Vec<u32> {
+    let horiz = new_distrib(dw, sw, cubic)
+    let vert = new_distrib(dh, sh, cubic)
+    let tmp = Vec.with_capacity<f64>(sh * dw * 4)
+    for y in 0..sh {
+        let row_off = y * sw * 4
+        for dx in 0..dw {
+            let sp = horiz.sources[dx]
+            let pr: f64 = 0.0
+            let pg: f64 = 0.0
+            let pb: f64 = 0.0
+            let pa: f64 = 0.0
+            for ci in sp.start..sp.end {
+                let c = horiz.contribs[ci]
+                let pi = row_off + c.coord * 4
+                let a = src[pi + 3].to_u32() * 257
+                let by = if straight { a } else { 65535 }
+                pr += (src[pi].to_u32() * by / 255).to_f64() * c.weight
+                pg += (src[pi + 1].to_u32() * by / 255).to_f64() * c.weight
+                pb += (src[pi + 2].to_u32() * by / 255).to_f64() * c.weight
+                pa += a.to_f64() * c.weight
+            }
+            tmp.push(pr * sp.inv_total_ffff)
+            tmp.push(pg * sp.inv_total_ffff)
+            tmp.push(pb * sp.inv_total_ffff)
+            tmp.push(pa * sp.inv_total_ffff)
+        }
+    }
+    let out = Vec.with_capacity<u32>(dw * dh * 4)
+    for dy in 0..dh {
+        let sp = vert.sources[dy]
+        for dx in 0..dw {
+            let pr: f64 = 0.0
+            let pg: f64 = 0.0
+            let pb: f64 = 0.0
+            let pa: f64 = 0.0
+            for ci in sp.start..sp.end {
+                let c = vert.contribs[ci]
+                let base = (c.coord * dw + dx) * 4
+                pr += tmp[base] * c.weight
+                pg += tmp[base + 1] * c.weight
+                pb += tmp[base + 2] * c.weight
+                pa += tmp[base + 3] * c.weight
+            }
+            if pr > pa { pr = pa }
+            if pg > pa { pg = pa }
+            if pb > pa { pb = pa }
+            out.push(ftou(pr * sp.inv_total).to_u32())
+            out.push(ftou(pg * sp.inv_total).to_u32())
+            out.push(ftou(pb * sp.inv_total).to_u32())
+            out.push(ftou(pa * sp.inv_total).to_u32())
+        }
+    }
+    out
+}
+
+/// A thumbnail in premultiplied 8-bit RGBA. The hashes in the database were made from exactly these pixels.
+priv fn thumbnail_pixels(src: image.Image) -> image.Image {
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let (w, h) = box_size(sw, sh, THUMB_BOX)
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    if w == sw && h == sh {
+        for i in 0..w * h {
+            let a = src.pixels[i * 4 + 3].to_u32() * 257
+            for c in 0..3u64 {
+                pixels.push((src.pixels[i * 4 + c].to_u32() * a / 255 / 256).to_u8())
+            }
+            pixels.push(src.pixels[i * 4 + 3])
+        }
+    } else {
+        for v in scale_like_go(src.pixels.view_of(), sw, sh, w, h, true, true) {
+            pixels.push((v / 256).to_u8())
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+}
+
+/// PNG holds straight alpha, so the colours are divided by it again.
+priv fn straight_alpha(src: image.Image) -> image.Image {
+    let out = clone_image(src)
+    for i in 0..out.pixels.len() / 4 {
+        let a = out.pixels[i * 4 + 3].to_u32()
+        if a == 0 || a == 255 { continue }
+        for c in 0..3u64 {
+            out.pixels[i * 4 + c] = std.num.min(out.pixels[i * 4 + c].to_u32() * 65535 / a / 256, 255).to_u8()
+        }
+    }
+    out
+}
+
+/// The 64-bit average hash of premultiplied pixels. Stored file bans depend on every step of it.
+pub fn fingerprint_rgba(src: [u8], sw: u64, sh: u64) -> u64 {
+    if sw == 0 || sh == 0 || src.len() < sw * sh * 4 {
+        return 0
+    }
+    let cells = scale_like_go(src, sw, sh, 8, 8, false, false)
+    let gray = Vec.filled<u8>(64, 0)
+    for i in 0..64u64 {
+        // The integer weights are part of the stored hashes.
+        gray[i] = ((19595 * cells[i * 4].to_u64() + 38470 * cells[i * 4 + 1].to_u64() + 7471 * cells[i * 4 + 2].to_u64() + 32768) >> 24).to_u8()
+    }
+
+    let sum: u64 = 0
+    let squares: u64 = 0
+    for i in 0..64 {
+        let v = gray[i].to_u64()
+        sum += v
+        squares += v * v
+    }
+    // Below 16 levels of standard deviation, unrelated flat images often collide.
+    if 64 * squares - sum * sum < 16 * 16 * 64 * 64 {
+        return 0
+    }
+    let hash: u64 = 0
+    for i in 0..64 {
+        if gray[i].to_u64() * 64 > sum {
+            hash |= 1 << i
+        }
+    }
+    hash
+}
+
+priv fn compress_image(
+    src_bytes: [u8],
+    img: image.Image,
+    orientation: u8,
+    display_w: u64,
+    display_h: u64,
+    settings: store.Settings,
+) -> (Vec<u8>, str, u64, u64, bool) fails { Error } {
+    let opaque = is_opaque_rgba(img.pixels.view_of())
+    let longest = if display_w > display_h { display_w } else { display_h }
+    let max_side = std.num.max(settings.max_image_side, 1).to_u64()
+    let large = longest > max_side
+    if !opaque && !large {
+        return (Vec.new<u8>(), "", 0, 0, false)
+    }
+    let target = if large || orientation != 1 {
+        let shrunk = shrink_image(img, max_side)?
+        orient_image(shrunk, orientation)
+    } else {
+        clone_image(img)
+    }
+    let tw = target.w.to_u64()
+    let th = target.h.to_u64()
+    let (ext, encoded) = if opaque {
+        let q = std.num.clamp(settings.image_quality, 1, 100).to_u32()
+        let jpg = image.jpeg_encode_420(target, q) catch { _ => fail .Corrupt }
+        ("jpg", move jpg)
+    } else {
+        let png = image.png_encode(target) catch { _ => fail .Corrupt }
+        ("png", move png)
+    }
+    if encoded.len() * WORTHWHILE_DEN > src_bytes.len() * WORTHWHILE_NUM {
+        return (Vec.new<u8>(), "", 0, 0, false)
+    }
+    (move encoded, ext, tw, th, true)
+}
+
+priv fn box_size(w: u64, h: u64, side: u64) -> (u64, u64) {
+    let longest = std.num.max(w, h)
+    if longest <= side { return (w, h) }
+    (std.num.max(w * side / longest, 1), std.num.max(h * side / longest, 1))
+}
+
+priv fn shrink_image(src: image.Image, side: u64) -> image.Image fails { Error } {
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let (tw, th) = box_size(sw, sh, side)
+    if tw == sw && th == sh {
+        return clone_image(src)
+    }
+    image.resample(src, tw.to_u32(), th.to_u32(), .Bicubic) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+}
+
+priv fn orient_image(src: image.Image, orientation: u8) -> image.Image {
+    if orientation == 1 {
+        return clone_image(src)
+    }
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let out_w = if orientation > 4 { sh } else { sw }
+    let out_h = if orientation > 4 { sw } else { sh }
+    let px = orient_rgba(src.pixels.view_of(), sw, sh, orientation)
+    image.Image { w: out_w.to_u32(), h: out_h.to_u32(), pixels: move px }
+}
+
+priv fn clone_image(src: image.Image) -> image.Image {
+    image.Image { w: src.w, h: src.h, pixels: src.pixels.clone() }
+}
+
+priv fn is_opaque_rgba(pixels: [u8]) -> bool {
+    let i: u64 = 3
+    while i < pixels.len() {
+        if pixels[i] != 255 {
+            return false
+        }
+        i += 4
+    }
+    true
+}
+
+priv fn keep_jpeg_segment(marker: u8, payload: [u8]) -> bool {
+    match marker {
+        0xe0 => payload.len() == 14 && has_prefix(payload, b"JFIF\x00") && payload[12] == 0 && payload[13] == 0
+        0xe2 => has_prefix(payload, b"ICC_PROFILE\x00")
+        0xee => payload.len() == 12 && has_prefix(payload, b"Adobe")
+        0xfe => false
+        _ => marker < 0xe0 || marker > 0xef
+    }
+}
+
+// Finds the first non-restart marker after JPEG scan entropy data.
+priv fn scan_end(src: [u8], start: u64) -> u64 {
+    let i = start
+    while i + 1 < src.len() {
+        if src[i] == 0xff {
+            let next = src[i + 1]
+            if next != 0 && next != 0xff && (next < 0xd0 || next > 0xd7) {
+                return i
+            }
+        }
+        i += 1
+    }
+    src.len()
+}
+
+priv fn exif_orientation(tiff: [u8]) -> u8 {
+    if tiff.len() < 8 {
+        return 1
+    }
+    let big = tiff[0] == 'M'
+    let at = if big {
+        std.bytes.load_u32_be(tiff, 4).to_u64()
+    } else {
+        std.bytes.load_u32_le(tiff, 4).to_u64()
+    }
+    if at > tiff.len() || tiff.len() - at < 2 {
+        return 1
+    }
+    let count = if big {
+        std.bytes.load_u16_be(tiff, at).to_u64()
+    } else {
+        std.bytes.load_u16_le(tiff, at).to_u64()
+    }
+    for n in 0..count {
+        let entry = at + 2 + n * 12
+        if entry > tiff.len() || tiff.len() - entry < 12 {
+            return 1
+        }
+        let tag = if big {
+            std.bytes.load_u16_be(tiff, entry)
+        } else {
+            std.bytes.load_u16_le(tiff, entry)
+        }
+        if tag != TAG_ORIENTATION {
+            continue
+        }
+        let val = if big {
+            std.bytes.load_u16_be(tiff, entry + 8)
+        } else {
+            std.bytes.load_u16_le(tiff, entry + 8)
+        }
+        if val >= 1 && val <= 8 {
+            return val.to_u8()
+        }
+    }
+    1
+}
+
+// Writes an APP1 EXIF segment containing only the orientation tag.
+priv fn push_orientation_segment(mut out: std.bytes.Bytes, orientation: u8) {
+    out.push_byte(0xff)
+    out.push_byte(0xe1)
+    out.push_u16_be(34)
+    out.push_bytes(b"Exif\x00\x00")
+    out.push_bytes(b"MM\x00\x2a\x00\x00\x00\x08")
+    out.push_u16_be(1)
+    out.push_u16_be(TAG_ORIENTATION)
+    out.push_u16_be(3)
+    out.push_u32_be(1)
+    out.push_u16_be(orientation.to_u16())
+    out.push_u16_be(0)
+    out.push_u32_be(0)
+}
+
+priv fn keep_png_chunk(name: [u8]) -> bool {
+    eq_bytes(name, b"IHDR") || eq_bytes(name, b"PLTE") || eq_bytes(name, b"IDAT") || eq_bytes(name, b"IEND")
+        || eq_bytes(name, b"tRNS") || eq_bytes(name, b"gAMA") || eq_bytes(name, b"cHRM") || eq_bytes(name, b"sRGB")
+        || eq_bytes(name, b"iCCP") || eq_bytes(name, b"cICP") || eq_bytes(name, b"sBIT") || eq_bytes(name, b"bKGD")
+        || eq_bytes(name, b"pHYs") || eq_bytes(name, b"acTL") || eq_bytes(name, b"fcTL") || eq_bytes(name, b"fdAT")
+}
+
+priv fn gif_palette_bytes(flags: u8) -> u64 {
+    if (flags & 0x80) == 0 {
+        return 0
+    }
+    3 << (1 + (flags & 7).to_u64())
+}
+
+priv fn is_still_ftyp_brand(brand: [u8]) -> bool {
+    eq_bytes(brand, b"avif") || eq_bytes(brand, b"avis") || eq_bytes(brand, b"heic")
+        || eq_bytes(brand, b"heix") || eq_bytes(brand, b"hevc") || eq_bytes(brand, b"mif1")
+        || eq_bytes(brand, b"msf1")
+}
+
+priv fn has_prefix(data: [u8], prefix: [u8]) -> bool {
+    if data.len() < prefix.len() {
+        return false
+    }
+    eq_bytes(data[0..prefix.len()], prefix)
+}
+
+priv fn eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn contains_bytes(haystack: [u8], needle: [u8]) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    if haystack.len() < needle.len() {
+        return false
+    }
+    let limit = haystack.len() - needle.len() + 1
+    for i in 0..limit {
+        if eq_bytes(haystack[i..i + needle.len()], needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn basename(s: str) -> str {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == '/' {
+            return s[i + 1..s.len()].clone()
+        }
+    }
+    s.clone()
+}
+
+priv fn strip_ext(s: str) -> str {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        let b = s.byte(i)
+        if b == '.' {
+            return s[0..i].clone()
+        }
+        if b == '/' {
+            return s.clone()
+        }
+    }
+    s.clone()
+}
+
+priv fn new_distrib(dw: u64, sw: u64, cubic: bool) -> Distrib {
+    let scale = sw.to_f64() / dw.to_f64()
+    let support = if cubic { 2.0 } else { 1.0 }
+    let half_width = if scale > 1.0 { support * scale } else { support }
+    let kernel_arg_scale = if scale > 1.0 { 1.0 / scale } else { 1.0 }
+
+    let sources: Vec<SourceSpan> = Vec.with_capacity(dw)
+    let contribs: Vec<Contrib> = []
+    for x in 0..dw {
+        let center = (x.to_f64() + 0.5) * scale - 0.5
+        let lo_f = floor_f64(center - half_width)
+        let hi_f = ceil_f64(center + half_width)
+        let lo: u64 = if lo_f < 0.0 { 0 } else { lo_f.to_u64() }
+        let hi_raw: u64 = if hi_f < 0.0 { 0 } else { hi_f.to_u64() }
+        let hi: u64 = if hi_raw > sw { sw } else { hi_raw }
+        let hi_clamped = if hi < lo { lo } else { hi }
+
+        let start = contribs.len()
+        let total_weight: f64 = 0.0
+        for coord in lo..hi_clamped {
+            let diff = (center - coord.to_f64()) * kernel_arg_scale
+            let t = if diff < 0.0 { -diff } else { diff }
+            if t < support {
+                let w = if !cubic { 1.0 - t } else if t < 1.0 { (1.5 * t - 2.5) * t * t + 1.0 } else { ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0 }
+                if w != 0.0 {
+                    total_weight += w
+                    contribs.push(Contrib { coord, weight: w })
+                }
+            }
+        }
+        let inv = 1.0 / total_weight
+        sources.push(SourceSpan {
+            start,
+            end: contribs.len(),
+            inv_total: inv,
+            inv_total_ffff: inv / 65535.0,
+        })
+    }
+    Distrib { sources, contribs }
+}
+
+priv fn floor_f64(x: f64) -> f64 {
+    let i = x.to_i64()
+    let fi = i.to_f64()
+    if fi > x { (i - 1).to_f64() } else { fi }
+}
+
+priv fn ceil_f64(x: f64) -> f64 {
+    let i = x.to_i64()
+    let fi = i.to_f64()
+    if fi < x { (i + 1).to_f64() } else { fi }
+}
+
+priv fn ftou(f: f64) -> u16 {
+    let i = (65535.0 * f + 0.5).to_i64()
+    if i > 65535 {
+        65535
+    } else if i > 0 {
+        i.to_u16()
+    } else {
+        0
+    }
+}

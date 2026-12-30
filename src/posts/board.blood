@@ -1,0 +1,177 @@
+/// Roles, board validation, board access checks and known icons.
+namespace posts
+
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Visitor
+    Janitor
+    Moderator
+    Owner
+    Admin
+}
+
+pub fn role_rank(r: Role) -> i64 {
+    match r {
+        .Visitor => 0
+        .Janitor => 1
+        .Moderator => 2
+        .Owner => 3
+        .Admin => 4
+    }
+}
+
+pub fn role_name(r: Role) -> str {
+    match r {
+        .Visitor => ""
+        .Janitor => "janitor"
+        .Moderator => "moderator"
+        .Owner => "owner"
+        .Admin => "admin"
+    }
+}
+
+priv fn is_ascii_lower_or_digit(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+priv fn is_valid_slug(slug: str) -> bool {
+    if slug.is_empty() || slug.len() > 10 {
+        return false
+    }
+    for i in 0..slug.len() {
+        if !is_ascii_lower_or_digit(slug.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_reserved_slug(slug: str) -> bool {
+    slug == "all"
+        || slug == "static"
+        || slug == "media"
+        || slug == "thumb"
+        || slug == "sticker"
+        || slug == "stickers"
+        || slug == "posts"
+        || slug == "threads"
+        || slug == "staff"
+        || slug == "events"
+        || slug == "captcha"
+        || slug == "healthz"
+        || slug == "rules"
+        || slug == "releases"
+        || slug == ROOMS_SLUG
+}
+
+priv fn is_valid_accent(accent: str) -> bool {
+    accent == "rose"
+        || accent == "coral"
+        || accent == "amber"
+        || accent == "lime"
+        || accent == "mint"
+        || accent == "sky"
+        || accent == "violet"
+        || accent == "silver"
+}
+
+// Trim board text fields and check every board setting against site limits.
+pub fn validate_board(b: store.Board) -> store.Board fails { board.Failure } {
+    let title = trim_unicode_space(b.title)
+    let description = trim_unicode_space(b.description)
+    if !is_valid_slug(b.slug) {
+        fail .Invalid("The board address must have 1 to 10 Latin letters or digits.")
+    }
+    if is_reserved_slug(b.slug) {
+        fail .Invalid("The site itself uses this address.")
+    }
+    if title.is_empty() || char_count(title) > 100 {
+        fail .Invalid("The board title must have 1 to 100 characters.")
+    }
+    if char_count(description) > 300 {
+        fail .Invalid("The board description is longer than 300 characters.")
+    }
+    if !is_valid_accent(b.accent) {
+        fail .Invalid("Unknown color.")
+    }
+    if b.bump_limit < 10 || b.bump_limit > 5000 {
+        fail .Invalid("The bump limit must be from 10 to 5000.")
+    }
+    if b.thread_limit < 10 || b.thread_limit > CATALOG_SIZE.to_i64() {
+        fail .Invalid("The thread limit must be from 10 to 200.")
+    }
+    if b.max_files < 0 || b.max_files > MAX_FILES.to_i64() {
+        fail .Invalid("Files per post must be from 0 to 10.")
+    }
+    store.Board {
+        slug: b.slug.clone()
+        title: title
+        description: description
+        position: b.position
+        accent: b.accent.clone()
+        bump_limit: b.bump_limit
+        thread_limit: b.thread_limit
+        max_files: b.max_files
+        nsfw: b.nsfw
+        read_only: b.read_only
+        staff_only: b.staff_only
+    }
+}
+
+pub fn can_view_board(b: store.Board, role: Role) -> bool {
+    !b.staff_only || role_rank(role) >= role_rank(.Janitor)
+}
+
+pub fn can_post_board(b: store.Board, role: Role) -> bool {
+    can_view_board(b, role) && (!b.read_only || role_rank(role) >= role_rank(.Moderator))
+}
+
+priv fn is_known_icon(slug: str) -> bool {
+    slug == "a2olite"
+        || slug == "aespa"
+        || slug == "artms"
+        || slug == "atheart"
+        || slug == "babydontcry"
+        || slug == "babymonster"
+        || slug == "badvillain"
+        || slug == "cosmosy"
+        || slug == "fromis9"
+        || slug == "hearts2hearts"
+        || slug == "heartofwoman"
+        || slug == "hitgs"
+        || slug == "idle"
+        || slug == "ifeye"
+        || slug == "illit"
+        || slug == "ive"
+        || slug == "izna"
+        || slug == "kiiikiii"
+        || slug == "kiiras"
+        || slug == "kissoflife"
+        || slug == "lesserafim"
+        || slug == "madein"
+        || slug == "meovv"
+        || slug == "newjeans"
+        || slug == "nmixx"
+        || slug == "oddyouth"
+        || slug == "qwer"
+        || slug == "redvelvet"
+        || slug == "rescene"
+        || slug == "saymyname"
+        || slug == "stayc"
+        || slug == "triples"
+        || slug == "tuide"
+        || slug == "twice"
+        || slug == "unchild"
+        || slug == "uspeer"
+        || slug == "vvup"
+        || slug == "youngposse"
+}
+
+pub fn check_icon(slug: str) fails { board.Failure } {
+    if slug.is_empty() {
+        return
+    }
+    if !is_known_icon(slug) {
+        fail .Invalid("Unknown icon.")
+    }
+}

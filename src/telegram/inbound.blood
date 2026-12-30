@@ -1,0 +1,442 @@
+/// Chat messages become posts.
+namespace telegram
+
+const MAX_CHAT_NAME: u64 = 64
+const MAX_TGS_JSON: u64 = 2_097_152
+const TGS_MS: u64 = 15_000
+const TGS_CONVERTER: str = "lottieconverter"
+
+/// What a message says. The text is kept without marks too, because they can push it over the limit.
+priv struct Content {
+    formatted: str,
+    plain: str,
+    uploads: Vec<posting.Upload>,
+    /// Lines about files that stayed in the chat.
+    notes: Vec<str>,
+    sticker_id: str,
+}
+
+priv fn Content.is_empty(c: Content) -> bool {
+    c.formatted.is_empty() && c.uploads.is_empty() && c.notes.is_empty() && c.sticker_id.is_empty()
+}
+
+priv fn Content.add(mut c: Content, formatted: str, plain: str) {
+    if plain.is_empty() { return }
+    if !c.plain.is_empty() {
+        c.formatted.push("\n")
+        c.plain.push("\n")
+    }
+    c.formatted.push(formatted)
+    c.plain.push(plain)
+}
+
+/// A body within the board limits. The marks go first, and only then the end is cut.
+priv fn Content.body(c: Content, prefix: str) -> str {
+    let body = posts.normalize_body("$prefix${c.formatted}")
+    let fits = try posts.check_text(false, "", body, 1)
+    if fits is .Err(_) { body = posts.fit_body("$prefix${c.plain}", []) }
+    if c.notes.is_empty() { body } else { posts.fit_body(body, c.notes.view_of()) }
+}
+
+/// Publishes one message or one album. True when a post was created, which also clears the inbox rows.
+priv fn publish(cfg: config.Config, rows: [store.InboxRow]) -> bool
+    needs {
+        Api, sql.Db, store.Changes, live.Hub, media.Library, std.sys.Random, std.sys.Fs,
+        std.sys.Stdio, identity.IdentityFfi, curl.CurlFfi,
+    }
+    fails { Error, sql.Error, board.Failure }
+{
+    // The row knows the current chat id even after the group became a supergroup.
+    if rows.len() == 0 { return false }
+    let chat_id = rows[0].chat_id
+    let messages: Vec<Message> = []
+    let update_ids: Vec<i64> = []
+    for row in rows {
+        update_ids.push(row.update_id)
+        let u = decode<Update>(row.payload)?
+        if u.message_reaction is .Some(r) {
+            receive_reactions(cfg, chat_id, r, false)?
+            return false
+        }
+        if u.message_reaction_count is .Some(r) {
+            receive_reactions(cfg, chat_id, r, true)?
+            return false
+        }
+        if u.message is .Some(m) { messages.push(m.clone()) }
+    }
+    if messages.is_empty() { return false }
+    let first = messages[0].clone()
+    if first.sender().is_none() { return false }
+    let command = Command { name: "", argument: "" }
+    if first.forward_origin.is_none() {
+        let bot_name = if Api.me() is .Some(me) { me.username.clone() } else { "" }
+        command = first.command(bot_name)
+        if command.name == "/link" {
+            link(cfg, chat_id, first, command.argument)?
+            return false
+        }
+        if command.name == "/nick" || (command.name == "/start" && first.chat.kind == "private") {
+            set_nick(cfg, chat_id, first, command.argument)?
+            return false
+        }
+        if command.name == "/icon" {
+            set_icon(cfg, chat_id, first, command.argument)?
+            return false
+        }
+        if command.name != "/thread" && is_foreign_command(first) { return false }
+    }
+    let own_thread = command.name == "/thread"
+    let .Some(route) = store.route_by_chat(chat_id, first.topic())? else { return false }
+    let settings = store.load_settings()?
+    if !route.to_board || (route.board == posts.ROOMS_SLUG && !settings.rooms) { return false }
+    let dir = "${cfg.data_dir}/tmp/chat"
+    for b in std.sys.Random.bytes(8) catch { _ => fail board.Failure.Internal("no random bytes") } { dir.push("-$b") }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail board.Failure.Internal("make a directory for chat files") }
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    if !own_thread {
+        let c = content(messages.view_of(), route.media, settings, dir)?
+        if c.is_empty() { return false }
+        return create(cfg, chat_id, route, messages.view_of(), update_ids, c, settings)?
+    }
+
+    // Nobody would notice a refused command without an answer in the chat.
+    let subject = posts.cut_subject(posts.normalize_line(command.argument))
+    let refusal = if route.dedicated != 0 {
+        "You can create threads in the General chat."
+    } else if !route.new_threads {
+        "Creating threads from the chat is off."
+    } else if subject.is_empty() {
+        "Write a subject: /thread Subject. The thread text starts on a new line."
+    } else {
+        ""
+    }
+    if !refusal.is_empty() {
+        say(chat_id, first, refusal)
+        return false
+    }
+    messages[0] = first.without_first_line()
+    let c = content(messages.view_of(), route.media, settings, dir)?
+    if c.is_empty() { c.add(subject, subject) }
+    let n = draft(cfg, chat_id, route, messages.view_of(), update_ids, settings)?
+    n.subject = subject
+    if n.telegram is .Some(origin) {
+        let mine = origin.clone()
+        mine.own_thread = true
+        n.telegram = .Some(mine)
+    }
+    let created = save(move n, c, forward_prefix(first, route.show_names)) catch {
+        board.Failure.TooFast { seconds } => {
+            say(chat_id, first, "The thread was not created. Too fast. Wait $seconds s.")
+            return false
+        },
+        _ => ?,
+    }
+    say(chat_id, first, "Thread created: ${cfg.origin}${created.path()}\nTo write in it, reply to the message with the command.")
+    true
+}
+
+/// Commands for other bots are not posts. The board has its own /roll and /flip.
+priv fn is_foreign_command(m: Message) -> bool {
+    let .Some(e) = m.entities.get_view(0) else { return false }
+    e.kind == "bot_command" && e.offset == 0 && !m.text.starts_with("/roll ") && !m.text.starts_with("/flip ")
+}
+
+priv fn create(cfg: config.Config, chat_id: i64, route: store.ChatRoute, messages: [Message], update_ids: [i64], c: Content, settings: store.Settings) -> bool
+    needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Random, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let first = messages[0].clone()
+    let (thread_id, answered) = destination(cfg, chat_id, route, first, settings)?
+    let n = draft(cfg, chat_id, route, messages, update_ids, settings)?
+    n.thread_id = thread_id
+    let gone = route.dedicated != 0
+    let _ = save(move n, c, "${reply_prefix(answered, first)}${forward_prefix(first, route.show_names)}") catch {
+        // The topic outlives its thread, so its messages have nowhere to go.
+        board.Failure.NotFound if gone => return false,
+        board.Failure.Invalid(_) if gone => return false,
+        board.Failure.Limit { .. } if gone => return false,
+        _ => ?,
+    }
+    true
+}
+
+/// A post with everything but its text and thread.
+priv fn draft(cfg: config.Config, chat_id: i64, route: store.ChatRoute, messages: [Message], update_ids: [i64], settings: store.Settings) -> store.NewPost
+    needs { sql.Db, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let first = messages[0].clone()
+    let .Some((sender_id, sender_name)) = first.sender() else { fail board.Failure.NotFound }
+    let actor = actor_of(cfg, sender_id)?
+    let message_ids: Vec<i64> = []
+    for m in messages { message_ids.push(m.message_id) }
+    let nick = if settings.names || settings.icons { store.nick(actor)? } else { store.Nick {} }
+    let signed = settings.names && !(nick.name.is_empty() && nick.tripcode.is_empty())
+    store.NewPost {
+        board: route.board.clone(),
+        thread_id: 0,
+        subject: "",
+        body: "",
+        sage: false,
+        sticky: false,
+        capcode: false,
+        author: if signed { nick.name.clone() } else if route.show_names { posts.take_chars(posts.normalize_line(sender_name), MAX_CHAT_NAME) } else { "" },
+        tripcode: if signed { nick.tripcode.clone() } else { "" },
+        icon: if settings.icons { nick.icon.clone() } else { "" },
+        sticker_id: "",
+        files: [],
+        actor,
+        poster: [],
+        staff: .None,
+        telegram: .Some(store.TelegramOrigin {
+            topic_id: first.topic(),
+            dedicated: route.dedicated != 0,
+            chat_id,
+            message_ids,
+            update_ids: update_ids.to_vec(),
+            own_thread: false,
+        }),
+        poll: .None,
+        pass_optional: false,
+    }
+}
+
+/// Replaces every refused file with a note, so the rest of the message still gets through.
+priv fn save(move n: store.NewPost, c: Content, prefix: str) -> markup.PostLink
+    needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Random }
+    fails { sql.Error, board.Failure }
+{
+    n.body = c.body(prefix)
+    n.sticker_id = c.sticker_id.clone()
+    posting.create_from_chat(n, c.uploads.view_of(), |name: str, e: board.Failure| match e {
+        .Invalid(_) | .Limit { .. } => Option<str>.Some(file_note(name, failure_text(e))),
+        _ => Option<str>.None,
+    })?
+}
+
+/// The thread for a message and the post it answers, or 0. It goes to the shared thread or to the thread it answers.
+priv fn destination(cfg: config.Config, chat_id: i64, route: store.ChatRoute, m: Message, settings: store.Settings) -> (i64, i64)
+    needs { sql.Db, store.Changes }
+    fails { sql.Error, board.Failure }
+{
+    let answered: i64 = 0
+    if m.reply_to_message is .Some(r) {
+        // Every message of a topic formally replies to the one that opened it.
+        if r.message_id != m.topic() {
+            if store.post_by_message(chat_id, r.message_id)? is .Some(post) {
+                if post.board == route.board {
+                    answered = post.post_id
+                    if route.dedicated == 0 && follows(cfg, route, post.thread_id, settings)? {
+                        return (post.thread_id, answered)
+                    }
+                }
+            }
+        }
+    }
+    let thread_id = if route.dedicated != 0 { route.dedicated } else { store.chat_thread(route.board)? }
+    (thread_id, answered)
+}
+
+/// Picks the threads whose new posts the chat also sees. The talk about any other post goes on in the shared thread.
+priv fn follows(cfg: config.Config, route: store.ChatRoute, thread_id: i64, settings: store.Settings) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(t) = store.thread_info(thread_id, settings.mask_mentions)? else { return false }
+    if t.locked || t.archived || t.topic || route.thread_id == .Some(thread_id) { return false }
+    if route.to_chat == "all" { return true }
+    let .Some(op) = store.post(thread_id, settings, cfg.timezone)? else { return false }
+    op.source == posts.SOURCE_TELEGRAM
+}
+
+priv fn reply_prefix(answered: i64, m: Message) -> str {
+    if answered == 0 { return "" }
+    let out = ">>$answered\n"
+    if m.quote is .Some(q) {
+        if q.is_manual { out.push(">${std.text.replace(q.text, "\n", "\n>")}\n") }
+    }
+    out
+}
+
+priv fn forward_prefix(m: Message, show_names: bool) -> str {
+    let .Some(f) = m.forward_origin else { return "" }
+    let label = ""
+    let address = ""
+    match f.kind {
+        "channel" => if f.chat is .Some(c) {
+            label = posts.normalize_line(c.title)
+            if !c.username.is_empty() && f.message_id > 0 { address = " https://t.me/${c.username}/${f.message_id}" }
+        },
+        "chat" => if f.sender_chat is .Some(c) { label = posts.normalize_line(c.title) },
+        "user" => if f.sender_user is .Some(u) {
+            label = posts.normalize_line(u.display_name())
+            if !show_names && !u.is_bot { label = mask_name(label) }
+        },
+        "hidden_user" => {
+            label = posts.normalize_line(f.sender_user_name)
+            if !show_names { label = mask_name(label) }
+        },
+        _ => {},
+    }
+    // A name must not become a link to a post.
+    label = std.text.replace(label, ">>", "> >")
+    if label.is_empty() { "[Forwarded]\n" } else { "[Forwarded from $label]$address\n" }
+}
+
+/// "Alexander Li" becomes "Al******r L*".
+priv fn mask_name(name: str) -> str {
+    let words: Vec<str> = []
+    for w in name.split(" ") {
+        let n = posts.char_count(w)
+        if n == 0 { continue }
+        let shown: u64 = if n > 3 { 2 } else if n > 1 { 1 } else { 0 }
+        let out = posts.take_chars(w, shown)
+        let i: u64 = 0
+        for c in w.chars() {
+            if i >= shown {
+                if n > 3 && i == n - 1 { std.text.push_scalar(mut out, c) } else { out.push("*") }
+            }
+            i += 1
+        }
+        words.push(out)
+    }
+    std.text.join(words, " ")
+}
+
+priv fn file_note(name: str, reason: str) -> str {
+    posts.normalize_line("[File $name stayed in the chat. $reason]")
+}
+
+/// Tells whether a file of this kind stays on its side of the bridge.
+priv fn skips(media_kind: str, image: bool) -> bool {
+    media_kind == "none" || (media_kind == "images" && !image)
+}
+
+/// Collects the text, the files and the known pack sticker of a message or an album.
+priv fn content(messages: [Message], allowed: str, settings: store.Settings, dir: str) -> Content
+    needs { Api, sql.Db, std.sys.Fs, std.sys.Stdio, curl.CurlFfi }
+    fails { Error, sql.Error, board.Failure }
+{
+    let c = Content { formatted: "", plain: "", uploads: [], notes: [], sticker_id: "" }
+    for m in messages {
+        c.add(to_markup(m.text, m.entities.view_of()), m.text)
+        c.add(to_markup(m.caption, m.caption_entities.view_of()), m.caption)
+        if m.poll is .Some(p) {
+            let line = "Poll: ${p.question}"
+            for o in p.options { line.push("\n• ${o.text}") }
+            c.add(line, line)
+        }
+        if m.dice is .Some(d) {
+            let line = "${d.emoji} ${d.value}"
+            c.add(line, line)
+        }
+        if m.sticker is .Some(st) {
+            if !add_sticker(mut c, st, allowed, m.has_media_spoiler, settings, dir)? {
+                let text = if st.emoji.is_empty() { "[Sticker]" } else { st.emoji.clone() }
+                c.add(text, text)
+            }
+            continue
+        }
+        let .Some((file, name)) = m.file() else { continue }
+        if skips(allowed, m.is_image()) {
+            let line = file_note(name, "The bridge does not send such files.")
+            c.add(line, line)
+            continue
+        }
+        fetch(mut c, name, m.has_media_spoiler, file.file_id, settings.telegram_max_file_mb, dir)?
+    }
+    c
+}
+
+/// Downloads a file, or notes why it stayed in the chat.
+priv fn fetch(mut c: Content, name: str, spoiler: bool, file_id: str, max_mb: i64, dir: str) needs { Api } fails { Error } {
+    let path = Api.download(file_id, max_mb, "$dir/${c.uploads.len()}") catch {
+        Error.TooLarge { max_mb: most } => {
+            c.notes.push(file_note(name, "The file is larger than $most MB."))
+            return
+        },
+        e => {
+            if !refused(e) { fail e }
+            c.notes.push(file_note(name, "Telegram does not give bots files this large."))
+            return
+        },
+    }
+    c.uploads.push(posting.Upload { name: name.clone(), spoiler, path })
+}
+
+/// False when the sticker can only be shown as its emoji.
+priv fn add_sticker(mut c: Content, st: Media, allowed: str, spoiler: bool, settings: store.Settings, dir: str) -> bool
+    needs { Api, sql.Db, std.sys.Fs, std.sys.Stdio, curl.CurlFfi }
+    fails { Error, sql.Error, board.Failure }
+{
+    let max_mb = settings.telegram_max_file_mb
+    if st.is_video {
+        if skips(allowed, false) { return false }
+        fetch(mut c, "sticker.webm", spoiler, st.file_id, max_mb, dir)?
+        return true
+    }
+    if skips(allowed, true) { return false }
+    if !st.is_animated {
+        // New posts use the selected pack only.
+        if !c.sticker_id.is_empty() || !settings.stickers || settings.sticker_pack.is_empty() { return false }
+        let .Some(known) = store.sticker(st.file_unique_id)? else { return false }
+        if known.pack != settings.sticker_pack { return false }
+        c.sticker_id = st.file_unique_id.clone()
+        return true
+    }
+    let failure: Option<board.Failure> = .None
+    let raw = Api.read_sticker(st.file_id)?
+    match try convert_tgs(raw.view_of(), dir) {
+        .Ok(path) => {
+            c.uploads.push(posting.Upload { name: "sticker.gif", spoiler, path })
+            return true
+        },
+        .Err(e) => {
+            log("WARN", "convert a sticker", failure_text(e))
+            failure = .Some(e)
+        },
+    }
+    let .Some(thumb) = st.thumbnail else {
+        if failure is .Some(e) { fail e.clone() }
+        return false
+    }
+    fetch(mut c, "sticker.webp", spoiler, thumb.file_id, max_mb, dir)?
+    true
+}
+
+/// Turns a packed animation into a GIF with an external program and returns the path. An album holds at most one sticker.
+priv fn convert_tgs(packed: [u8], dir: str) -> str needs { std.sys.Fs, curl.CurlFfi } fails { board.Failure } {
+    let json = std.compress.gzip.decompress(packed, MAX_TGS_JSON) catch { _ => fail .Internal("unpack a sticker") }
+    std.sys.Fs.write("$dir/in.json", json) catch { _ => fail .Internal("write a sticker") }
+    let _ = media.run_tool(TGS_CONVERTER, ["in.json", "out.gif", "gif", "256x256"], dir, "", TGS_MS) catch { _ => fail .Internal("the sticker converter failed") }
+    "$dir/out.gif"
+}
+
+priv fn receive_reactions(cfg: config.Config, chat_id: i64, r: ReactionUpdate, anonymous: bool)
+    needs { sql.Db, store.Changes, live.Hub, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let counts: Vec<(str, i64)> = []
+    if anonymous {
+        for c in r.reactions { count(mut counts, c.reaction.symbol(), clamp_i64(c.total_count, 0, 1_000_000)) }
+        return posting.chat_reactions(chat_id, r.message_id, [], counts)?
+    }
+    let who: i64 = if r.actor_chat is .Some(c) {
+        c.id
+    } else if r.user is .Some(u) {
+        if u.is_bot { return }
+        u.id
+    } else {
+        return
+    }
+    for e in r.new_reaction { count(mut counts, e.symbol(), 1) }
+    posting.chat_reactions(chat_id, r.message_id, actor_of(cfg, who)?, counts)?
+}
+
+priv fn count(mut counts: Vec<(str, i64)>, symbol: str, n: i64) {
+    for i in 0..counts.len() {
+        let (known, total) = counts[i].clone()
+        if known == symbol {
+            counts[i] = (known, total + n)
+            return
+        }
+    }
+    counts.push((symbol.clone(), n))
+}

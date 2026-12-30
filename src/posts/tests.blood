@@ -1,0 +1,188 @@
+/// Tests for posting text normalization, polls, board validation, URLs and rule checks.
+namespace posts
+
+priv fn base_post() -> PostInput {
+    PostInput {
+        board: "kpop"
+        thread_id: 0
+        subject: "Subject"
+        body: "Hello"
+        icon: ""
+        sticker_id: ""
+        sticker_active: false
+        from_telegram: false
+        staff_role: .Visitor
+        uploads: []
+    }
+}
+
+test "normalize body line and split name" {
+    assert normalize_body("  hello\r\nworld\x00!\t ") == "hello\nworld!"
+    assert normalize_body("\rsolo\rreturn") == "soloreturn"
+    assert normalize_line("  foo\u{00A0}\u{3000}bar\n\tbaz  ") == "foo bar baz"
+    assert normalize_body("\u{00A0}hi\u{3000}") == "\u{00A0}hi\u{3000}"
+    assert trim_unicode_space("\u{00A0}hi\u{3000}") == "hi"
+
+    let name_res = try { split_name("  \u{202E}Alice\u{200E} #secret#2 ")? }
+    assert name_res is .Ok(_)
+    if name_res is .Ok(parts) {
+        assert parts.name == "Alice"
+        assert parts.password == "secret#2"
+    }
+
+    let long_name = std.text.repeat("a", MAX_NAME + 1)
+    let long_res = try { split_name(long_name)? }
+    assert long_res is .Err(_)
+    if long_res is .Err(err) {
+        assert err is .Limit { format: "The name is longer than %d characters.", .. }
+    }
+}
+
+test "fit body preserves file notes within line and char limits" {
+    let notes: Vec<str> = ["note1", "note2"]
+    let fitted = fit_body("line1\nline2\nline3", notes.view_of())
+    assert fitted == "line1\nline2\nline3\nnote1\nnote2"
+
+    let many_notes = Vec.filled(MAX_LINES, "n")
+    let collapsed = fit_body("a\nb\nc", many_notes.view_of())
+    assert collapsed.starts_with("a b c\n")
+    assert char_count(collapsed) <= MAX_BODY
+}
+
+test "poll parsing and percent rounding" {
+    let parsed_res = try { parse_poll("Top\n#POLL Best? | One | Two\nEnd")? }
+    assert parsed_res is .Ok(_)
+    if parsed_res is .Ok(parsed) {
+        assert parsed.body == "Top\nEnd"
+        assert parsed.poll is .Some(_)
+        if parsed.poll is .Some(p) {
+            assert p.question == "Best?"
+            assert p.options.len() == 2
+        }
+    }
+
+    let non_poll = try { parse_poll("#polling is text")? }
+    assert non_poll is .Ok(_)
+    if non_poll is .Ok(np) {
+        assert np.body == "#polling is text"
+        assert np.poll.is_none()
+    }
+
+    assert (try { parse_poll("#poll Q? | A |  ")? }).is_err()
+    assert (try { parse_poll("#poll Q? | A")? }).is_err()
+    assert (try { parse_poll("#poll A? | 1 | 2\n#poll B? | 3 | 4")? }).is_err()
+
+    assert poll_percent(0, 0) == 0
+    assert poll_percent(1, 3) == 33
+    assert poll_percent(2, 3) == 67
+}
+
+test "board validation and role checks" {
+    let ok_board = store.Board {
+        slug: "kpop"
+        title: "  K-Pop  "
+        description: "  Music  "
+        position: 0
+        accent: "rose"
+        bump_limit: 500
+        thread_limit: 100
+        max_files: 4
+        nsfw: false
+        read_only: false
+        staff_only: false
+    }
+    let validated = try { validate_board(ok_board)? }
+    assert validated is .Ok(_)
+    if validated is .Ok(b) {
+        assert b.title == "K-Pop"
+        assert b.description == "Music"
+    }
+
+    let reserved = store.Board {
+        slug: "rooms"
+        title: "Rooms"
+        description: ""
+        position: 0
+        accent: "rose"
+        bump_limit: 500
+        thread_limit: 100
+        max_files: 4
+        nsfw: false
+        read_only: false
+        staff_only: false
+    }
+    assert (try { validate_board(reserved)? }).is_err()
+
+    let restricted = store.Board {
+        slug: "mod"
+        title: "Mod"
+        description: ""
+        position: 0
+        accent: "sky"
+        bump_limit: 100
+        thread_limit: 50
+        max_files: 2
+        nsfw: false
+        read_only: true
+        staff_only: true
+    }
+    assert !can_view_board(restricted, .Visitor)
+    assert can_view_board(restricted, .Janitor)
+    assert !can_post_board(restricted, .Janitor)
+    assert can_post_board(restricted, .Moderator)
+}
+
+test "video url checks" {
+    assert (try { media.check_video_url("https://www.tiktok.com/@group/video/123456?t=1", 0)? }).is_ok()
+    assert (try { media.check_video_url("https://vm.tiktok.com/ZM123abc/", 90)? }).is_ok()
+    assert (try { media.check_video_url("https://youtube.com/shorts/dQw4w9WgXcQ", 180)? }).is_ok()
+    assert (try { media.check_video_url("https://youtu.be/dQw4w9WgXcQ", 270)? }).is_ok()
+    assert (try { media.check_video_url("https://x.com/user/web/status/42/video/1", 0)? }).is_ok()
+
+    assert (try { media.check_video_url("https://youtu.be/dQw4w9WgXcQ", 45)? }).is_err()
+    assert (try { media.check_video_url("https://user:pass@youtu.be/dQw4w9WgXcQ", 0)? }).is_err()
+    assert (try { media.check_video_url("https://youtu.be:443/dQw4w9WgXcQ", 0)? }).is_err()
+    assert (try { media.check_video_url("https://127.0.0.1/shorts/dQw4w9WgXcQ", 0)? }).is_err()
+    assert (try { media.check_video_url("https://youtu.be/dQw4w9WgXc%51", 0)? }).is_err()
+}
+
+test "check post order and constraints" {
+    let settings = store.Settings {}
+    settings.polls = true
+    settings.url_uploads = true
+
+    // Poll-only post passes check_text before parse_poll empties body.
+    let poll_post = base_post()
+    poll_post.body = "#poll Favorite? | A | B"
+    let prepared = try { check_post(poll_post, .Some(4), settings)? }
+    assert prepared is .Ok(_)
+    if prepared is .Ok(res) {
+        assert res.body.is_empty()
+        assert res.poll.is_some()
+    }
+
+    // Sticker counts as media for empty-body check, and telegram bypasses disabled stickers and closed posting.
+    let closed = store.Settings {}
+    closed.posting = false
+    closed.stickers = false
+    let tg = base_post()
+    tg.body = ""
+    tg.sticker_id = "st_1234"
+    tg.sticker_active = true
+    tg.from_telegram = true
+    assert (try { check_post(tg, .Some(0), closed)? }).is_ok()
+
+    let web_closed = base_post()
+    assert (try { check_post(web_closed, .Some(4), closed)? }).is_err()
+    web_closed.staff_role = .Janitor
+    assert (try { check_post(web_closed, .Some(4), closed)? }).is_ok()
+
+    // Per-board max_files applies only when board_max_files is Some.
+    let too_many = base_post()
+    too_many.uploads = [
+        Upload { name: "a.png", url: "", rotate: 0 }
+        Upload { name: "b.png", url: "", rotate: 0 }
+    ]
+    assert (try { check_post(too_many, .Some(1), settings)? }).is_err()
+    assert (try { check_post(too_many, .None, settings)? }).is_ok()
+}

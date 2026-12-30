@@ -1,0 +1,759 @@
+namespace assets
+
+pub const ROUTE_STATIC: u32 = 10u32
+pub const ROUTE_STATIC_JS: u32 = 11u32
+pub const ROUTE_STATIC_ICON: u32 = 12u32
+pub const ROUTE_ROBOTS: u32 = 13u32
+pub const ROUTE_FAVICON: u32 = 14u32
+pub const ROUTE_MEDIA: u32 = 15u32
+pub const ROUTE_THUMB: u32 = 16u32
+pub const ROUTE_STICKER: u32 = 17u32
+pub const ROUTE_RELEASE_COVER: u32 = 18u32
+
+priv const STATIC_DIR: str = "static"
+priv const ICONS_DIR: str = "static/icons"
+priv const MEDIA_CSP: str = "default-src 'none'; sandbox"
+priv const CACHE_IMMUTABLE: str = "public, max-age=31536000, immutable"
+priv const CACHE_DAY: str = "public, max-age=86400"
+priv const CACHE_HOUR: str = "public, max-age=3600"
+priv const CDN_CACHE_MEDIA: str = "public, max-age=600"
+priv const MAX_RANGE_BYTES: u64 = 1_048_576u64
+// A part over the 256 KiB stream queue would close the connection.
+priv const PART_BYTES: u64 = 65_536
+priv const MAX_ICON_BYTES: u64 = 1_048_576u64
+priv const READ_INIT_CAP: u64 = 65_536u64
+
+/// Precomputed asset URLs and icon ETags so requests never re-hash static files.
+pub struct AssetIndex {
+    pub css_url: str,
+    pub js_url: str,
+    pub icon_url: str,
+    priv icon_etags: std.SecureMap<str, str>,
+}
+
+priv struct Download {
+    path: std.path.OsPath,
+    at: u64,
+    end: u64,
+}
+
+/// Whole large files on their way to visitors, read in parts so none is held in memory.
+pub shareable service FileReplies {
+    fn start(conn: http.ConnId, path: std.path.OsPath, len: u64);
+    fn next_part(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep;
+    fn done(conn: http.ConnId);
+}
+
+priv fn new_downloads() -> std.sync.Mutex<Map<u64, Download>> {
+    std.sync.Mutex.new(Map.new())
+}
+
+pub layer FileReplies.Memory: FileReplies needs { std.sys.Fs } {
+    let downloads: std.sync.Mutex<Map<u64, Download>> = new_downloads()
+
+    fn start(conn: http.ConnId, path: std.path.OsPath, len: u64) {
+        downloads.with(|mut all: Map<u64, Download>| { all.insert(conn.raw(), Download { path: path.clone(), at: 0, end: len }) })
+    }
+    fn next_part(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let found = downloads.with(|mut all: Map<u64, Download>| {
+            let d = all.get_cloned(conn.raw())
+            if d is .Some(now) {
+                all.insert(conn.raw(), Download { path: now.path.clone(), at: now.at + PART_BYTES, end: now.end })
+            }
+            d
+        })
+        let .Some(d) = found else { return .Abort }
+        let n = if d.end - d.at < PART_BYTES { d.end - d.at } else { PART_BYTES }
+        // Opened again for each part, so a visitor who disappears leaves no open file.
+        let fd = std.sys.Fs.open_os(d.path, std.sys.OpenHow.ReadNonBlockNoFollow) catch { _ => return .Abort }
+        defer std.sys.Fs.close_quiet(move fd)
+        let .Some(data) = read_exact_range(fd, d.at, n) else { return .Abort }
+        out.push_bytes(data.view_of())
+        if d.at + n == d.end { .Done } else { .More }
+    }
+    fn done(conn: http.ConnId) {
+        downloads.with(|mut all: Map<u64, Download>| { let _ = all.remove(conn.raw()) })
+    }
+}
+
+/// A reply whose body `FileReplies.start` took over goes out in parts, anything else as it is.
+pub fn send(req: http.Request, move resp: http.Response) -> http.Outcome {
+    if !(req.head.method is .Get) || !(resp.body is .SizedEmpty(_)) { return .Reply(move resp) }
+    let head = http.ResponseHead.new(resp.status)
+    let lines = "Content-Type: ${resp.content_type}\r\n${resp.headers}"
+    for line in lines.split("\r\n") {
+        let at = line.find(":") catch { _ => continue }
+        let value = line[at + 1..line.len()].trim().clone()
+        if (try head.clone().with_header(line[0..at].clone(), value)) is .Ok(next) { head = next }
+    }
+    .Pull { head, flight: http.FlightId.new() }
+}
+
+/// Loads static asset URLs and icon ETags once at startup.
+pub fn load_index() -> AssetIndex needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let icon_etags: std.SecureMap<str, str> = std.SecureMap.new()?
+    match try std.sys.Fs.list(ICONS_DIR) {
+        .Ok(entries) => {
+            for e in entries {
+                let name = e.name.clone()
+                if name.is_empty() || name.starts_with(".") { continue }
+                let root = std.path.OsPath.from_str(ICONS_DIR)
+                if open_under_root(root, [name.clone()]) is .Some((fd, stat)) {
+                    if stat.len <= MAX_ICON_BYTES {
+                        if read_exact_range(fd, 0u64, stat.len) is .Some(buf) {
+                            let digest: [u8; 32] = std.crypto.sha256(buf.view_of())
+                            icon_etags.insert(name, "\"${hex_prefix(digest, 16u64)}\"")
+                        }
+                    }
+                    std.sys.Fs.close_quiet(move fd)
+                }
+            }
+        },
+        .Err(_) => {},
+    }
+    AssetIndex {
+        css_url: compute_asset_url("app.css"),
+        js_url: compute_script_url(),
+        icon_url: compute_asset_url("icon.svg"),
+        icon_etags,
+    }
+}
+
+priv fn compute_asset_url(name: str) -> str needs { std.sys.Fs } {
+    let .Some(clean) = decode_single_segment(name) else { return "/static/" }
+    let root = std.path.OsPath.from_str(STATIC_DIR)
+    let .Some((fd, stat)) = open_under_root(root, [clean.clone()]) else {
+        return "/static/${clean}"
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    if stat.len > MAX_ICON_BYTES {
+        return "/static/${clean}"
+    }
+    let .Some(data) = read_exact_range(fd, 0u64, stat.len) else {
+        return "/static/${clean}"
+    }
+    let digest: [u8; 32] = std.crypto.sha256(data.view_of())
+    "/static/${clean}?v=${hex_prefix(digest, 6u64)}"
+}
+
+/// Computes `/static/js/<12 hex>/app.js`.
+priv fn compute_script_url() -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    match try std.sys.Fs.list(STATIC_DIR) {
+        .Ok(entries) => {
+            for e in entries {
+                if e.name.ends_with(".js") {
+                    names.push(e.name.clone())
+                }
+            }
+        },
+        .Err(_) => {},
+    }
+    names.sort()
+    let combined = std.bytes.Bytes.with_capacity(65_536u64)
+    let root = std.path.OsPath.from_str(STATIC_DIR)
+    for name in names {
+        if open_under_root(root, [name.clone()]) is .Some((fd, stat)) {
+            if stat.len <= MAX_ICON_BYTES {
+                if read_exact_range(fd, 0u64, stat.len) is .Some(buf) {
+                    combined.push_str("static/")
+                    combined.push_str(name)
+                    combined.push_bytes(buf.view_of())
+                }
+            }
+            std.sys.Fs.close_quiet(move fd)
+        }
+    }
+    let digest: [u8; 32] = std.crypto.sha256(combined.view_of())
+    "/static/js/${hex_prefix(digest, 6u64)}/app.js"
+}
+
+@derive(sql.Row)
+priv struct AliasRow {
+    name: str,
+}
+
+priv fn lookup_media_alias(name: str, thumb: bool) -> Option<str> needs { sql.Db } {
+    let query = if thumb {
+        "SELECT f.sha256 || '.' || f.thumb_ext AS name FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.thumbnail = $1"
+    } else {
+        "SELECT f.sha256 || '.' || f.ext AS name FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.original = $1"
+    }
+    let row = sql.query_opt<AliasRow>(query, [sql.Val.Text(name.clone())]) catch { _ => return .None }
+    match row {
+        .Some(r) => .Some(r.name),
+        .None => .None,
+    }
+}
+
+priv const ROBOTS_BODY: str = "User-agent: *\nDisallow: /posts/\nDisallow: /staff\nDisallow: /captcha/\nDisallow: /events/\nDisallow: /media/yandex/\nDisallow: /*?post=\n\nUser-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: anthropic-ai\nUser-agent: CCBot\nUser-agent: Google-Extended\nUser-agent: Bytespider\nUser-agent: PerplexityBot\nUser-agent: Amazonbot\nDisallow: /\n"
+
+@derive(Copy)
+priv enum EtagMode {
+    Weak,
+    NameStrong,
+    Sha256Prefix16,
+}
+
+priv struct FilePolicy {
+    priv cache_control: str,
+    priv cdn_cache_control: str,
+    priv csp: str,
+    priv etag_mode: EtagMode,
+    priv media_types_only: bool,
+    priv max_bytes: u64,
+}
+
+/// Dispatches static asset, robots, favicon, and stored media routes with cached index and DB alias fallback.
+pub fn handle_with(
+    conn: http.ConnId,
+    req: http.Request,
+    data_dir: str,
+    idx: AssetIndex,
+    releases_enabled: bool,
+) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } {
+    let is_head: bool = match req.head.method {
+        .Get => false,
+        .Head => true,
+        _ => return http.Response.wrong_method("GET, HEAD"),
+    }
+    match req.route_id {
+        ROUTE_STATIC => serve_static(req, is_head, 0u64),
+        ROUTE_STATIC_JS => serve_static(req, is_head, 1u64),
+        ROUTE_STATIC_ICON => serve_icon(req, is_head, idx),
+        ROUTE_ROBOTS => serve_robots(is_head),
+        ROUTE_FAVICON => serve_favicon(idx),
+        ROUTE_MEDIA => serve_stored(conn, req, is_head, data_dir, "media", true, true),
+        ROUTE_THUMB => serve_stored(conn, req, is_head, data_dir, "thumb", false, true),
+        ROUTE_STICKER => serve_sticker(conn, req, is_head, data_dir),
+        ROUTE_RELEASE_COVER => {
+            if !releases_enabled {
+                return status_reply(404u16, is_head)
+            }
+            serve_stored(conn, req, is_head, data_dir, "cover", true, false)
+        },
+        _ => status_reply(404u16, is_head),
+    }
+}
+
+priv fn serve_favicon(idx: AssetIndex) -> http.Response {
+    http.Response.empty(301u16)
+        .with_header("Cache-Control", CACHE_DAY)
+        .with_header("Location", idx.icon_url)
+}
+
+priv fn serve_icon(req: http.Request, is_head: bool, idx: AssetIndex) -> http.Response needs { std.sys.Fs, FileReplies } {
+    let .Some(raw) = req.param(0u64) else { return status_reply(404u16, is_head) }
+    let .Some(name) = decode_single_segment(raw) else { return status_reply(404u16, is_head) }
+    let .Some(etag) = idx.icon_etags.get_cloned_str(name) else { return status_reply(404u16, is_head) }
+    let root = std.path.OsPath.from_str(ICONS_DIR)
+    let policy = FilePolicy {
+        cache_control: CACHE_DAY,
+        cdn_cache_control: "",
+        csp: "",
+        etag_mode: .NameStrong,
+        media_types_only: false,
+        max_bytes: MAX_ICON_BYTES,
+    }
+    serve_file(req, is_head, root, [name.clone()], name, policy, .Some(etag), .None)
+}
+
+priv fn serve_stored(
+    conn: http.ConnId,
+    req: http.Request,
+    is_head: bool,
+    data_dir: str,
+    kind: str,
+    strong: bool,
+    check_alias: bool,
+) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } {
+    let .Some(name) = req.param(0u64) else { return status_reply(404u16, is_head) }
+    if !is_valid_stored_name(name) {
+        return status_reply(404u16, is_head)
+    }
+    if data_dir.is_empty() || std.path.OsPath.from_str(data_dir).has_nul() {
+        return status_reply(404u16, is_head)
+    }
+    let root = std.path.OsPath.from_str(data_dir)
+    let policy = FilePolicy {
+        cache_control: CACHE_IMMUTABLE,
+        cdn_cache_control: CDN_CACHE_MEDIA,
+        csp: MEDIA_CSP,
+        etag_mode: if strong { .NameStrong } else { .Weak },
+        media_types_only: true,
+        max_bytes: std.sys.MAX_FILE_LEN,
+    }
+    let shard: str = name[0u64..2u64].clone()
+    let res = serve_file(req, is_head, root, [kind.clone(), shard, name.clone()], name, policy, .None, .Some(conn))
+    if res.status == 404u16 && check_alias {
+        if lookup_media_alias(name, kind == "thumb") is .Some(alt) {
+            if is_valid_stored_name(alt) {
+                let alt_shard: str = alt[0u64..2u64].clone()
+                return serve_file(req, is_head, root, [kind.clone(), alt_shard, alt.clone()], alt, policy, .None, .Some(conn))
+            }
+        }
+    }
+    res
+}
+
+priv fn serve_sticker(conn: http.ConnId, req: http.Request, is_head: bool, data_dir: str) -> http.Response needs { std.sys.Fs, FileReplies } {
+    let .Some(name) = req.param(0u64) else { return status_reply(404u16, is_head) }
+    if !name.ends_with(".webp") {
+        return status_reply(404u16, is_head)
+    }
+    let id: str = name[0u64..name.len() - 5u64]
+    if !is_valid_sticker_id(id) {
+        return status_reply(404u16, is_head)
+    }
+    if data_dir.is_empty() || std.path.OsPath.from_str(data_dir).has_nul() {
+        return status_reply(404u16, is_head)
+    }
+    let root = std.path.OsPath.from_str(data_dir)
+    let policy = FilePolicy {
+        cache_control: CACHE_IMMUTABLE,
+        cdn_cache_control: CDN_CACHE_MEDIA,
+        csp: MEDIA_CSP,
+        etag_mode: .Weak,
+        media_types_only: true,
+        max_bytes: std.sys.MAX_FILE_LEN,
+    }
+    serve_file(req, is_head, root, ["stickers", name.clone()], name, policy, .None, .Some(conn))
+}
+
+priv fn serve_static(req: http.Request, is_head: bool, param_idx: u64) -> http.Response needs { std.sys.Fs, FileReplies } {
+    let .Some(raw) = req.param(param_idx) else { return status_reply(404u16, is_head) }
+    let .Some(name) = decode_single_segment(raw) else { return status_reply(404u16, is_head) }
+    let root = std.path.OsPath.from_str(STATIC_DIR)
+    let policy = FilePolicy {
+        cache_control: CACHE_IMMUTABLE,
+        cdn_cache_control: "",
+        csp: "",
+        etag_mode: .Weak,
+        media_types_only: false,
+        max_bytes: std.sys.MAX_FILE_LEN,
+    }
+    serve_file(req, is_head, root, [name.clone()], name, policy, .None, .None)
+}
+
+priv fn serve_robots(is_head: bool) -> http.Response {
+    let n: u64 = ROBOTS_BODY.len()
+    let body: http.Body = if is_head { http.Body.SizedEmpty(n) } else { http.Body.Text(ROBOTS_BODY) }
+    http.Response { status: 200u16, content_type: "text/plain; charset=utf-8", headers: "", body }
+        .with_header("Cache-Control", CACHE_HOUR)
+        .with_header("CDN-Cache-Control", CACHE_HOUR)
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn serve_file(
+    req: http.Request,
+    is_head: bool,
+    root: std.path.OsPath,
+    segs: [str],
+    display_name: str,
+    policy: FilePolicy,
+    preset_etag: Option<str>,
+    // Set for uploads, which can be large. The files of the site itself are small.
+    conn: Option<http.ConnId>,
+) -> http.Response needs { std.sys.Fs, FileReplies } {
+    let .Some((fd, stat)) = open_under_root(root, segs) else {
+        return status_reply(404u16, is_head)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let total_len: u64 = stat.len
+    if total_len > policy.max_bytes {
+        return status_reply(413u16, is_head)
+    }
+
+    let cached_body: Option<std.bytes.Bytes> = .None
+    let etag: str = match preset_etag {
+        .Some(t) => t,
+        .None => match policy.etag_mode {
+            .Weak => http.file_etag(total_len, stat.modified),
+            .NameStrong => "\"${display_name}\"",
+            .Sha256Prefix16 => {
+                let .Some(buf) = read_exact_range(fd, 0u64, total_len) else {
+                    return status_reply(500u16, is_head)
+                }
+                let digest: [u8; 32] = std.crypto.sha256(buf.view_of())
+                let tag: str = "\"${hex_prefix(digest, 16u64)}\""
+                cached_body = .Some(move buf)
+                tag
+            },
+        },
+    }
+    let last_modified: str = http.format_date(stat.modified)
+    let rx: [u8] = req.rx.view_of()
+
+    match http.check_conditions(req.wire(), rx, .Some(stat.modified), .Some(etag.clone())) {
+        .PreconditionFailed => return status_reply(412u16, is_head),
+        .NotModified => {
+            let res: http.Response = http.Response.empty(304u16)
+                .with_header("ETag", etag)
+                .with_header("Last-Modified", last_modified)
+                .with_header("Cache-Control", policy.cache_control)
+                .with_header("X-Content-Type-Options", "nosniff")
+            if !policy.cdn_cache_control.is_empty() {
+                res = res.with_header("CDN-Cache-Control", policy.cdn_cache_control)
+            }
+            if !policy.csp.is_empty() {
+                res = res.with_header("Content-Security-Policy", policy.csp)
+            }
+            return res
+        },
+        .Proceed => {},
+    }
+
+    let status: u16 = 200u16
+    let range_opt: Option<http.ByteRange> = .None
+    let offset: u64 = 0u64
+    let len: u64 = total_len
+
+    // RFC 9110 §14.2 defines Range for GET only. A capped 206 reply keeps slow readers from filling the memory.
+    if !is_head && (req.head.header_mask & http.HDR_RANGE) != 0u8 {
+        if req.header("range") is .Some(range_hdr) {
+            let apply_range: bool = if (req.head.header_mask & http.HDR_IF_RANGE) != 0u8 {
+                match req.header("if-range") {
+                    .Some(ir_hdr) => http.if_range_matches(ir_hdr, .Some(stat.modified), .Some(etag.clone())),
+                    .None => false,
+                }
+            } else {
+                true
+            }
+            if apply_range {
+                match http.parse_byte_range(range_hdr, total_len) {
+                    .Satisfied(br) => {
+                        let capped_end = if br.len() > MAX_RANGE_BYTES { br.start + MAX_RANGE_BYTES } else { br.end }
+                        let capped = http.ByteRange { start: br.start, end: capped_end }
+                        status = 206u16
+                        range_opt = .Some(capped)
+                        offset = capped.start
+                        len = capped.len()
+                    },
+                    .Unsatisfiable => {
+                        return status_reply(416u16, is_head)
+                            .with_header("Content-Range", "bytes */${total_len}")
+                    },
+                    .None | .Ignore => {},
+                }
+            }
+        }
+    }
+
+    let whole = conn is .Some(_) && !is_head && range_opt is .None && len > MAX_RANGE_BYTES
+    if whole && conn is .Some(c) {
+        let path = root.clone()
+        for seg in segs { path = path.join_str(seg) }
+        FileReplies.start(c, path, total_len)
+    }
+
+    let content_type: str = content_type_for(display_name, policy.media_types_only, fd, total_len, cached_body)
+    let body: http.Body = if len == 0u64 {
+        http.Body.Empty
+    } else if is_head || whole {
+        http.Body.SizedEmpty(len)
+    } else {
+        match move cached_body {
+            .Some(buf) => {
+                if offset == 0u64 && len == total_len {
+                    http.Body.Bytes(std.bytes.Bytes.into_vec(move buf))
+                } else {
+                    let bv: [u8] = buf.view_of()
+                    let slice = std.bytes.Bytes.with_capacity(len)
+                    slice.push_bytes(bv[offset..offset + len])
+                    http.Body.Bytes(std.bytes.Bytes.into_vec(move slice))
+                }
+            },
+            .None => {
+                let .Some(buf) = read_exact_range(fd, offset, len) else {
+                    return status_reply(500u16, is_head)
+                }
+                http.Body.Bytes(std.bytes.Bytes.into_vec(move buf))
+            },
+        }
+    }
+
+    let res: http.Response = http.Response { status, content_type, headers: "", body }
+        .with_header("Accept-Ranges", "bytes")
+        .with_header("ETag", etag)
+        .with_header("Last-Modified", last_modified)
+        .with_header("Cache-Control", policy.cache_control)
+        .with_header("X-Content-Type-Options", "nosniff")
+    if !policy.cdn_cache_control.is_empty() {
+        res = res.with_header("CDN-Cache-Control", policy.cdn_cache_control)
+    }
+    if !policy.csp.is_empty() {
+        res = res.with_header("Content-Security-Policy", policy.csp)
+    }
+    if range_opt is .Some(r) {
+        res = res.with_header("Content-Range", "bytes ${r.start}-${r.end - 1u64}/${total_len}")
+    }
+    res
+}
+
+priv fn open_under_root(root: std.path.OsPath, segs: [str]) -> Option<(std.os.Fd, std.sys.Stat)> needs { std.sys.Fs } {
+    if root.is_empty() || root.has_nul() || segs.len() == 0u64 {
+        return .None
+    }
+    let root_st: std.sys.Stat = try {
+        std.sys.Fs.stat_os(root)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if !(root_st.kind is .Dir) { return .None }
+
+    let cur: std.path.OsPath = root.clone()
+    let last_idx: u64 = segs.len() - 1u64
+    for i in 0u64..last_idx {
+        cur = cur.join_str(segs[i])
+        let st: std.sys.Stat = try {
+            std.sys.Fs.stat_os(cur)?
+        } catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        // Reject symlinks and non-directories at every intermediate path step.
+        if !(st.kind is .Dir) { return .None }
+    }
+
+    let leaf: std.path.OsPath = cur.join_str(segs[last_idx])
+    let pre_st: std.sys.Stat = try {
+        std.sys.Fs.stat_os(leaf)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if !(pre_st.kind is .File) { return .None }
+
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_os(leaf, std.sys.OpenHow.ReadNonBlockNoFollow)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let fd_st: std.sys.Stat = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            return .None
+        },
+    }
+    if !(fd_st.kind is .File) || !file_ids_match(pre_st, fd_st) {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    .Some((move fd, fd_st))
+}
+
+priv fn file_ids_match(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    match (a.file_id(), b.file_id()) {
+        (.Some(aid), .Some(bid)) => aid == bid,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+priv fn read_exact_range(fd: std.os.Fd, offset: u64, len: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    if offset > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - offset {
+        return .None
+    }
+    let cap: u64 = if len < READ_INIT_CAP { len } else { READ_INIT_CAP }
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    let got: u64 = 0u64
+    while got < len {
+        let want: u64 = len - got
+        let n: u64 = try {
+            std.sys.Fs.read_at(fd, offset + got, want, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if n == 0u64 || n > want {
+            return .None
+        }
+        got += n
+    }
+    .Some(move buf)
+}
+
+priv fn content_type_for(
+    name: str,
+    media_types_only: bool,
+    fd: std.os.Fd,
+    total_len: u64,
+    cached: Option<std.bytes.Bytes>,
+) -> str needs { std.sys.Fs } {
+    if media_types_only {
+        return match media_mime(name) {
+            .Some(ct) => ct,
+            .None => "application/octet-stream",
+        }
+    }
+    let ext: str = file_ext_lower(name)
+    match ext {
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "txt" => "text/plain; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "ogg" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        _ => match std.mime.from_path(name) {
+            .Some(m) => {
+                if m.starts_with("text/") && !m.contains(";") {
+                    "${m}; charset=utf-8"
+                } else {
+                    m
+                }
+            },
+            .None => sniff_from_file(fd, total_len, cached),
+        },
+    }
+}
+
+priv fn sniff_from_file(
+    fd: std.os.Fd,
+    total_len: u64,
+    cached: Option<std.bytes.Bytes>,
+) -> str needs { std.sys.Fs } {
+    if total_len == 0u64 {
+        return std.mime.sniff(b"")
+    }
+    let want: u64 = if total_len < 513u64 { total_len } else { 513u64 }
+    match cached {
+        .Some(buf) => {
+            let bv: [u8] = buf.view_of()
+            let n: u64 = if bv.len() < want { bv.len() } else { want }
+            std.mime.sniff(bv[0u64..n])
+        },
+        .None => match read_exact_range(fd, 0u64, want) {
+            .Some(prefix) => std.mime.sniff(prefix.view_of()),
+            .None => "application/octet-stream",
+        },
+    }
+}
+
+priv fn media_mime(name: str) -> Option<str> {
+    match file_ext_lower(name) {
+        "jpg" => .Some("image/jpeg"),
+        "png" => .Some("image/png"),
+        "gif" => .Some("image/gif"),
+        "webp" => .Some("image/webp"),
+        "mp4" => .Some("video/mp4"),
+        "webm" => .Some("video/webm"),
+        "ogg" => .Some("audio/ogg"),
+        "mp3" => .Some("audio/mpeg"),
+        _ => .None,
+    }
+}
+
+priv fn file_ext_lower(name: str) -> str {
+    let b: [u8] = name
+    let n: u64 = b.len()
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == '.' {
+            let raw: str = name[i + 1u64..n]
+            let out = std.bytes.Bytes.with_capacity(raw.len())
+            let rb: [u8] = raw
+            for j in 0u64..rb.len() {
+                let c: u8 = rb[j]
+                let lc: u8 = if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+                out.push_byte(lc)
+            }
+            return std.bytes.Bytes.into_str_lossy(move out)
+        }
+    }
+    ""
+}
+
+priv fn decode_single_segment(raw: str) -> Option<str> {
+    let decoded: str = ""
+    try {
+        std.url.decode_segment(raw, mut decoded)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    if decoded.is_empty() || decoded == "." || decoded == ".." {
+        return .None
+    }
+    if std.path.has_win_prefix(decoded) {
+        return .None
+    }
+    let b: [u8] = decoded
+    for i in 0u64..b.len() {
+        let c: u8 = b[i]
+        if c < 0x20u8 || c == 0x7Fu8 || c == '/' || c == '\\' {
+            return .None
+        }
+    }
+    if b.len() >= 2u64 && b[1u64] == ':' {
+        return .None
+    }
+    .Some(move decoded)
+}
+
+priv fn is_valid_stored_name(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() < 68u64 || b.len() > 69u64 {
+        return false
+    }
+    for i in 0u64..64u64 {
+        let c: u8 = b[i]
+        let is_hex: bool = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        if !is_hex {
+            return false
+        }
+    }
+    if b[64u64] != '.' {
+        return false
+    }
+    let ext: str = name[65u64..b.len()]
+    ext == "jpg" || ext == "png" || ext == "gif" || ext == "webp"
+        || ext == "mp4" || ext == "webm" || ext == "ogg" || ext == "mp3"
+}
+
+priv fn is_valid_sticker_id(id: str) -> bool {
+    let b: [u8] = id
+    let n: u64 = b.len()
+    if n < 4u64 || n > 64u64 {
+        return false
+    }
+    for i in 0u64..n {
+        let c: u8 = b[i]
+        let ok: bool = (c >= 'A' && c <= 'Z')
+            || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9')
+            || c == '_'
+            || c == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn hex_prefix(digest: [u8; 32], count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(count * 2u64)
+    for i in 0u64..count {
+        out.push_hex(digest[i].to_u64(), 2u64, std.enc.Case.Lower)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn status_reply(status: u16, is_head: bool) -> http.Response {
+    let res: http.Response = http.Response.status(status)
+    if !is_head {
+        return res
+    }
+    let http.Response { status: st, content_type, headers, body } = move res
+    let n: u64 = body.len()
+    let head_body: http.Body = if n > 0u64 { http.Body.SizedEmpty(n) } else { http.Body.Empty }
+    http.Response { status: st, content_type, headers, body: head_body }
+}

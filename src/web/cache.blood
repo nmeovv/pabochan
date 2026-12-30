@@ -1,0 +1,248 @@
+/// Page fragment cache and build concurrency gate.
+namespace web
+
+pub const MAX_CACHED_HTML: u64 = 67_108_864
+pub const PARALLEL_BUILDS: u64 = 8
+pub const BUILD_QUEUE_MS: i64 = 2_000
+pub const BUILD_TIMEOUT_MS: i64 = 10_000
+
+/// Rendered HTML and metadata shared by all visitors of one language and change counter.
+pub struct Fragment {
+    pub html: str,
+    pub description: str,
+    pub image: str,
+    pub pages: i64,
+    pub size: u64,
+}
+
+/// Bounds concurrent database page builds. Under overload it refuses quickly with 503.
+pub shareable service Gate {
+    fn try_enter() -> bool;
+    fn leave();
+}
+
+priv struct GateState {
+    in_use: u64,
+    limit: u64,
+}
+
+priv fn new_gate_mutex(limit: u64) -> std.sync.Mutex<GateState> {
+    std.sync.Mutex.new(GateState { in_use: 0, limit })
+}
+
+pub layer Gate.Memory(limit: u64): Gate {
+    let st: std.sync.Mutex<GateState> = new_gate_mutex(limit)
+    fn try_enter() -> bool {
+        st.with(|mut gs: GateState| {
+            if gs.in_use >= gs.limit { return false }
+            gs.in_use += 1
+            true
+        })
+    }
+    fn leave() {
+        st.with(|mut gs: GateState| {
+            if gs.in_use > 0 { gs.in_use -= 1 }
+        })
+    }
+}
+
+/// Acquires one build slot, waiting up to `BUILD_QUEUE_MS` before failing with `Busy`.
+pub fn gate_enter() needs { Gate, std.sys.Clock } fails { board.Failure } {
+    let deadline = now_ms() + BUILD_QUEUE_MS
+    loop {
+        if Gate.try_enter() {
+            return
+        }
+        if now_ms() >= deadline {
+            fail board.Failure.Busy
+        }
+        sleep_ms(10)
+    }
+}
+
+priv struct CacheState {
+    version: u64,
+    size: u64,
+    by_key: std.SecureMap<str, Fragment>,
+    in_flight: std.SecureMap<str, bool>,
+}
+
+priv fn new_cache_mutex() -> std.sync.Mutex<CacheState> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(CacheState {
+        version: 0,
+        size: 0,
+        by_key: std.SecureMap.new()?,
+        in_flight: std.SecureMap.new()?,
+    })
+}
+
+/// Shareable page fragment cache keyed by `lang/key` and `store.Changes.count()`.
+pub shareable service FragmentCache {
+    fn get(key: str, version: u64) -> Option<Fragment>;
+    fn put(key: str, version: u64, f: Fragment);
+    fn begin_build(key: str, version: u64) -> bool;
+    fn end_build(key: str, version: u64);
+}
+
+pub layer FragmentCache.Memory: FragmentCache needs { std.sys.Random } fails { std.sys.IoError } {
+    let st: std.sync.Mutex<CacheState> = new_cache_mutex()?
+
+    fn get(key: str, version: u64) -> Option<Fragment> {
+        st.with(|mut cs: CacheState| {
+            if cs.version != version { return .None }
+            cs.by_key.get_cloned_str(key)
+        })
+    }
+    fn put(key: str, version: u64, f: Fragment) {
+        st.with(|mut cs: CacheState| {
+            if version < cs.version { return }
+            if version > cs.version {
+                cs.version = version
+                cs.size = 0
+                cs.by_key.clear()
+                cs.in_flight.clear()
+            }
+            if f.size > MAX_CACHED_HTML { return }
+            if cs.size + f.size > MAX_CACHED_HTML {
+                cs.by_key.clear()
+                cs.size = 0
+            }
+            cs.size += f.size
+            cs.by_key.insert(key.clone(), f.clone())
+        })
+    }
+    fn begin_build(key: str, version: u64) -> bool {
+        st.with(|mut cs: CacheState| {
+            if version < cs.version { return true }
+            if version > cs.version {
+                cs.version = version
+                cs.size = 0
+                cs.by_key.clear()
+                cs.in_flight.clear()
+            }
+            if cs.in_flight.contains_str(key) { return false }
+            cs.in_flight.insert(key.clone(), true)
+            true
+        })
+    }
+    fn end_build(key: str, version: u64) {
+        st.with(|mut cs: CacheState| {
+            if cs.version == version {
+                let _ = cs.in_flight.remove(key)
+            }
+        })
+    }
+}
+
+/// Returns a cached fragment or builds it once per `(lang/key, version)` under the build gate.
+pub fn cached_fragment(
+    lang: markup.Lang,
+    key: str,
+    build: || -> Result<Fragment, sql.Error> from { build },
+) -> Fragment needs { FragmentCache, Gate, store.Changes, std.sys.Clock } fails { sql.Error, board.Failure } {
+    let prefix = if lang is .Ru { "ru/" } else { "en/" }
+    let full_key = prefix.clone()
+    full_key.push(key)
+    let version = store.Changes.count()
+    if FragmentCache.get(full_key, version) is .Some(hit) {
+        return hit
+    }
+    let deadline = now_ms() + BUILD_TIMEOUT_MS
+    loop {
+        if FragmentCache.begin_build(full_key, version) {
+            break
+        }
+        if FragmentCache.get(full_key, version) is .Some(hit) {
+            return hit
+        }
+        if now_ms() >= deadline {
+            fail board.Failure.Busy
+        }
+        sleep_ms(5)
+    }
+    defer FragmentCache.end_build(full_key, version)
+    if FragmentCache.get(full_key, version) is .Some(hit) {
+        return hit
+    }
+    gate_enter()?
+    defer Gate.leave()
+    let built = match build() {
+        .Ok(f) => f,
+        .Err(e) => fail e,
+    }
+    FragmentCache.put(full_key, version, built.clone())
+    built
+}
+
+priv struct CachedSettings {
+    loaded: bool,
+    version: u64,
+    value: store.Settings,
+    boards: Vec<store.Board>,
+}
+
+/// Shareable in-memory settings and boards cache that reloads only when `store.Changes.count()` grows.
+pub shareable service SettingsCache {
+    fn get_if_fresh(version: u64) -> Option<store.Settings>;
+    fn get_boards_if_fresh(version: u64) -> Option<Vec<store.Board>>;
+    fn set(version: u64, s: store.Settings, boards: Vec<store.Board>);
+}
+
+priv fn new_settings_mutex() -> std.sync.Mutex<CachedSettings> {
+    std.sync.Mutex.new(CachedSettings { loaded: false, version: 0, value: store.Settings {}, boards: [] })
+}
+
+pub layer SettingsCache.Memory: SettingsCache {
+    let st: std.sync.Mutex<CachedSettings> = new_settings_mutex()
+    fn get_if_fresh(version: u64) -> Option<store.Settings> {
+        st.with(|mut cs: CachedSettings| {
+            if cs.loaded && cs.version == version {
+                return .Some(cs.value.clone())
+            }
+            .None
+        })
+    }
+    fn get_boards_if_fresh(version: u64) -> Option<Vec<store.Board>> {
+        st.with(|mut cs: CachedSettings| {
+            if cs.loaded && cs.version == version {
+                return .Some(cs.boards.clone())
+            }
+            .None
+        })
+    }
+    fn set(version: u64, s: store.Settings, boards: Vec<store.Board>) {
+        st.with(|mut cs: CachedSettings| {
+            if cs.loaded && version < cs.version {
+                return
+            }
+            cs.loaded = true
+            cs.version = version
+            cs.value = s.clone()
+            cs.boards = boards.clone()
+        })
+    }
+}
+
+/// Returns cached site settings, querying PostgreSQL only when `store.Changes.count()` changes.
+pub fn current_settings() -> store.Settings needs { SettingsCache, store.Changes, sql.Db } fails { sql.Error } {
+    let version = store.Changes.count()
+    if SettingsCache.get_if_fresh(version) is .Some(s) {
+        return s
+    }
+    let fresh = store.load_settings()?
+    let boards = store.boards()?
+    SettingsCache.set(version, fresh.clone(), boards)
+    fresh
+}
+
+/// Returns cached boards list, querying PostgreSQL only when `store.Changes.count()` changes.
+pub fn current_boards() -> Vec<store.Board> needs { SettingsCache, store.Changes, sql.Db } fails { sql.Error } {
+    let version = store.Changes.count()
+    if SettingsCache.get_boards_if_fresh(version) is .Some(b) {
+        return b
+    }
+    let fresh = store.load_settings()?
+    let boards = store.boards()?
+    SettingsCache.set(version, fresh, boards.clone())
+    boards
+}

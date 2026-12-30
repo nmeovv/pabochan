@@ -1,0 +1,293 @@
+/// Site settings validation ranges, form reading, change diffs, sticker names, and board validation.
+namespace board
+
+pub const TELEGRAM_ON: str = "on"
+pub const TELEGRAM_PAUSE: str = "pause"
+pub const TELEGRAM_OFF: str = "off"
+
+pub const ROOM_PLAYLIST_LIMIT: i64 = 1000
+pub const MAX_REASON: u64 = 200
+pub const MAX_FILES: i64 = 10
+pub const CATALOG_SIZE: i64 = 200
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ReleaseSettings {
+    pub releases: bool = false,
+    pub releases_home: bool = true,
+    pub release_covers: bool = true,
+    pub release_new_artists: bool = true,
+    pub release_hours: i64 = 6,
+}
+
+pub fn release_of(s: store.Settings) -> ReleaseSettings {
+    ReleaseSettings {
+        releases: s.releases,
+        releases_home: s.releases_home,
+        release_covers: s.release_covers,
+        release_new_artists: s.release_new_artists,
+        release_hours: s.release_hours,
+    }
+}
+
+pub fn with_release(s: store.Settings, r: ReleaseSettings) -> store.Settings {
+    let out = s.clone()
+    out.releases = r.releases
+    out.releases_home = r.releases_home
+    out.release_covers = r.release_covers
+    out.release_new_artists = r.release_new_artists
+    out.release_hours = r.release_hours
+    out
+}
+
+pub struct SettingRange {
+    pub key: str,
+    pub name: str,
+    pub low: i64,
+    pub high: i64,
+}
+
+pub fn setting_ranges() -> Vec<SettingRange> {
+    // Sorted by key, so the first error is always the same.
+    [
+        SettingRange { key: "image_quality", name: "JPEG quality", low: 50, high: 95 },
+        SettingRange { key: "max_file_mb", name: "File size", low: 1, high: 90 },
+        SettingRange { key: "max_image_side", name: "Image side", low: 640, high: 8000 },
+        SettingRange { key: "max_video_side", name: "Video side", low: 480, high: 3840 },
+        SettingRange { key: "pass_credits", name: "Replies per captcha", low: 10, high: 1000 },
+        SettingRange { key: "pass_hours", name: "Captcha lifetime in hours", low: 1, high: 168 },
+        SettingRange { key: "release_hours", name: "Hours between release checks", low: 1, high: 168 },
+        SettingRange { key: "room_hours", name: "Hours before a room is archived", low: 1, high: 720 },
+        SettingRange { key: "room_queue_limit", name: "Queued videos per person in a room", low: 0, high: ROOM_PLAYLIST_LIMIT },
+        SettingRange { key: "telegram_max_file_mb", name: "Telegram file size", low: 1, high: 2000 },
+        SettingRange { key: "thread_interval", name: "Pause between threads", low: 0, high: 3600 },
+        SettingRange { key: "thread_tail", name: "Replies on a thread page", low: 10, high: 1000 },
+    ]
+}
+
+pub fn setting_range(key: str) -> SettingRange {
+    for r in setting_ranges() {
+        if r.key == key {
+            return r.clone()
+        }
+    }
+    SettingRange { key: "", name: "", low: 0, high: 0 }
+}
+
+priv fn int_setting(s: store.Settings, key: str) -> i64 {
+    match key {
+        "image_quality" => s.image_quality,
+        "max_file_mb" => s.max_file_mb,
+        "max_image_side" => s.max_image_side,
+        "max_video_side" => s.max_video_side,
+        "pass_credits" => s.pass_credits,
+        "pass_hours" => s.pass_hours,
+        "release_hours" => s.release_hours,
+        "room_hours" => s.room_hours,
+        "room_queue_limit" => s.room_queue_limit,
+        "telegram_max_file_mb" => s.telegram_max_file_mb,
+        "thread_interval" => s.thread_interval,
+        "thread_tail" => s.thread_tail,
+        _ => 0,
+    }
+}
+
+priv fn parse_form_int(raw: str) -> i64 {
+    let trimmed = posts.normalize_line(raw)
+    if trimmed.is_empty() {
+        return -1
+    }
+    std.num.parse_i64(trimmed) catch { _ => -1 }
+}
+
+/// Fills every field of `store.Settings` from form values named like their JSON keys.
+pub fn read_settings_form(get: |str| -> str) -> store.Settings {
+    store.Settings {
+        telegram_previews: posts.normalize_line(get("telegram_previews")) == "1",
+        players: posts.normalize_line(get("players")) == "1",
+        search: posts.normalize_line(get("search")) == "1",
+        chat_feed: posts.normalize_line(get("chat_feed")) == "1",
+        reactions: posts.normalize_line(get("reactions")) == "1",
+        chat_reactions: posts.normalize_line(get("chat_reactions")) == "1",
+        polls: posts.normalize_line(get("polls")) == "1",
+        posting: posts.normalize_line(get("posting")) == "1",
+        mask_mentions: posts.normalize_line(get("mask_mentions")) == "1",
+        names: posts.normalize_line(get("names")) == "1",
+        icons: posts.normalize_line(get("icons")) == "1",
+        stickers: posts.normalize_line(get("stickers")) == "1",
+        sticker_pack: posts.normalize_line(get("sticker_pack")),
+        captcha: posts.normalize_line(get("captcha")) == "1",
+        adaptive_captcha: posts.normalize_line(get("adaptive_captcha")) == "1",
+        pass_credits: parse_form_int(get("pass_credits")),
+        pass_hours: parse_form_int(get("pass_hours")),
+        thread_interval: parse_form_int(get("thread_interval")),
+        reply_limit: posts.normalize_line(get("reply_limit")) == "1",
+        uploads: posts.normalize_line(get("uploads")) == "1",
+        url_uploads: posts.normalize_line(get("url_uploads")) == "1",
+        audio_video: posts.normalize_line(get("audio_video")) == "1",
+        max_file_mb: parse_form_int(get("max_file_mb")),
+        telegram_max_file_mb: parse_form_int(get("telegram_max_file_mb")),
+        similar_bans: posts.normalize_line(get("similar_bans")) == "1",
+        compress_images: posts.normalize_line(get("compress_images")) == "1",
+        max_image_side: parse_form_int(get("max_image_side")),
+        image_quality: parse_form_int(get("image_quality")),
+        compress_video: posts.normalize_line(get("compress_video")) == "1",
+        max_video_side: parse_form_int(get("max_video_side")),
+        live: posts.normalize_line(get("live")) == "1",
+        thread_tail: parse_form_int(get("thread_tail")),
+        rooms: posts.normalize_line(get("rooms")) == "1",
+        room_queue_limit: parse_form_int(get("room_queue_limit")),
+        room_playlists: posts.normalize_line(get("room_playlists")) == "1",
+        youtube_nocookie: posts.normalize_line(get("youtube_nocookie")) == "1",
+        room_hours: parse_form_int(get("room_hours")),
+        telegram: posts.normalize_line(get("telegram")),
+        releases: posts.normalize_line(get("releases")) == "1",
+        releases_home: posts.normalize_line(get("releases_home")) == "1",
+        release_covers: posts.normalize_line(get("release_covers")) == "1",
+        release_new_artists: posts.normalize_line(get("release_new_artists")) == "1",
+        release_hours: parse_form_int(get("release_hours")),
+    }
+}
+
+pub fn validate_settings(s: store.Settings) fails { Failure } {
+    for rule in setting_ranges() {
+        let n = int_setting(s, rule.key)
+        if n < rule.low || n > rule.high {
+            let msg = rule.name.clone()
+            msg.push(": from ")
+            std.text.push_i64(mut msg, rule.low)
+            msg.push(" to ")
+            std.text.push_i64(mut msg, rule.high)
+            msg.push(".")
+            fail .Invalid(msg)
+        }
+    }
+    if s.telegram != TELEGRAM_ON && s.telegram != TELEGRAM_PAUSE && s.telegram != TELEGRAM_OFF {
+        fail .Invalid("Unknown Telegram mode.")
+    }
+    if !s.sticker_pack.is_empty() && !valid_sticker_pack(s.sticker_pack) {
+        fail .Invalid("The sticker pack name can have only Latin letters, digits and _.")
+    }
+}
+
+/// Lists what differs from `old`, sorted by key, by diffing the JSON object fields.
+pub fn settings_changes(old: store.Settings, next: store.Settings) -> str {
+    let before = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(old))) catch { _ => Map.new() }
+    let after = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(next))) catch { _ => Map.new() }
+    let out: Vec<str> = []
+    after.for_each { k, v =>
+        let prev = before.lookup(k) ?? ""
+        if prev != v {
+            out.push("$k: $prev → $v")
+        }
+    }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+// Rewrites flat JSON object values (booleans/numbers/strings) to JSON strings so `Map<str, str>` decodes them uniformly.
+priv fn raw_object_values(src: str) -> str {
+    let out = "{"
+    let n = src.len()
+    let i: u64 = 0
+    let first = true
+    while i < n {
+        let c = src.byte(i)
+        if c == '"' {
+            let key_start = i
+            i = skip_json_str(src, i)
+            let key = src[key_start..i]
+            while i < n && (src.byte(i) == ' ' || src.byte(i) == ':' || src.byte(i) == '\n' || src.byte(i) == '\t') {
+                i += 1
+            }
+            if i >= n { break }
+            let val = ""
+            if src.byte(i) == '"' {
+                let vs = i
+                i = skip_json_str(src, i)
+                val = src[vs..i].clone()
+            } else {
+                let vs = i
+                while i < n && src.byte(i) != ',' && src.byte(i) != '}' {
+                    i += 1
+                }
+                let raw = src[vs..i].trim()
+                val = std.json.encode(raw)
+            }
+            if !first { out.push(",") }
+            first = false
+            out.push(key)
+            out.push(":")
+            out.push(val)
+        } else {
+            i += 1
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn skip_json_str(src: str, start: u64) -> u64 {
+    let i = start + 1
+    let n = src.len()
+    while i < n {
+        let c = src.byte(i)
+        if c == '\\' {
+            if i + 2 <= n { i += 2 } else { i = n }
+            continue
+        }
+        i += 1
+        if c == '"' { break }
+    }
+    i
+}
+
+priv fn is_ascii_word(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+pub fn valid_sticker_id(id: str) -> bool {
+    if id.len() < 4 || id.len() > 64 {
+        return false
+    }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !is_ascii_word(c) && c != '-' {
+            return false
+        }
+    }
+    true
+}
+
+pub fn valid_sticker_pack(pack: str) -> bool {
+    if pack.is_empty() || pack.len() > 64 {
+        return false
+    }
+    for i in 0..pack.len() {
+        if !is_ascii_word(pack.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn board_accents() -> Vec<str> {
+    ["rose", "coral", "amber", "lime", "mint", "sky", "violet", "silver"]
+}
+
+pub fn accent_name(accent: str) -> str {
+    match accent {
+        "rose" => "Rose",
+        "coral" => "Coral",
+        "amber" => "Amber",
+        "lime" => "Lime",
+        "mint" => "Mint",
+        "sky" => "Sky",
+        "violet" => "Violet",
+        "silver" => "Silver",
+        _ => "",
+    }
+}
+
+pub fn validate_store_board(b: store.Board) -> store.Board fails { Failure } {
+    posts.validate_board(b)?
+}

@@ -1,0 +1,24 @@
+/// The change counter that the page cache compares, and transactions that raise it.
+namespace store
+
+/// Attempts for a transaction that lost a deadlock.
+pub const TX_ATTEMPTS: u64 = 3
+
+pub shareable service Changes {
+    /// Grows after every write that can alter a page.
+    fn count() -> u64;
+    fn raise();
+}
+
+pub layer Changes.Memory: Changes {
+    let n: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn count() -> u64 { n.load(.Acquire) }
+    fn raise() { let _ = n.fetch_add(1, .AcqRel) }
+}
+
+/// A transaction whose commit makes cached pages stale. Writes that pages never show use `sql.tx_retry`.
+pub fn write<T>(body: |mut sql.Tx| -> Result<T, sql.Error> from { body } fails E) -> T needs { sql.Db, Changes } fails { sql.Error, E } {
+    let out = sql.tx_retry(TX_ATTEMPTS, body)?
+    Changes.raise()
+    out
+}

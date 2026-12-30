@@ -1,0 +1,1034 @@
+/// Post creation, reactions, polls, reports, passes, bans and deletion transactions.
+namespace store
+
+pub const THREAD_COST: i64 = 10
+pub const REPLY_COST: i64 = 1
+const SELF_DELETE_WINDOW_SEC: i64 = 3600
+const REPORTS_PER_HOUR: i64 = 10
+const MAX_BAN_HOURS: i64 = 87600
+
+pub struct Attachment {
+    pub file_id: i64,
+    pub name: str,
+    pub spoiler: bool,
+}
+
+pub struct TelegramOrigin {
+    pub topic_id: i64,
+    pub dedicated: bool,
+    pub chat_id: i64,
+    pub message_ids: Vec<i64>,
+    pub update_ids: Vec<i64>,
+    pub own_thread: bool,
+}
+
+pub struct NewPost {
+    pub board: str,
+    pub thread_id: i64,
+    pub subject: str,
+    pub body: str,
+    pub sage: bool,
+    pub sticky: bool,
+    pub capcode: bool,
+    pub author: str,
+    pub tripcode: str,
+    pub icon: str,
+    pub sticker_id: str,
+    pub files: Vec<Attachment>,
+    pub actor: Vec<u8>,
+    pub poster: Vec<u8>,
+    pub staff: Option<board.Staff>,
+    pub telegram: Option<TelegramOrigin>,
+    pub poll: Option<posts.Poll>,
+    pub pass_optional: bool,
+}
+
+pub struct Removed {
+    pub post_id: i64,
+    pub thread_id: i64,
+}
+
+pub struct Verdict {
+    pub delete: bool,
+    pub delete_all: bool,
+    pub ban_files: bool,
+    pub ban_seconds: i64,
+    pub global: bool,
+    pub reason: str,
+}
+
+@derive(sql.Row)
+priv struct PostNextIdRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct ThreadLockRow {
+    locked: bool,
+    archived: bool,
+}
+
+@derive(sql.Row)
+priv struct BanRow {
+    id: i64,
+    board: Option<str>,
+    reason: str,
+    created_by: str,
+    expires_ms: i64,
+}
+
+@derive(sql.Row)
+priv struct WaitRow {
+    wait_seconds: i64,
+}
+
+@derive(sql.Row)
+priv struct PostLinkRow {
+    post_id: i64,
+    thread_id: i64,
+    board: str,
+}
+
+@derive(sql.Row)
+priv struct RemovedRow {
+    post_id: i64,
+    thread_id: i64,
+}
+
+@derive(sql.Row)
+priv struct SelfDeleteRow {
+    own: bool,
+    age_seconds: i64,
+    post_count: i64,
+    is_op: bool,
+}
+
+@derive(sql.Row)
+priv struct TargetRow {
+    board: str,
+    thread_id: i64,
+    has_actor: bool,
+    actor: Option<Vec<u8>>,
+}
+
+@derive(sql.Row)
+priv struct ChatReactTargetRow {
+    post_id: i64,
+    thread_id: i64,
+    board: str,
+}
+
+@derive(sql.Row)
+priv struct BotReactionRow {
+    bot_reaction: str,
+}
+
+@derive(sql.Row)
+priv struct OldEmojiRow {
+    emoji: str,
+}
+
+@derive(sql.Row)
+priv struct ThreadIdRow {
+    thread_id: i64,
+}
+
+@derive(sql.Row)
+priv struct ReportCountRow {
+    total: i64,
+}
+
+@derive(sql.Row)
+priv struct PostingExistsRow {
+    ok: bool,
+}
+
+@derive(sql.Row)
+priv struct PollIdRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct OldOpRow {
+    body: str,
+    rolls_csv: str,
+    media: i64,
+}
+
+@derive(sql.Row)
+priv struct BanEndRow {
+    until: str,
+}
+
+const LINKED_TO_CHAT: str = "EXISTS (SELECT FROM telegram_bridges WHERE thread_id = t.id AND chat_id IS NOT NULL)"
+const ENQUEUE_POST_SQL: str = "INSERT INTO telegram_outbox (board, chat_id, topic_id, post_id, media, originals) SELECT b.board, b.chat_id, b.topic_id, $1, b.media, b.originals FROM telegram_routes b JOIN threads t ON t.id = b.thread_id JOIN posts op ON op.id = t.id WHERE t.id = $2 AND b.chat_id IS NOT NULL AND CASE b.to_chat WHEN 'all' THEN true WHEN 'common' THEN b.dedicated OR b.common OR op.source = 'telegram' WHEN 'replies' THEN EXISTS (SELECT FROM post_links l JOIN telegram_messages m ON m.post_id = l.target WHERE l.source = $1 AND m.chat_id = b.chat_id AND NOT m.outgoing AND m.topic_id = b.topic_id) ELSE false END"
+
+pub fn post_link(id: i64) -> Option<markup.PostLink> needs { sql.Db } fails { sql.Error } {
+    let row = sql.query_opt<PostLinkRow>(
+        "SELECT p.id AS post_id, p.thread_id, t.board FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1",
+        [sql.Val.Int(id)],
+    )?
+    match row {
+        .Some(r) => .Some(markup.PostLink { post_id: r.post_id, thread_id: r.thread_id, board: r.board }),
+        .None => .None,
+    }
+}
+
+pub fn check_ban(actor: [u8], slug: str) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let b = sql.query_opt<BanRow>(
+        "SELECT id, board, reason, created_by, (extract(epoch FROM expires_at) * 1000)::bigint AS expires_ms FROM bans WHERE actor = $1 AND (board IS NULL OR board = $2) AND expires_at > now() ORDER BY expires_at DESC LIMIT 1",
+        [sql.Val.Bytes(actor.to_vec()), sql.Val.Text(slug.clone())],
+    )?
+    if b is .Some(ban) {
+        fail board.Failure.Banned { until_ms: ban.expires_ms, reason: ban.reason }
+    }
+}
+
+pub fn grant_pass(poster: [u8]) needs { sql.Db } fails { sql.Error } {
+    let ps = load_settings()?
+    let _ = sql.exec(
+        "INSERT INTO passes (poster, credits, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3::bigint::int)) ON CONFLICT (poster) DO UPDATE SET credits = excluded.credits, expires_at = excluded.expires_at",
+        [sql.Val.Bytes(poster.to_vec()), sql.Val.Int(ps.pass_credits), sql.Val.Int(ps.pass_hours)],
+    )?
+}
+
+pub fn has_pass(poster: [u8], new_thread: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let ps = load_settings()?
+    if !ps.captcha {
+        return true
+    }
+    let cost = if new_thread { THREAD_COST } else { REPLY_COST }
+    let row = sql.query_one<PostingExistsRow>(
+        "SELECT EXISTS (SELECT FROM passes WHERE poster = $1 AND credits >= $2 AND expires_at > now()) AS ok",
+        [sql.Val.Bytes(poster.to_vec()), sql.Val.Int(cost)],
+    )?
+    row.ok
+}
+
+pub fn create_post(n: NewPost) -> i64 needs { sql.Db, Changes, std.sys.Random } fails { sql.Error, board.Failure } {
+    let ps = load_settings()?
+    let created_id: i64 = 0
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let b = admit_form(n, ps) catch {
+                sql.Error.Connection => return .Err(.Connection),
+                sql.Error.Busy => return .Err(.Busy),
+                sql.Error.Timeout => return .Err(.Timeout),
+                sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                sql.Error.Constraint => return .Err(.Constraint),
+                sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                sql.Error.NotFound => return .Err(.NotFound),
+                sql.Error.Decode => return .Err(.Decode),
+                sql.Error.Transaction => return .Err(.Transaction),
+                sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                sql.Error.Usage => return .Err(.Usage),
+                sql.Error.Internal => return .Err(.Internal),
+                bf => fail bf,
+            }
+            let id_row = sql.query_one<PostNextIdRow>("SELECT nextval('post_number') AS id", []) catch { se => return .Err(se) }
+            let id = id_row.id
+            insert_post(b, id, n, ps.similar_bans) catch {
+                sql.Error.Connection => return .Err(.Connection),
+                sql.Error.Busy => return .Err(.Busy),
+                sql.Error.Timeout => return .Err(.Timeout),
+                sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                sql.Error.Constraint => return .Err(.Constraint),
+                sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                sql.Error.NotFound => return .Err(.NotFound),
+                sql.Error.Decode => return .Err(.Decode),
+                sql.Error.Transaction => return .Err(.Transaction),
+                sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                sql.Error.Usage => return .Err(.Usage),
+                sql.Error.Internal => return .Err(.Internal),
+                bf => fail bf,
+            }
+            match n.telegram {
+                .Some(tg) => {
+                    if tg.dedicated {
+                        let ok = sql.exec(
+                            "SELECT FROM telegram_routes WHERE thread_id = $1 AND chat_id = $2 AND topic_id = $3 AND dedicated AND to_board",
+                            [sql.Val.Int(n.thread_id), sql.Val.Int(tg.chat_id), sql.Val.Int(tg.topic_id)],
+                        ) catch { se => return .Err(se) }
+                        if ok == 0 {
+                            fail board.Failure.NotFound
+                        }
+                    }
+                    record_telegram(id, tg) catch {
+                        sql.Error.Connection => return .Err(.Connection),
+                        sql.Error.Busy => return .Err(.Busy),
+                        sql.Error.Timeout => return .Err(.Timeout),
+                        sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                        sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                        sql.Error.Constraint => return .Err(.Constraint),
+                        sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                        sql.Error.NotFound => return .Err(.NotFound),
+                        sql.Error.Decode => return .Err(.Decode),
+                        sql.Error.Transaction => return .Err(.Transaction),
+                        sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                        sql.Error.Usage => return .Err(.Usage),
+                        sql.Error.Internal => return .Err(.Internal),
+                        bf => fail bf,
+                    }
+                },
+                .None => {
+                    if ps.telegram != "off" {
+                        let tid = if n.thread_id == 0 { id } else { n.thread_id }
+                        let _ = sql.exec(ENQUEUE_POST_SQL, [sql.Val.Int(id), sql.Val.Int(tid)]) catch { se => return .Err(se) }
+                    }
+                },
+            }
+            created_id = id
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+    created_id
+}
+
+priv fn admit_form(n: NewPost, ps: Settings) -> Board needs { sql.Db } fails { sql.Error, board.Failure } {
+    let lock_sql = if n.thread_id == 0 {
+        "SELECT slug, title, description, position::bigint AS position, accent, bump_limit::bigint AS bump_limit, thread_limit::bigint AS thread_limit, max_files::bigint AS max_files, nsfw, read_only, staff_only FROM boards WHERE slug = $1 FOR NO KEY UPDATE"
+    } else {
+        "SELECT slug, title, description, position::bigint AS position, accent, bump_limit::bigint AS bump_limit, thread_limit::bigint AS thread_limit, max_files::bigint AS max_files, nsfw, read_only, staff_only FROM boards WHERE slug = $1 FOR SHARE"
+    }
+    let b = sql.query_opt<Board>(lock_sql, [sql.Val.Text(n.board.clone())])? ?? fail board.Failure.NotFound
+    admit(b, n, ps)?
+    if n.thread_id != 0 {
+        lock_for_reply(b, n)?
+    }
+    b
+}
+
+priv fn admit(b: Board, n: NewPost, ps: Settings) needs { sql.Db } fails { sql.Error, board.Failure } {
+    check_ban(n.actor.view_of(), b.slug)?
+    if n.telegram is .Some(tg) {
+        if b.staff_only {
+            fail .Forbidden
+        }
+        if tg.own_thread {
+            take_turn(n.actor.view_of(), "thread", ps.thread_interval)?
+        }
+        return
+    }
+    let role = board.role_on(n.staff, b.slug)
+    if !posts.can_view_board(b, role) {
+        fail board.Failure.NotFound
+    }
+    if !posts.can_post_board(b, role) {
+        fail .Invalid("Only moderators can post on this board.")
+    }
+    if n.files.len().to_i64() > b.max_files {
+        fail .Invalid("Too many files.")
+    }
+    if posts.role_rank(role) >= posts.role_rank(.Janitor) {
+        return
+    }
+    if !ps.posting {
+        fail .Invalid("Posting is temporarily closed.")
+    }
+    let cost = REPLY_COST
+    if n.thread_id == 0 {
+        cost = THREAD_COST
+        take_turn(n.actor.view_of(), "thread", ps.thread_interval)?
+    }
+    if !ps.captcha {
+        return
+    }
+    let affected = sql.exec(
+        "UPDATE passes SET credits = credits - $2 WHERE poster = $1 AND credits >= $2 AND expires_at > now()",
+        [sql.Val.Bytes(n.poster.clone()), sql.Val.Int(cost)],
+    )?
+    if affected == 0 && !n.pass_optional {
+        fail .CaptchaNeeded
+    }
+}
+
+priv fn take_turn(actor: [u8], kind: str, interval_secs: i64) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let affected = sql.exec(
+        "INSERT INTO post_rates (actor, kind, posted_at) VALUES ($1, $2, now()) ON CONFLICT (actor, kind) DO UPDATE SET posted_at = now() WHERE post_rates.posted_at <= now() - make_interval(secs => $3::bigint::double precision)",
+        [sql.Val.Bytes(actor.to_vec()), sql.Val.Text(kind.clone()), sql.Val.Int(interval_secs)],
+    )?
+    if affected == 1 {
+        return
+    }
+    let row = sql.query_opt<WaitRow>(
+        "SELECT greatest(0, ceil(extract(epoch FROM (posted_at + make_interval(secs => $3::bigint::double precision) - now()))))::bigint AS wait_seconds FROM post_rates WHERE actor = $1 AND kind = $2",
+        [sql.Val.Bytes(actor.to_vec()), sql.Val.Text(kind.clone()), sql.Val.Int(interval_secs)],
+    )?
+    let secs = match row {
+        .Some(r) => r.wait_seconds,
+        .None => interval_secs,
+    }
+    fail board.Failure.TooFast { seconds: secs }
+}
+
+priv fn lock_for_reply(b: Board, n: NewPost) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let t = sql.query_opt<ThreadLockRow>(
+        "SELECT locked, archived_at IS NOT NULL AS archived FROM threads WHERE id = $1 AND board = $2 FOR UPDATE",
+        [sql.Val.Int(n.thread_id), sql.Val.Text(b.slug.clone())],
+    )? ?? fail board.Failure.NotFound
+    if t.archived {
+        fail .Invalid("This thread is archived. You cannot reply.")
+    }
+    let tg_blocks = match n.telegram {
+        .None => true,
+        .Some(tg) => tg.dedicated,
+    }
+    let role = board.role_on(n.staff, b.slug)
+    if t.locked && tg_blocks && posts.role_rank(role) < posts.role_rank(.Moderator) {
+        fail .Invalid("This thread is locked.")
+    }
+}
+
+priv fn format_rolls_pg_array(rolls: [i32]) -> str {
+    let out = "{"
+    for i in 0..rolls.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        std.text.push_i64(mut out, rolls[i].to_i64())
+    }
+    out.push("}")
+    out
+}
+
+priv fn json_escape_str(s: str) -> str {
+    let out = "\""
+    for cp in s.chars() {
+        if cp == '"' {
+            out.push("\\\"")
+        } else if cp == '\\' {
+            out.push("\\\\")
+        } else if cp == '\n' {
+            out.push("\\n")
+        } else if cp == '\r' {
+            out.push("\\r")
+        } else if cp == '\t' {
+            out.push("\\t")
+        } else {
+            std.text.push_scalar(mut out, cp)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn encode_str_vec_json(items: [str]) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(json_escape_str(items[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn encode_bool_vec_json(items: [bool]) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        if items[i] {
+            out.push("true")
+        } else {
+            out.push("false")
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn insert_post(b: Board, id: i64, n: NewPost, similar: bool) needs { sql.Db, std.sys.Random } fails { sql.Error, board.Failure } {
+    let thread_id = n.thread_id
+    let source = if n.telegram.is_some() { posts.SOURCE_TELEGRAM } else { posts.SOURCE_WEB }
+    let role = board.role_on(n.staff, b.slug)
+    let capcode = if n.capcode && posts.role_rank(role) >= posts.role_rank(.Janitor) {
+        posts.role_name(role)
+    } else {
+        ""
+    }
+    if thread_id == 0 {
+        thread_id = id
+        let _ = sql.exec(
+            "INSERT INTO threads (id, board, subject, file_count, sticky) VALUES ($1, $2, $3, $4, $5)",
+            [sql.Val.Int(id), sql.Val.Text(b.slug.clone()), sql.Val.Text(n.subject.clone()), sql.Val.Int(n.files.len().to_i64()), sql.Val.Bool(n.sticky)],
+        )?
+    }
+    let nodes = markup.parse(n.body)
+    let rolls = markup.throw_dice(nodes.view_of()) catch { _ => fail board.Failure.Internal("roll dice failed") }
+    let rolls_pg = format_rolls_pg_array(rolls.view_of())
+    let _ = sql.exec(
+        "INSERT INTO posts (id, thread_id, body, rolls, sage, capcode, author, tripcode, icon, sticker_id, source, actor, poster, by_op) VALUES ($1, $2, $3, $4::integer[], $5, $6, $7, $8, $9, $10, $11, $12, $13, coalesce((SELECT poster = $13 FROM posts WHERE id = $2), false))",
+        [
+            sql.Val.Int(id),
+            sql.Val.Int(thread_id),
+            sql.Val.Text(n.body.clone()),
+            sql.Val.Text(rolls_pg),
+            sql.Val.Bool(n.sage),
+            sql.Val.Text(capcode),
+            sql.Val.Text(n.author.clone()),
+            sql.Val.Text(n.tripcode.clone()),
+            sql.Val.Text(n.icon.clone()),
+            sql.Val.Text(n.sticker_id.clone()),
+            sql.Val.Text(source),
+            // A post from the chat has neither, and equal empty values would mark every reply as the author's.
+            if n.actor.is_empty() { sql.Val.Null } else { sql.Val.Bytes(n.actor.clone()) },
+            if n.poster.is_empty() { sql.Val.Null } else { sql.Val.Bytes(n.poster.clone()) },
+        ],
+    )?
+    attach_files(id, n.files.view_of(), similar)?
+    write_links(id, b.slug, nodes.view_of())?
+    if n.poll is .Some(p) {
+        insert_poll(id, p)?
+    }
+    if n.thread_id == 0 {
+        archive_overflow(b)?
+        return
+    }
+    let update_sql = "UPDATE threads t SET post_count = post_count + 1, file_count = file_count + $2, bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> 'rooms' AND NOT "
+    update_sql.push(LINKED_TO_CHAT)
+    update_sql.push(") THEN bumped_at ELSE now() END WHERE id = $1")
+    let _ = sql.exec(
+        update_sql,
+        [sql.Val.Int(thread_id), sql.Val.Int(n.files.len().to_i64()), sql.Val.Bool(n.sage), sql.Val.Int(b.bump_limit)],
+    )?
+}
+
+priv fn archive_overflow(b: Board) needs { sql.Db } fails { sql.Error } {
+    let q = "UPDATE threads SET archived_at = now() WHERE id IN (SELECT t.id FROM threads t WHERE t.board = $1 AND t.archived_at IS NULL AND NOT t.sticky AND NOT "
+    q.push(LINKED_TO_CHAT)
+    q.push(" ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2)")
+    let _ = sql.exec(q, [sql.Val.Text(b.slug.clone()), sql.Val.Int(b.thread_limit)])?
+}
+
+priv fn attach_files(id: i64, files: [Attachment], similar: bool) needs { sql.Db } fails { sql.Error, board.Failure } {
+    if files.len() == 0 {
+        return
+    }
+    let ids: Vec<i64> = []
+    let names: Vec<str> = []
+    let spoilers: Vec<bool> = []
+    for f in files {
+        ids.push(f.file_id)
+        names.push(f.name.clone())
+        spoilers.push(f.spoiler)
+    }
+    let csv = join_i64_csv(ids.view_of())
+    let names_json = encode_str_vec_json(names.view_of())
+    let spoilers_json = encode_bool_vec_json(spoilers.view_of())
+    // Lock files in ID order, then check bans in a fresh snapshot.
+    let _ = sql.exec(
+        "SELECT id FROM files WHERE id = ANY(string_to_array($1, ',')::bigint[]) ORDER BY id FOR UPDATE",
+        [sql.Val.Text(csv.clone())],
+    )?
+    check_file_ban(ids.view_of(), "", similar)?
+    let _ = sql.exec(
+        "INSERT INTO post_files (post_id, position, file_id, name, spoiler) SELECT $1, f.ord - 1, f.file_id::bigint, n.name, (s.spoiler = 'true') FROM unnest(string_to_array($2, ',')::bigint[]) WITH ORDINALITY AS f(file_id, ord) JOIN jsonb_array_elements_text($3::jsonb) WITH ORDINALITY AS n(name, ord) ON n.ord = f.ord JOIN jsonb_array_elements_text($4::jsonb) WITH ORDINALITY AS s(spoiler, ord) ON s.ord = f.ord",
+        [sql.Val.Int(id), sql.Val.Text(csv), sql.Val.Text(names_json), sql.Val.Text(spoilers_json)],
+    )?
+}
+
+priv fn write_links(id: i64, slug: str, nodes: [markup.Node]) needs { sql.Db } fails { sql.Error } {
+    let refs = markup.refs(nodes)
+    if refs.is_empty() {
+        return
+    }
+    let csv = join_i64_csv(refs.view_of())
+    let _ = sql.exec(
+        "INSERT INTO post_links (source, target) SELECT $1, p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board WHERE p.id = ANY(string_to_array($2, ',')::bigint[]) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)",
+        [sql.Val.Int(id), sql.Val.Text(csv), sql.Val.Text(slug.clone())],
+    )?
+}
+
+priv fn insert_poll(post_id: i64, p: posts.Poll) needs { sql.Db } fails { sql.Error } {
+    let row = sql.query_one<PollIdRow>(
+        "INSERT INTO polls (post_id, question) VALUES ($1, $2) RETURNING id",
+        [sql.Val.Int(post_id), sql.Val.Text(p.question.clone())],
+    )?
+    let opts_json = encode_str_vec_json(p.options.view_of())
+    let _ = sql.exec(
+        "INSERT INTO poll_options (poll_id, position, label) SELECT $1, ord - 1, label FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS o(label, ord)",
+        [sql.Val.Int(row.id), sql.Val.Text(opts_json)],
+    )?
+}
+
+priv fn record_telegram(post_id: i64, tg: TelegramOrigin) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let msg_csv = join_i64_csv(tg.message_ids.view_of())
+    let upd_csv = join_i64_csv(tg.update_ids.view_of())
+    let res = try {
+        sql.exec(
+            "INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing, topic_id) SELECT $1, unnest(string_to_array($2, ',')::bigint[]), $3, false, $4",
+            [sql.Val.Int(tg.chat_id), sql.Val.Text(msg_csv), sql.Val.Int(post_id), sql.Val.Int(tg.topic_id)],
+        )?
+    }
+    if res is .Err(e) {
+        if e is sql.Error.UniqueViolation {
+            fail .Duplicate
+        }
+        fail e
+    }
+    if !tg.update_ids.is_empty() {
+        let _ = sql.exec(
+            "DELETE FROM telegram_inbox WHERE update_id = ANY(string_to_array($1, ',')::bigint[])",
+            [sql.Val.Text(upd_csv)],
+        )?
+    }
+}
+
+pub fn react(id: i64, poster: [u8], emoji: str) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let ps = load_settings()?
+    if !ps.reactions {
+        fail .Forbidden
+    }
+    if !posts.can_react(emoji) {
+        fail .Invalid("This reaction does not exist.")
+    }
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let locked = sql.exec(
+                "SELECT p.id FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p",
+                [sql.Val.Int(id)],
+            ) catch { e => return .Err(e) }
+            if locked == 0 {
+                fail board.Failure.NotFound
+            }
+            let old_rows = sql.query_as<OldEmojiRow>(
+                "DELETE FROM post_reactions WHERE post_id = $1 AND message_id = 0 AND actor = $2 RETURNING emoji",
+                [sql.Val.Int(id), sql.Val.Bytes(poster.to_vec())],
+            ) catch { e => return .Err(e) }
+            let had_same = false
+            for r in old_rows {
+                if r.emoji == emoji {
+                    had_same = true
+                }
+            }
+            if !had_same {
+                let _ = sql.exec(
+                    "INSERT INTO post_reactions(post_id, actor, emoji) VALUES($1, $2, $3)",
+                    [sql.Val.Int(id), sql.Val.Bytes(poster.to_vec()), sql.Val.Text(emoji.clone())],
+                ) catch { e => return .Err(e) }
+            }
+            if ps.chat_reactions {
+                let _ = sql.exec(
+                    "DELETE FROM telegram_outbox WHERE post_id = $1 AND reaction IS NOT NULL",
+                    [sql.Val.Int(id)],
+                ) catch { e => return .Err(e) }
+                let _ = sql.exec(
+                    "INSERT INTO telegram_outbox(board, chat_id, topic_id, post_id, reaction) SELECT b.board, b.chat_id, b.topic_id, p.id, coalesce((SELECT emoji FROM post_reactions WHERE post_id = $1 AND message_id = 0 AND emoji <> '💀' GROUP BY emoji ORDER BY count(*) DESC, emoji COLLATE \"C\" LIMIT 1), '') FROM posts p JOIN threads t ON t.id = p.thread_id JOIN telegram_routes b ON b.thread_id = t.id WHERE p.id = $1 AND b.to_chat <> 'none' AND (EXISTS (SELECT FROM telegram_messages m WHERE m.post_id = p.id AND m.chat_id = b.chat_id AND m.topic_id = b.topic_id) OR EXISTS (SELECT FROM telegram_outbox o WHERE o.post_id = p.id AND o.chat_id = b.chat_id AND o.topic_id = b.topic_id AND o.reaction IS NULL AND o.failed_at IS NULL))",
+                    [sql.Val.Int(id)],
+                ) catch { e => return .Err(e) }
+            }
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+}
+
+pub fn chat_reactions(chat_id: i64, message_id: i64, actor: [u8], counts: [(str, i64)]) -> Option<markup.PostLink> needs { sql.Db, Changes } fails { sql.Error } {
+    let ps = load_settings()?
+    if !ps.reactions || message_id <= 0 {
+        return .None
+    }
+    let found: Option<markup.PostLink> = .None
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            try {
+                let target = sql.query_opt<ChatReactTargetRow>(
+                    "SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id = m.post_id JOIN threads t ON t.id = p.thread_id JOIN telegram_routes b ON b.thread_id = t.id AND b.chat_id = m.chat_id AND b.topic_id = m.topic_id WHERE m.chat_id = $1 AND m.message_id = $2 AND b.to_board AND ($3 OR t.board <> 'rooms') FOR UPDATE OF p",
+                    [sql.Val.Int(chat_id), sql.Val.Int(message_id), sql.Val.Bool(ps.rooms)],
+                )?
+                let .Some(p) = target else {
+                    return .Ok(())
+                }
+                let _ = sql.exec(
+                    "DELETE FROM post_reactions WHERE post_id = $1 AND message_id = $2 AND (actor = $3 OR length($3::bytea) = 0 OR length(actor) = 0)",
+                    [sql.Val.Int(p.post_id), sql.Val.Int(message_id), sql.Val.Bytes(actor.to_vec())],
+                )?
+                let bot = ""
+                if actor.len() == 0 {
+                    let brow = sql.query_opt<BotReactionRow>(
+                        "SELECT bot_reaction FROM telegram_messages WHERE chat_id = $1 AND message_id = $2",
+                        [sql.Val.Int(chat_id), sql.Val.Int(message_id)],
+                    )?
+                    if brow is .Some(br) {
+                        bot = br.bot_reaction
+                    }
+                }
+                for (emoji, n_in) in counts {
+                    let n = if emoji == bot { n_in - 1 } else { n_in }
+                    if n <= 0 || emoji.is_empty() {
+                        continue
+                    }
+                    let _ = sql.exec(
+                        "INSERT INTO post_reactions(post_id, message_id, actor, emoji, votes) VALUES($1, $2, $3, $4, $5)",
+                        [sql.Val.Int(p.post_id), sql.Val.Int(message_id), sql.Val.Bytes(actor.to_vec()), sql.Val.Text(emoji.clone()), sql.Val.Int(n)],
+                    )?
+                }
+                found = .Some(markup.PostLink { post_id: p.post_id, thread_id: p.thread_id, board: p.board.clone() })
+                ()
+            }
+        }
+    }?
+    if found.is_some() {
+        Changes.raise()
+    }
+    found
+}
+
+pub fn vote_poll(post_id: i64, option_id: i64, actor: [u8]) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let ps = load_settings()?
+    if !ps.polls {
+        fail .Forbidden
+    }
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let locked = sql.exec(
+                "SELECT p.id FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p",
+                [sql.Val.Int(post_id)],
+            ) catch { e => return .Err(e) }
+            if locked == 0 {
+                fail board.Failure.NotFound
+            }
+            let poll_row = sql.query_opt<PollIdRow>(
+                "SELECT pl.id FROM polls pl JOIN poll_options o ON o.poll_id = pl.id WHERE pl.post_id = $1 AND o.id = $2",
+                [sql.Val.Int(post_id), sql.Val.Int(option_id)],
+            ) catch { e => return .Err(e) }
+            let .Some(pr) = poll_row else {
+                fail board.Failure.Invalid("This poll option does not exist.")
+            }
+            let _ = sql.exec(
+                "INSERT INTO poll_votes (poll_id, option_id, actor) VALUES ($1, $2, $3) ON CONFLICT (poll_id, actor) DO UPDATE SET option_id = excluded.option_id, created_at = now()",
+                [sql.Val.Int(pr.id), sql.Val.Int(option_id), sql.Val.Bytes(actor.to_vec())],
+            ) catch { e => return .Err(e) }
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+}
+
+pub fn report(post_id: i64, actor: [u8], reason: str) needs { sql.Db } fails { sql.Error, board.Failure } {
+    if reason.is_empty() || posts.char_count(reason) > posts.MAX_REASON {
+        fail .Invalid("The reason must have 1 to 200 characters.")
+    }
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec(
+                "SELECT pg_advisory_xact_lock(hashtextextended(encode($1::bytea, 'hex'), 0))",
+                [sql.Val.Bytes(actor.to_vec())],
+            ) catch { e => return .Err(e) }
+            let cnt = sql.query_one<ReportCountRow>(
+                "SELECT count(*)::bigint AS total FROM reports WHERE actor = $1 AND created_at > now() - interval '1 hour'",
+                [sql.Val.Bytes(actor.to_vec())],
+            ) catch { e => return .Err(e) }
+            if cnt.total >= REPORTS_PER_HOUR {
+                fail board.Failure.Invalid("Too many reports. Try again in an hour.")
+            }
+            let affected = sql.exec(
+                "INSERT INTO reports (post_id, actor, reason) SELECT id, $2, $3 FROM posts WHERE id = $1 ON CONFLICT (post_id, actor) DO UPDATE SET reason = excluded.reason",
+                [sql.Val.Int(post_id), sql.Val.Bytes(actor.to_vec()), sql.Val.Text(reason.clone())],
+            ) catch { e => return .Err(e) }
+            if affected == 0 {
+                fail board.Failure.NotFound
+            }
+            .Ok(())
+        }
+    }?
+}
+
+priv fn self_delete_check(own: bool, age_seconds: i64, is_op: bool, count: i64) fails { board.Failure } {
+    if !own {
+        fail .Invalid("This is not your post, or your cookie has changed.")
+    }
+    if age_seconds > SELF_DELETE_WINDOW_SEC {
+        fail .Invalid("You can delete your post only within an hour.")
+    }
+    if is_op && count > 1 {
+        fail .Invalid("The thread already has replies. Only a moderator can delete it.")
+    }
+}
+
+pub fn delete_own(post_id: i64, poster: [u8]) -> Vec<Removed> needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let removed: Vec<Removed> = []
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let p_opt = sql.query_opt<SelfDeleteRow>(
+                "SELECT coalesce(p.poster = $2, false) AS own, extract(epoch FROM (now() - p.created_at))::bigint AS age_seconds, t.post_count::bigint AS post_count, p.id = t.id AS is_op FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1 FOR UPDATE OF t",
+                [sql.Val.Int(post_id), sql.Val.Bytes(poster.to_vec())],
+            ) catch { e => return .Err(e) }
+            let .Some(p) = p_opt else {
+                fail board.Failure.NotFound
+            }
+            self_delete_check(p.own, p.age_seconds, p.is_op, p.post_count)?
+            removed = delete_posts([post_id]) catch { e => return .Err(e) }
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+    removed
+}
+
+priv fn verdict_min_role(v: Verdict) -> posts.Role {
+    if v.global || v.ban_files {
+        return .Admin
+    }
+    if v.ban_seconds > 0 || v.delete_all {
+        return .Moderator
+    }
+    .Janitor
+}
+
+priv fn validate_verdict(v: Verdict) fails { board.Failure } {
+    if v.ban_seconds < 0 || v.ban_seconds > MAX_BAN_HOURS * 3600 {
+        fail .Invalid("Choose the ban length.")
+    }
+    if v.ban_seconds > 0 && (v.reason.is_empty() || posts.char_count(v.reason) > posts.MAX_REASON) {
+        fail .Invalid("The reason must have 1 to 200 characters.")
+    }
+    if !v.delete && !v.delete_all && !v.ban_files && v.ban_seconds == 0 {
+        fail .Invalid("Choose an action.")
+    }
+}
+
+pub fn moderate(by: Option<board.Staff>, post_id: i64, v: Verdict) -> Vec<Removed> needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    validate_verdict(v)?
+    let .Some(staff) = by else {
+        fail .Forbidden
+    }
+    let removed: Vec<Removed> = []
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let t_opt = sql.query_opt<TargetRow>(
+                "SELECT t.board, p.thread_id, (p.actor IS NOT NULL) AS has_actor, p.actor FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1",
+                [sql.Val.Int(post_id)],
+            ) catch { e => return .Err(e) }
+            let .Some(t) = t_opt else {
+                fail board.Failure.NotFound
+            }
+            let role = board.role_on(by, t.board)
+            if posts.role_rank(role) < posts.role_rank(verdict_min_role(v)) {
+                fail board.Failure.Forbidden
+            }
+            if (v.ban_seconds > 0 || v.delete_all) && !t.has_actor {
+                fail board.Failure.Invalid("The author's data is already erased, so you cannot ban them.")
+            }
+            if v.ban_seconds > 0 {
+                let .Some(actor_bytes) = t.actor else {
+                    fail board.Failure.Invalid("The author's data is already erased, so you cannot ban them.")
+                }
+                let scope = if v.global { sql.Val.Null } else { sql.Val.Text(t.board.clone()) }
+                let ban = sql.query_one<BanEndRow>(
+                    "INSERT INTO bans (actor, board, reason, created_by, expires_at, post_id) VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::bigint::double precision), $6) RETURNING to_char(expires_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS until",
+                    [
+                        sql.Val.Bytes(actor_bytes.clone()),
+                        scope,
+                        sql.Val.Text(v.reason.clone()),
+                        sql.Val.Text(staff.name.clone()),
+                        sql.Val.Int(v.ban_seconds),
+                        sql.Val.Int(post_id),
+                    ],
+                ) catch { e => return .Err(e) }
+                let detail = "until ${ban.until} UTC: "
+                detail.push(v.reason)
+                log_action(staff, "Ban", if v.global { .None } else { .Some(t.board.clone()) }, .Some(post_id), detail) catch { e => return .Err(e) }
+            }
+            if v.ban_files {
+                ban_files(staff, t.board, post_id) catch { e => return .Err(e) }
+            }
+            if v.delete_all {
+                let .Some(actor_bytes) = t.actor else {
+                    fail board.Failure.Invalid("The author's data is already erased, so you cannot ban them.")
+                }
+                let id_rows = sql.query_as<PostNextIdRow>(
+                    "SELECT p.id FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.actor = $1 AND ($2 OR t.board = $3)",
+                    [sql.Val.Bytes(actor_bytes.clone()), sql.Val.Bool(v.global), sql.Val.Text(t.board.clone())],
+                ) catch { e => return .Err(e) }
+                let ids: Vec<i64> = []
+                for r in id_rows {
+                    ids.push(r.id)
+                }
+                let detail = "posts: "
+                std.text.push_i64(mut detail, ids.len().to_i64())
+                log_action(staff, "Deletion", .Some(t.board.clone()), .Some(post_id), detail) catch { e => return .Err(e) }
+                removed = delete_posts(ids.view_of()) catch { e => return .Err(e) }
+            } else if v.delete {
+                log_action(staff, "Deletion", .Some(t.board.clone()), .Some(post_id), "posts: 1") catch { e => return .Err(e) }
+                removed = delete_posts([post_id]) catch { e => return .Err(e) }
+            }
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+    removed
+}
+
+priv fn ban_files(staff: board.Staff, slug: str, post_id: i64) needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<PostNextIdRow>(
+        "UPDATE files SET touched_at = '-infinity' WHERE id IN (SELECT file_id FROM post_files WHERE post_id = $1) RETURNING id",
+        [sql.Val.Int(post_id)],
+    )?
+    if rows.is_empty() {
+        log_action(staff, "Files banned", .Some(slug.clone()), .Some(post_id), "files: 0")?
+        return
+    }
+    let ids: Vec<i64> = []
+    for r in rows {
+        ids.push(r.id)
+    }
+    let csv = join_i64_csv(ids.view_of())
+    let _ = sql.exec(
+        "INSERT INTO banned_files (sha256, created_by, fingerprint) SELECT sha256, $2, fingerprint FROM files WHERE id = ANY(string_to_array($1, ',')::bigint[]) ON CONFLICT DO NOTHING",
+        [sql.Val.Text(csv), sql.Val.Text(staff.name.clone())],
+    )?
+    detach_files(ids.view_of())?
+    let detail = "files: "
+    std.text.push_i64(mut detail, ids.len().to_i64())
+    log_action(staff, "Files banned", .Some(slug.clone()), .Some(post_id), detail)?
+}
+
+pub fn detach_files(ids: [i64]) needs { sql.Db } fails { sql.Error } {
+    if ids.len() == 0 {
+        return
+    }
+    let csv = join_i64_csv(ids)
+    let rows = sql.query_as<ThreadIdRow>(
+        "WITH gone AS (DELETE FROM post_files WHERE file_id = ANY(string_to_array($1, ',')::bigint[]) RETURNING post_id) SELECT DISTINCT p.thread_id FROM gone JOIN posts p ON p.id = gone.post_id",
+        [sql.Val.Text(csv)],
+    )?
+    let threads: Vec<i64> = []
+    for r in rows {
+        threads.push(r.thread_id)
+    }
+    recount(threads.view_of())?
+}
+
+priv fn delete_posts(ids: [i64]) -> Vec<Removed> needs { sql.Db } fails { sql.Error } {
+    if ids.len() == 0 {
+        return []
+    }
+    let csv = join_i64_csv(ids)
+    let _ = sql.exec(
+        "SELECT FROM threads WHERE id IN (SELECT thread_id FROM posts WHERE id = ANY(string_to_array($1, ',')::bigint[])) ORDER BY id FOR UPDATE",
+        [sql.Val.Text(csv.clone())],
+    )?
+    let _ = sql.exec(
+        "SELECT FROM posts WHERE id = ANY(string_to_array($1, ',')::bigint[]) OR thread_id = ANY(string_to_array($1, ',')::bigint[]) ORDER BY id FOR UPDATE",
+        [sql.Val.Text(csv.clone())],
+    )?
+    let _ = sql.exec(
+        "INSERT INTO telegram_outbox (board, chat_id, topic_id, delete_message) SELECT t.board, m.chat_id, 0, m.message_id FROM telegram_messages m JOIN posts p ON p.id = m.post_id JOIN threads t ON t.id = p.thread_id WHERE m.outgoing AND (p.id = ANY(string_to_array($1, ',')::bigint[]) OR p.thread_id = ANY(string_to_array($1, ',')::bigint[])) AND NOT (p.thread_id = ANY(string_to_array($1, ',')::bigint[]) AND EXISTS (SELECT FROM telegram_topics x WHERE x.thread_id = p.thread_id AND x.chat_id = m.chat_id AND x.topic_id = m.topic_id))",
+        [sql.Val.Text(csv.clone())],
+    )?
+    let rrows = sql.query_as<RemovedRow>(
+        "DELETE FROM posts WHERE id = ANY(string_to_array($1, ',')::bigint[]) RETURNING id AS post_id, thread_id",
+        [sql.Val.Text(csv.clone())],
+    )?
+    let _ = sql.exec(
+        "DELETE FROM threads WHERE id = ANY(string_to_array($1, ',')::bigint[])",
+        [sql.Val.Text(csv)],
+    )?
+    let removed: Vec<Removed> = []
+    let threads: Vec<i64> = []
+    for r in rrows {
+        removed.push(Removed { post_id: r.post_id, thread_id: r.thread_id })
+        threads.push(r.thread_id)
+    }
+    threads.sort()
+    let unique_threads: Vec<i64> = []
+    for i in 0..threads.len() {
+        if i == 0 || threads[i] != threads[i - 1] {
+            unique_threads.push(threads[i])
+        }
+    }
+    recount(unique_threads.view_of())?
+    removed
+}
+
+priv fn recount(threads: [i64]) needs { sql.Db } fails { sql.Error } {
+    if threads.len() == 0 {
+        return
+    }
+    let csv = join_i64_csv(threads)
+    let q = "UPDATE threads t SET post_count = (SELECT count(*) FROM posts WHERE thread_id = t.id), file_count = (SELECT count(*) FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE p.thread_id = t.id), bumped_at = coalesce((SELECT max(created_at) FROM (SELECT created_at, sage FROM posts WHERE thread_id = t.id ORDER BY id LIMIT CASE WHEN t.board <> 'rooms' AND NOT "
+    q.push(LINKED_TO_CHAT)
+    q.push(" THEN b.bump_limit END) counted WHERE NOT sage), t.bumped_at) FROM boards b WHERE b.slug = t.board AND t.id = ANY(string_to_array($1, ',')::bigint[])")
+    let _ = sql.exec(q, [sql.Val.Text(csv)])?
+}
+
+pub fn update_thread_op(by: Option<board.Staff>, slug: str, thread_id: i64, subject: str, body: str, att: Option<Attachment>, remove_files: bool) needs { sql.Db, Changes, std.sys.Random } fails { sql.Error, board.Failure } {
+    let .Some(staff) = by else {
+        fail .Forbidden
+    }
+    let role = board.role_on(by, slug)
+    if posts.role_rank(role) < posts.role_rank(.Moderator) {
+        fail .Forbidden
+    }
+    let ps = load_settings()?
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let subject_sql = "UPDATE threads SET subject = CASE WHEN "
+            subject_sql.push(vis_expr("subject", ps.mask_mentions))
+            subject_sql.push(" = $3 THEN subject ELSE $3 END WHERE id = $1 AND board = $2")
+            let changed = sql.exec(subject_sql, [sql.Val.Int(thread_id), sql.Val.Text(slug.clone()), sql.Val.Text(subject.clone())]) catch { e => return .Err(e) }
+            if changed == 0 {
+                fail board.Failure.NotFound
+            }
+            let old_sql = "SELECT "
+            old_sql.push(vis_expr("body", ps.mask_mentions))
+            old_sql.push(" AS body, coalesce(array_to_string(rolls, ','), '') AS rolls_csv, ((sticker_id <> '')::int + CASE WHEN $2 THEN 1 WHEN $3 THEN 0 ELSE (SELECT count(*) FROM post_files WHERE post_id = $1) END)::bigint AS media FROM posts WHERE id = $1 FOR UPDATE")
+            let old = sql.query_one<OldOpRow>(old_sql, [sql.Val.Int(thread_id), sql.Val.Bool(att.is_some()), sql.Val.Bool(remove_files)]) catch { e => return .Err(e) }
+            posts.check_text(true, subject, body, old.media)?
+            if old.body != body {
+                let nodes = markup.parse(body)
+                let rolls = markup.edit_rolls(nodes.view_of(), old.body, parse_rolls(old.rolls_csv).view_of()) catch { _ => fail board.Failure.Internal("roll dice failed") }
+                let _ = sql.exec(
+                    "UPDATE posts SET body = $2, rolls = $3::integer[] WHERE id = $1",
+                    [sql.Val.Int(thread_id), sql.Val.Text(body.clone()), sql.Val.Text(format_rolls_pg_array(rolls.view_of()))],
+                ) catch { e => return .Err(e) }
+                let _ = sql.exec("DELETE FROM post_links WHERE source = $1", [sql.Val.Int(thread_id)]) catch { e => return .Err(e) }
+                write_links(thread_id, slug, nodes.view_of()) catch { e => return .Err(e) }
+            }
+            if remove_files || att.is_some() {
+                let _ = sql.exec(
+                    "DELETE FROM post_files WHERE post_id = $1",
+                    [sql.Val.Int(thread_id)],
+                ) catch { e => return .Err(e) }
+            }
+            if att is .Some(a) {
+                attach_files(thread_id, [Attachment { file_id: a.file_id, name: a.name.clone(), spoiler: a.spoiler }], ps.similar_bans) catch {
+                    sql.Error.Connection => return .Err(.Connection),
+                    sql.Error.Busy => return .Err(.Busy),
+                    sql.Error.Timeout => return .Err(.Timeout),
+                    sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                    sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                    sql.Error.Constraint => return .Err(.Constraint),
+                    sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                    sql.Error.NotFound => return .Err(.NotFound),
+                    sql.Error.Decode => return .Err(.Decode),
+                    sql.Error.Transaction => return .Err(.Transaction),
+                    sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                    sql.Error.Usage => return .Err(.Usage),
+                    sql.Error.Internal => return .Err(.Internal),
+                    bf => fail bf,
+                }
+            }
+            if remove_files || att.is_some() {
+                let _ = sql.exec("UPDATE threads SET file_count = (SELECT count(*) FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE p.thread_id = $1) WHERE id = $1", [sql.Val.Int(thread_id)]) catch { e => return .Err(e) }
+            }
+            log_action(staff, "Chat thread appearance", .Some(slug.clone()), .Some(thread_id), subject) catch { e => return .Err(e) }
+            .Ok(())
+        }
+    }?
+    Changes.raise()
+}
+
+pub fn log_action(by: board.Staff, action: str, slug: Option<str>, post_id: Option<i64>, detail: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO mod_log (staff, action, board, post_id, detail) VALUES ($1, $2, $3, $4, $5)",
+        [sql.Val.Text(by.name.clone()), sql.Val.Text(action.clone()), opt_text(slug), opt_int(post_id), sql.Val.Text(detail.clone())],
+    )?
+}

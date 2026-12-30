@@ -1,0 +1,213 @@
+/// Starts the board: configuration, migrations, CLI subcommands, worker pool and the server.
+namespace chan
+
+const WORKERS: u64 = 16
+const MAX_IN_FLIGHT: u64 = 256
+const DRAIN_MS: u64 = 20_000
+/// The largest media file, since a reply is held in memory whole.
+const MAX_REPLY: u64 = 67_108_864
+const MAX_CONNS: u64 = 4096
+/// Allows a 95 MiB upload over a slow line (5 min) while dropping stalled or idle sockets promptly.
+const UPLOAD_IDLE_MS: u64 = 300_000
+const READ_PROGRESS_MS: u64 = 30_000
+const WRITE_MS: u64 = 30_000
+const LINGER_MS: u64 = 2_000
+const CAPTCHA_SOUNDS_PATH: str = "src/captcha/sounds_ru.bin"
+const UPKEEP_INTERVAL_NS: u64 = 600_000_000_000
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, identity.IdentityFfi, curl.CurlFfi } {
+        match try run() {
+            .Ok(_) => 0,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("{\"level\":\"ERROR\",\"msg\":${std.json.encode("$e")}}")
+                1
+            },
+        }
+    }
+}
+
+/// Why the process ended. The text goes to the log, so it never holds the database address.
+@derive(Show)
+enum Stopped { Config(str), Database(str), Server(str), Usage(str) }
+
+priv fn run()
+    needs {
+        std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals,
+        std.sys.Stdio, std.tasks.Tasks, identity.IdentityFfi, curl.CurlFfi, std.os.Libc,
+    }
+    fails { Stopped }
+{
+    let cfg = config.load() catch { config.Invalid { problems } => fail .Config(std.text.join(problems, "; ")) }
+    migrate(cfg.database_url) catch { e => fail .Database("migrations: $e") }
+    let pool = sql.pg.Pool.open_url(cfg.database_url) catch { e => fail .Database("$e") }
+    defer pool.close()
+    let args = std.os.args()
+    if args.len() == 0 {
+        return serve(cfg, pool) catch {
+            std.sys.IoError { kind, .. } => fail .Server("$kind"),
+            http.RouteConflict.Duplicate { path, .. } | http.RouteConflict.InvalidPattern { path, .. } => fail .Server("route $path"),
+            http.RouteConflict.AmbiguousParam { first_path, second_path, .. } | http.RouteConflict.AmbiguousAffix { first_path, second_path, .. } => fail .Server("routes $first_path and $second_path match the same address"),
+            http.RouteConflict.DuplicateRouteId { id } => fail .Server("route id $id is used twice"),
+            http.RouteConflict.BacktrackLimitExceeded { .. } => fail .Server("the routes are too ambiguous"),
+            http.WorkerLimitExceeded { limit, .. } => fail .Server("this machine allows $limit workers"),
+        }
+    }
+    if args.len() == 2 && args[0] == "admin" {
+        let pw = read_password()?
+        return provide { sql.pg.Pooled(pool), store.Changes.Memory } {
+            staff.create_account(args[1], pw, true) catch {
+                board.Failure.Invalid(m) => fail .Usage(m),
+                board.Failure.NotFound => fail .Usage("there is no such account"),
+                sql.Error.Connection | sql.Error.Timeout => fail .Database("no connection"),
+                _ => fail .Database("the account was not saved"),
+            }
+        }
+    }
+    if args.len() == 2 && args[0] == "password" {
+        let pw = read_password()?
+        return provide { sql.pg.Pooled(pool), store.Changes.Memory } {
+            staff.set_password(args[1], pw) catch {
+                board.Failure.Invalid(m) => fail .Usage(m),
+                board.Failure.NotFound => fail .Usage("there is no such account"),
+                sql.Error.Connection | sql.Error.Timeout => fail .Database("no connection"),
+                _ => fail .Database("the account was not saved"),
+            }
+        }
+    }
+    fail .Usage("usage: chan [admin NAME | password NAME]")
+}
+
+/// Reads one line, as typed or piped. Spaces are part of the password.
+priv fn read_password() -> str needs { std.sys.Stdio } fails { Stopped } {
+    let _ = try std.sys.Stdio.write_err_bytes(b"Password: ")
+    let buf = std.bytes.Bytes.with_capacity(128)
+    let n: u64 = 1
+    while n > 0 && (buf.len() == 0 || buf.view_of()[buf.len() - 1] != '\n') {
+        n = std.sys.Stdio.read_in(mut buf) catch { _ => fail .Usage("could not read the password") }
+    }
+    let raw = std.text.from_utf8_slice(buf.view_of()) catch { _ => fail .Usage("the password is not UTF-8 text") }
+    if raw.is_empty() { fail .Usage("no password was given") }
+    let line = raw[0..raw.find("\n") ?? raw.len()]
+    if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+}
+
+priv fn migrate(url: str) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let conn = db.connect(url)?
+    defer conn.close()
+    db.migrate(mut conn)?
+}
+
+priv fn serve(cfg: config.Config, pool: sql.pg.Pool)
+    needs {
+        std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.sys.Stdio,
+        std.tasks.Tasks, identity.IdentityFfi, curl.CurlFfi, std.os.Libc,
+    }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
+{
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    let preview_cache = pages.make_preview_cache()?
+    defer std.sync.Shared.release_mutex(move preview_cache)
+    let idx = assets.load_index()?
+    let workers = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT },
+        workers: WORKERS,
+        max_response_bytes: MAX_REPLY,
+    })?
+    defer workers.release()
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let room_state = std.sync.Shared.new_mutex(rooms.new_state())
+    defer std.sync.Shared.release_mutex(move room_state)
+    let release_state = std.sync.Shared.new_mutex(releases.new_scheduler_state())
+    defer std.sync.Shared.release_mutex(move release_state)
+    // The bot has its own HTTP client, because a local Bot API server has a private address.
+    provide { curl.Client(telegram.client_options()) } {
+        provide { telegram.Api.Live(cfg.telegram_api.clone(), cfg.telegram_token.clone()) } {
+            provide {
+                rooms.Service.Live(room_state, !cfg.youtube_key.is_empty()),
+                releases.Service.Live(release_state),
+                http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: live.MAX_PENDING, max_topics: MAX_CONNS }),
+                web.Site.Fixed(cfg.clone(), idx),
+                web.Peers.Memory,
+                assets.FileReplies.Memory,
+                store.Changes.Memory,
+                pages.PreviewCache.Memory(preview_cache),
+                curl.Client(curl.Options.public_only()),
+                media.DiskLibrary(cfg.data_dir.clone()),
+                telegram.Forum.Live(cfg.clone(), pool),
+                web.LoginLimiter.Memory,
+                web.UploadGate.Memory,
+                web.BodyBudget.Memory,
+                live.HubControl.Memory,
+                live.Hub.Live(pool, cfg.timezone.clone(), cfg.origin.clone()),
+                web.Limiters.Memory,
+                web.Risk.Memory,
+                captcha.Service.Memory(CAPTCHA_SOUNDS_PATH),
+                web.FragmentCache.Memory,
+                web.SettingsCache.Memory,
+                web.YandexCache.Memory(""),
+                web.Gate.Memory(web.PARALLEL_BUILDS),
+            } {
+                provide { web.Admission.Live(pool, cfg.clone()) } {
+                    provide { web.Workers(pool) } {
+                        scope {
+                            let running = fork { workers.run() }
+                            defer std.tasks.Task.join_ok(move running)
+                            defer workers.close()
+                            // `sql.Db` holds one open transaction, so every job has its own over the shared pool.
+                            let upkeep = fork { provide { sql.pg.Pooled(pool) } { run_upkeep(stop.token(), cfg.data_dir) } }
+                            defer std.tasks.Task.join_ok(move upkeep)
+                            let clock = fork { provide { sql.pg.Pooled(pool) } { rooms.run(stop.token()) } }
+                            defer std.tasks.Task.join_ok(move clock)
+                            let calendar = fork { provide { sql.pg.Pooled(pool) } { releases.run(releases.default_source(), stop.token()) } }
+                            defer std.tasks.Task.join_ok(move calendar)
+                            let bot = fork { telegram.run(cfg, pool, stop.token()) }
+                            defer std.tasks.Task.join_ok(move bot)
+                            defer stop.cancel()
+                            defer live.HubControl.close()
+                            let http_cfg = http.Config {
+                                max_body: web.UPLOAD_LIMIT,
+                                idle_ms: UPLOAD_IDLE_MS,
+                                read_progress_ms: READ_PROGRESS_MS,
+                                write_ms: WRITE_MS,
+                                linger_ms: LINGER_MS,
+                            }
+                            let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+                                addr: cfg.host,
+                                port: cfg.port,
+                                max_conns: MAX_CONNS,
+                                drain_ms: DRAIN_MS,
+                                config: http_cfg,
+                            })?
+                            defer handle.release()
+                            provide { web.PeerNet, http.WorkerLane.FromPool(workers), web.Server(cfg.resolver()), http.Ticker.None, http.PipeLane.None } {
+                                std.sys.Stdio.eprintln("{\"level\":\"INFO\",\"msg\":\"listening\",\"port\":${cfg.port}}")
+                                server.run_on_signals(signals)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Removes old rows and files until SIGTERM. A failed round is logged and tried again with the next one.
+priv fn run_upkeep(stop: std.tasks.CancelToken, data_dir: str) needs { store.Changes, media.Library, sql.Db, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    while !stop.is_cancelled() {
+        store.run_upkeep(data_dir) catch {
+            board.Failure.Internal(m) => log("ERROR", "upkeep: $m"),
+            board.Failure.Invalid(_) | board.Failure.Limit { .. } | board.Failure.TooFast { .. } | board.Failure.Banned { .. } | board.Failure.NotFound | board.Failure.Forbidden | board.Failure.CaptchaNeeded | board.Failure.TooManyRequests | board.Failure.Busy | board.Failure.Duplicate => log("ERROR", "upkeep failed"),
+            e => log("ERROR", "upkeep: $e"),
+        }
+        let _ = stop.wait_timeout(UPKEEP_INTERVAL_NS)
+    }
+}
+
+priv fn log(level: str, msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"$level\",\"msg\":${std.json.encode(msg)}}")
+}

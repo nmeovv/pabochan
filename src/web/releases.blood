@@ -1,0 +1,635 @@
+/// HTTP handlers and HTML rendering for the release calendar (/releases/* and /staff/releases*).
+namespace web
+
+/// GET /releases
+pub fn releases_slash(_v: Visitor, _req: http.Request) -> http.Response {
+    http.Response.empty(302).with_header("Location", "/releases/")
+}
+
+/// GET /releases/
+pub fn releases_page(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, Limiters, Gate, sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    if !settings.releases { fail board.Failure.NotFound }
+    let (today_y, today_m, _today_d, today_iso) = releases.korean_today()
+    let raw_q = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+    let f = releases.parse_filter(raw_q, today_y, today_m)?
+    let all_artists = store.release_artists()?
+    let artists: Vec<releases.ReleaseArtist> = []
+    let artist_ok = f.artist_id == 0
+    for a in all_artists {
+        if a.enabled {
+            if a.id == f.artist_id { artist_ok = true }
+            artists.push(a.clone())
+        }
+    }
+    if !artist_ok { fail board.Failure.NotFound }
+    let years = store.release_years()?
+    let found = if f.query.is_empty() { store.releases_list(f)? } else { find_releases(v, f)? }
+    let status = store.calendar_status()?
+    let boards = store.boards()?
+    let p = room_page_frame(
+        v,
+        settings,
+        boards,
+        rel_tr(v.lang, "Releases"),
+        rel_tr(v.lang, "K-pop releases by date: albums, singles and pre-releases."),
+        "rose",
+        "releases",
+        false,
+    )
+    rr_html_reply(200, render_releases(p, status, f, today_y, today_m, today_iso, years, artists, found))
+}
+
+priv fn find_releases(v: Visitor, f: releases.ReleaseFilter) -> Vec<releases.Release> needs { Limiters, Gate, sql.Db, std.sys.Clock } fails { sql.Error, board.Failure } {
+    enter_search(v)?
+    defer Gate.leave()
+    store.search_releases(f) catch {
+        sql.Error.Timeout => fail board.Failure.Invalid("The search took too long. Use a more specific text."),
+        e => fail e,
+    }
+}
+
+/// Exported helper for rendering upcoming releases on the home page.
+pub fn upcoming_releases_html(lang: markup.Lang, limit: i64) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let settings = store.load_settings()?
+    if !settings.releases || !settings.releases_home { return "" }
+    let (_, _, _, today_iso) = releases.korean_today()
+    let (found, _) = store.next_releases(limit)?
+    if found.is_empty() { return "" }
+    let out = ""
+    let mapped: Vec<releases.Release> = []
+    for r in found {
+        mapped.push(releases.Release {
+            post_id: 0,
+            day: r.day.clone(),
+            at: r.at_iso.clone(),
+            artist: r.artist.clone(),
+            kind: r.kind.clone(),
+            title: r.title.clone(),
+            track: r.track.clone(),
+            youtube: r.youtube.clone(),
+            spotify: r.spotify.clone(),
+            source_url: r.source_url.clone(),
+            cover: r.cover.clone(),
+            artist_ids: if r.first_artist_id != 0 { [r.first_artist_id] } else { [] },
+        })
+    }
+    push_release_cards(mut out, lang, mapped, today_iso, false)
+    out
+}
+
+/// GET /staff/releases
+pub fn staff_releases(v: Visitor, _req: http.Request) -> http.Response needs { Site, rooms.Service, releases.Service, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let settings = store.load_settings()?
+    let rsettings = releases.ReleasePatch {
+        releases: settings.releases,
+        releases_home: settings.releases_home,
+        release_covers: settings.release_covers,
+        release_new_artists: settings.release_new_artists,
+        release_hours: settings.release_hours,
+    }
+    show_staff_releases(v, rsettings, "", 200)?
+}
+
+/// POST /staff/releases
+pub fn save_release_settings(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, releases.Service, store.Changes, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let pairs = form(req)?
+    let next = releases.ReleasePatch {
+        releases: rr_checked(pairs, "releases"),
+        releases_home: rr_checked(pairs, "releases_home"),
+        release_covers: rr_checked(pairs, "release_covers"),
+        release_new_artists: rr_checked(pairs, "release_new_artists"),
+        release_hours: rr_i64(pairs, "release_hours"),
+    }
+    let started = store.save_release_patch(v.staff, next) catch {
+        board.Failure.Invalid(msg) => return show_staff_releases(v, next, msg, 422)?,
+        sql.Error.Timeout => return show_staff_releases(v, next, "Database timeout.", 503)?,
+        sql.Error.Busy => return show_staff_releases(v, next, "Database busy.", 503)?,
+        _ => return show_staff_releases(v, next, "Failed to save release settings.", 500)?,
+    }
+    if started { releases.Service.refresh() }
+    see_other("/staff/releases")
+}
+
+/// POST /staff/releases/artists
+pub fn save_release_artists(v: Visitor, req: http.Request) -> http.Response needs { releases.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let pairs = form(req)?
+    let shown = parse_form_ids(rr_all_values(pairs, "shown"))
+    let all_mode = field(pairs, "all")
+    let enabled: Vec<i64> = if all_mode == "on" {
+        shown.clone()
+    } else if all_mode == "off" {
+        []
+    } else {
+        parse_form_ids(rr_all_values(pairs, "artist"))
+    }
+    store.set_release_artists(v.staff, shown, enabled)?
+    releases.Service.refresh()
+    see_other("/staff/releases#artists")
+}
+
+/// POST /staff/releases/check
+pub fn check_releases(_v: Visitor, _req: http.Request) -> http.Response needs { releases.Service } {
+    releases.Service.refresh()
+    see_other("/staff/releases")
+}
+
+priv fn show_staff_releases(v: Visitor, rsettings: releases.ReleasePatch, message: str, code: u16) -> http.Response needs { Site, rooms.Service, releases.Service, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let artists = store.release_artists()?
+    let status = store.release_status()?
+    let running = releases.Service.running()
+    let p = room_page_frame(v, settings, boards, "Releases", "", "rose", "", false)
+    rr_html_reply(code, render_staff_releases(p, rsettings, artists, status, running, message))
+}
+
+priv fn parse_form_ids(values: [str]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for v in values {
+        if (std.num.parse_i64(v) catch { _ => -1 }) >= 0 {
+            out.push(std.num.parse_i64(v) catch { _ => 0 })
+        }
+    }
+    out
+}
+
+pub fn render_releases(
+    p: pages.Page,
+    status: releases.CalendarStatus,
+    f: releases.ReleaseFilter,
+    today_y: i64,
+    today_m: i64,
+    today_iso: str,
+    years: [i64],
+    artists: [releases.ReleaseArtist],
+    found: [releases.Release],
+) -> str {
+    let out = ""
+    pages.push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>")
+    rr_esc(mut out, rel_tr(p.lang, "Releases"))
+    out.push("</h1></div><main id=\"content\" class=\"releases-page\">")
+    if !status.ready {
+        out.push("<p class=\"empty\">")
+        rr_esc(mut out, rel_tr(p.lang, "Releases are still loading."))
+        out.push("</p>")
+    } else {
+        push_release_list(mut out, p.lang, f, today_y, today_m, today_iso, years, artists, found)
+    }
+    out.push("<p class=\"note\">")
+    rr_esc(mut out, rel_tr(p.lang, "Data and covers:"))
+    out.push(" <a href=\"https://kpopofficial.com\" rel=\"nofollow noopener\">kpopofficial.com</a>")
+    if !status.finished_at.is_empty() {
+        out.push(" · ")
+        rr_esc(mut out, rel_tr(p.lang, "updated"))
+        out.push(" ")
+        push_stamp(mut out, p.lang, status.finished_at, status.finished_date, status.finished_dow, status.finished_hm)
+    }
+    out.push("</p></main>")
+    pages.push_layout_close(mut out, p)
+    out
+}
+
+priv fn push_release_list(
+    mut out: str,
+    lang: markup.Lang,
+    f: releases.ReleaseFilter,
+    today_y: i64,
+    today_m: i64,
+    today_iso: str,
+    years: [i64],
+    artists: [releases.ReleaseArtist],
+    found: [releases.Release],
+) {
+    let past = past_releases_count(found, f, today_y, today_m, today_iso)
+    let filtered = f.year != today_y || f.month != today_m || f.artist_id != 0
+    out.push("<form class=\"release-search-form\" action=\"/releases/\"><input type=\"search\" name=\"q\" value=\"")
+    rr_esc(mut out, f.query)
+    out.push("\" maxlength=\"100\" placeholder=\"")
+    rr_esc(mut out, rel_tr(lang, "Artist, album or track"))
+    out.push("\" aria-label=\"")
+    rr_esc(mut out, rel_tr(lang, "Search"))
+    out.push("\"><button>")
+    rr_esc(mut out, rel_tr(lang, "Search"))
+    out.push("</button></form><details class=\"filter\"")
+    if filtered { out.push(" open") }
+    out.push("><summary>")
+    rr_esc(mut out, rel_tr(lang, "Filter"))
+    out.push("</summary><form class=\"release-filter\" action=\"/releases/\" data-auto-submit>")
+    if !f.query.is_empty() {
+        out.push("<input type=\"hidden\" name=\"q\" value=\"")
+        rr_esc(mut out, f.query)
+        out.push("\">")
+    }
+    out.push("<label>")
+    rr_esc(mut out, rel_tr(lang, "Artist"))
+    out.push(" <select name=\"artist\">")
+    rr_push_option(mut out, "", rel_tr(lang, "All artists"), f.artist_id == 0)
+    for a in artists {
+        let v = ""
+        std.text.push_i64(mut v, a.id)
+        rr_push_option(mut out, v, a.name, f.artist_id == a.id)
+    }
+    out.push("</select></label><label>")
+    rr_esc(mut out, rel_tr(lang, "Month"))
+    out.push(" <select name=\"month\">")
+    rr_push_option(mut out, "", rel_tr(lang, "All months"), f.month == 0)
+    for m in 1i64..=12 {
+        let v = ""
+        std.text.push_i64(mut v, m)
+        rr_push_option(mut out, v, rel_month_name(lang, m), f.month == m)
+    }
+    out.push("</select></label><label>")
+    rr_esc(mut out, rel_tr(lang, "Year"))
+    out.push(" <select name=\"year\">")
+    rr_push_option(mut out, "", rel_tr(lang, "All years"), f.year == 0)
+    for y in release_years_with(years, f.year) {
+        let v = ""
+        std.text.push_i64(mut v, y)
+        rr_push_option(mut out, v, v, f.year == y)
+    }
+    out.push("</select></label><button>")
+    rr_esc(mut out, rel_tr(lang, "Show"))
+    out.push("</button></form></details><nav class=\"links months\" aria-label=\"")
+    rr_esc(mut out, rel_tr(lang, "Month"))
+    out.push("\">")
+    if releases.is_one_month(f) {
+        let prev = releases.shift_month(f, -1)
+        out.push("<a href=\"")
+        rr_esc(mut out, releases.filter_path(prev))
+        out.push("\" rel=\"prev\">← ")
+        rr_esc(mut out, rel_month_name(lang, prev.month))
+        out.push("</a>")
+    }
+    out.push("<h2>")
+    rr_esc(mut out, filter_title(lang, f))
+    out.push("</h2>")
+    if releases.is_one_month(f) {
+        let next = releases.shift_month(f, 1)
+        out.push("<a href=\"")
+        rr_esc(mut out, releases.filter_path(next))
+        out.push("\" rel=\"next\">")
+        rr_esc(mut out, rel_month_name(lang, next.month))
+        out.push(" →</a>")
+    }
+    if filtered || !f.query.is_empty() {
+        out.push("<a href=\"/releases/\">")
+        rr_esc(mut out, rel_tr(lang, "Current month"))
+        out.push("</a>")
+    }
+    out.push("</nav>")
+    if found.is_empty() {
+        out.push("<p class=\"empty\">")
+        rr_esc(mut out, rel_tr(lang, "No releases found."))
+        if (f.artist_id != 0 || !f.query.is_empty()) && (f.year != 0 || f.month != 0) {
+            let all_time = releases.ReleaseFilter { year: 0, month: 0, artist_id: f.artist_id, query: f.query.clone() }
+            out.push(" <a href=\"")
+            rr_esc(mut out, releases.filter_path(all_time))
+            out.push("\">")
+            rr_esc(mut out, rel_tr(lang, "All time"))
+            out.push("</a>")
+        }
+        out.push("</p>")
+    }
+    if past < found.len() {
+        let upcoming: Vec<releases.Release> = []
+        for i in past..found.len() { upcoming.push(found[i].clone()) }
+        push_release_cards(mut out, lang, upcoming, today_iso, f.year == 0)
+    }
+    if past > 0 {
+        out.push("<details class=\"past\"")
+        if past == found.len() { out.push(" open") }
+        out.push("><summary>")
+        rr_esc(mut out, rel_tr(lang, "Earlier this month"))
+        out.push(" <span class=\"tag\">")
+        std.text.push_u64(mut out, past)
+        out.push("</span></summary>")
+        let earlier: Vec<releases.Release> = []
+        for i in 0..past { earlier.push(found[i].clone()) }
+        push_release_cards(mut out, lang, earlier, today_iso, false)
+        out.push("</details>")
+    }
+    if found.len().to_i64() == releases.RELEASE_LIMIT {
+        out.push("<p class=\"note\">")
+        rr_esc(mut out, rel_tr(lang, "Not all releases are shown. Narrow the filter."))
+        out.push("</p>")
+    }
+}
+
+pub fn push_release_cards(mut out: str, lang: markup.Lang, found: [releases.Release], today_iso: str, show_year: bool) {
+    out.push("<ul class=\"releases\">")
+    for i in 0..found.len() {
+        let r = found[i]
+        if i == 0 || r.day != found[i - 1].day {
+            out.push("<li class=\"day\">")
+            rr_esc(mut out, rel_day_name(lang, r.day, show_year))
+            if r.day == today_iso {
+                out.push(" <span class=\"tag\">")
+                rr_esc(mut out, rel_tr(lang, "today"))
+                out.push("</span>")
+            }
+            out.push(" </li>")
+        }
+        out.push("<li>")
+        if !r.cover.is_empty() {
+            out.push("<img src=\"/releases/cover/")
+            rr_esc(mut out, r.cover)
+            out.push("\" width=\"48\" height=\"48\" alt=\"\" loading=\"lazy\" decoding=\"async\">")
+        } else {
+            out.push("<span class=\"no-cover\" aria-hidden=\"true\">♪</span>")
+        }
+        out.push("<div><span class=\"name\">")
+        if !r.artist_ids.is_empty() {
+            let af = releases.ReleaseFilter { year: 0, month: 0, artist_id: r.artist_ids[0], query: "" }
+            out.push("<a href=\"")
+            rr_esc(mut out, releases.filter_path(af))
+            out.push("\">")
+            rr_esc(mut out, r.artist)
+            out.push("</a>")
+        } else {
+            rr_esc(mut out, r.artist)
+        }
+        out.push(" - <strong>")
+        rr_esc(mut out, r.title)
+        out.push("</strong>")
+        if !r.kind.is_empty() {
+            out.push(" <small>")
+            rr_esc(mut out, r.kind)
+            out.push("</small>")
+        }
+        out.push("</span>")
+        if !r.track.is_empty() {
+            out.push("<small class=\"track\">")
+            rr_esc(mut out, rel_tr(lang, "Track:"))
+            out.push(" ")
+            rr_esc(mut out, r.track)
+            out.push("</small>")
+        }
+        out.push("<small class=\"when\">")
+        if !r.at.is_empty() {
+            rr_esc(mut out, korean_hour_label(lang, r.at))
+            out.push(" <time datetime=\"")
+            rr_esc(mut out, r.at)
+            out.push("\" data-korean-day=\"")
+            rr_esc(mut out, r.day)
+            out.push("\" hidden></time>")
+        } else {
+            rr_esc(mut out, rel_tr(lang, "time not announced"))
+        }
+        out.push("</small><span class=\"where\">")
+        if !r.youtube.is_empty() {
+            out.push("<a href=\"")
+            rr_esc(mut out, r.youtube)
+            out.push("\" rel=\"nofollow noopener\">YouTube</a>")
+        }
+        if !r.spotify.is_empty() {
+            out.push("<a href=\"")
+            rr_esc(mut out, r.spotify)
+            out.push("\" rel=\"nofollow noopener\">Spotify</a>")
+        }
+        out.push("<a href=\"")
+        rr_esc(mut out, r.source_url)
+        out.push("\" rel=\"nofollow noopener\">")
+        rr_esc(mut out, rel_tr(lang, "Source"))
+        out.push("</a></span></div></li>")
+    }
+    out.push("</ul>")
+}
+
+pub fn render_staff_releases(
+    p: pages.Page,
+    s: releases.ReleasePatch,
+    artists: [releases.ReleaseArtist],
+    status: releases.ReleaseStatus,
+    running: bool,
+    message: str,
+) -> str {
+    let out = ""
+    pages.push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>Staff: Releases</h1></div><nav class=\"links\" aria-label=\"Staff\">")
+    out.push("<a href=\"/staff\">Reports</a><a href=\"/staff/bans\">Bans</a><a href=\"/staff/log\">Log</a>")
+    out.push("<a href=\"/staff/boards\">Boards</a><a href=\"/staff/settings\">Settings</a>")
+    out.push("<a href=\"/staff/releases\" aria-current=\"page\">Releases</a><a href=\"/staff/accounts\">Accounts</a>")
+    out.push("<form method=\"post\" action=\"/staff/logout\"><button>Log out</button></form></nav><main id=\"content\">")
+    out.push("<section class=\"narrow\"><h2>Source check</h2><p>Source: <a href=\"https://kpopofficial.com\" rel=\"nofollow noopener\">kpopofficial.com</a>. Entries: ")
+    std.text.push_i64(mut out, status.posts)
+    out.push(", with covers: ")
+    std.text.push_i64(mut out, status.covers)
+    out.push(".</p><p>")
+    if running {
+        out.push("A check is running. The first load takes a few minutes, and covers take longer. Reload the page later.")
+    } else if !status.finished_at.is_empty() {
+        out.push("Last successful check: ")
+        push_stamp(mut out, .En, status.finished_at, status.finished_date, status.finished_dow, status.finished_hm)
+    } else if !s.releases {
+        out.push("The section is off, and the site does not contact the source.")
+    } else {
+        out.push("No check has succeeded yet.")
+    }
+    out.push("</p>")
+    if !running && !status.error.is_empty() {
+        out.push("<p class=\"error\">The last check failed: ")
+        rr_esc(mut out, status.error)
+        out.push(". The next try is in an hour. The site shows the previous data.</p>")
+    }
+    if s.releases && !running {
+        out.push("<form method=\"post\" action=\"/staff/releases/check\"><button>Check now</button></form>")
+    }
+    out.push("</section><form class=\"narrow\" method=\"post\" action=\"/staff/releases\"><h2>Settings</h2><p class=\"error\" role=\"alert\"")
+    if message.is_empty() { out.push(" hidden") }
+    out.push(">")
+    rr_esc(mut out, message)
+    out.push("</p>")
+    rr_push_check(mut out, "releases", "Releases section and loading from the source", s.releases)
+    rr_push_check(mut out, "releases_home", "Upcoming releases on the home page", s.releases_home)
+    rr_push_check(mut out, "release_covers", "Download covers and store them on this server", s.release_covers)
+    rr_push_check(mut out, "release_new_artists", "Turn on artists as soon as they first appear in the source", s.release_new_artists)
+    out.push("<label>Hours between checks<input type=\"number\" name=\"release_hours\" value=\"")
+    std.text.push_i64(mut out, s.release_hours)
+    out.push("\"></label><p class=\"hint\">After the first load, a check downloads only new and changed entries.</p><button>Save</button></form>")
+    out.push("<form class=\"narrow\" id=\"artists\" method=\"post\" action=\"/staff/releases/artists\"><h2>Artists</h2>")
+    if artists.is_empty() {
+        out.push("<p>The list appears after the first check of the source.</p>")
+    } else {
+        out.push("<p>The section shows releases by the selected artists. A joint release is shown when at least one of its artists is selected. The number next to a name is how many entries the artist has.</p>")
+        out.push("<input type=\"search\" class=\"catalog-filter\" data-catalog-filter hidden placeholder=\"Find an artist\" aria-label=\"Find an artist\"><ul class=\"artists\">")
+        for a in artists {
+            out.push("<li><input type=\"hidden\" name=\"shown\" value=\"")
+            std.text.push_i64(mut out, a.id)
+            out.push("\"><label class=\"check\"><input type=\"checkbox\" name=\"artist\" value=\"")
+            std.text.push_i64(mut out, a.id)
+            out.push("\"")
+            if a.enabled { out.push(" checked") }
+            out.push("> ")
+            rr_esc(mut out, a.name)
+            out.push(" <span class=\"tag\">")
+            std.text.push_i64(mut out, a.posts)
+            out.push("</span></label></li>")
+        }
+        out.push("</ul><button>Save</button><details><summary>Turn all on or off at once</summary><p class=\"hint\">This clears the current selection.</p><button name=\"all\" value=\"on\">Turn all on</button><button name=\"all\" value=\"off\">Turn all off</button></details>")
+    }
+    out.push("</form></main>")
+    pages.push_layout_close(mut out, p)
+    out
+}
+
+priv fn rr_push_check(mut out: str, name: str, label: str, checked: bool) {
+    out.push("<label class=\"check\"><input type=\"hidden\" name=\"")
+    rr_esc(mut out, name)
+    out.push("\" value=\"0\"><input type=\"checkbox\" name=\"")
+    rr_esc(mut out, name)
+    out.push("\" value=\"1\"")
+    if checked { out.push(" checked") }
+    out.push("> ")
+    rr_esc(mut out, label)
+    out.push("</label>")
+}
+
+priv fn rr_push_option(mut out: str, value: str, label: str, selected: bool) {
+    out.push("<option value=\"")
+    rr_esc(mut out, value)
+    out.push("\"")
+    if selected { out.push(" selected") }
+    out.push(">")
+    rr_esc(mut out, label)
+    out.push("</option>")
+}
+
+priv fn push_stamp(mut out: str, lang: markup.Lang, iso: str, date_s: str, dow: i64, hm: str) {
+    let day = if lang is .En {
+        match dow { 0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", _ => "Sat" }
+    } else {
+        match dow { 0 => "Вс", 1 => "Пн", 2 => "Вт", 3 => "Ср", 4 => "Чт", 5 => "Пт", _ => "Сб" }
+    }
+    out.push("<time datetime=\"")
+    rr_esc(mut out, iso)
+    out.push("\">")
+    rr_esc(mut out, date_s)
+    out.push(" ")
+    rr_esc(mut out, day)
+    out.push(" ")
+    rr_esc(mut out, hm)
+    out.push("</time>")
+}
+
+priv fn past_releases_count(found: [releases.Release], f: releases.ReleaseFilter, today_y: i64, today_m: i64, today_iso: str) -> u64 {
+    if f.year != today_y || f.month != today_m { return 0 }
+    for i in 0..found.len() {
+        if found[i].day >= today_iso { return i }
+    }
+    found.len()
+}
+
+priv fn release_years_with(years: [i64], chosen: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let found = false
+    for y in years {
+        if y == chosen { found = true }
+        out.push(y)
+    }
+    if chosen != 0 && !found {
+        out.push(chosen)
+        out.sort_by { a, b =>
+            if a > b { Ordering.Less } else if a < b { Ordering.Greater } else { Ordering.Equal }
+        }
+    }
+    out
+}
+
+priv fn filter_title(lang: markup.Lang, f: releases.ReleaseFilter) -> str {
+    let base = if releases.is_one_month(f) {
+        let s = rel_month_name(lang, f.month)
+        s.push(" ")
+        std.text.push_i64(mut s, f.year)
+        s
+    } else if f.month != 0 {
+        rel_month_name(lang, f.month)
+    } else if f.year != 0 {
+        let s = ""
+        std.text.push_i64(mut s, f.year)
+        s
+    } else {
+        rel_tr(lang, "All time")
+    }
+    if !f.query.is_empty() {
+        "$base · ${f.query}"
+    } else {
+        base
+    }
+}
+
+priv fn korean_hour_label(lang: markup.Lang, iso: str) -> str {
+    let ts = std.time.parse_rfc3339(iso) catch { _ => return rel_tr(lang, "time not announced") }
+    let secs = ts.ns / 1_000_000_000 + releases.KST_OFFSET_SECS
+    let day_secs = secs % 86_400
+    let rem = if day_secs < 0 { day_secs + 86_400 } else { day_secs }
+    let hh = rem / 3600
+    let mm = (rem % 3600) / 60
+    let out = ""
+    if hh < 10 { out.push("0") }
+    std.text.push_i64(mut out, hh)
+    out.push(":")
+    if mm < 10 { out.push("0") }
+    std.text.push_i64(mut out, mm)
+    out.push(" ")
+    out.push(rel_tr(lang, "KST"))
+    out
+}
+
+priv fn rel_month_name(lang: markup.Lang, m: i64) -> str {
+    if lang is .En {
+        return match m {
+            1 => "January", 2 => "February", 3 => "March", 4 => "April",
+            5 => "May", 6 => "June", 7 => "July", 8 => "August",
+            9 => "September", 10 => "October", 11 => "November", _ => "December",
+        }
+    }
+    match m {
+        1 => "Январь", 2 => "Февраль", 3 => "Март", 4 => "Апрель",
+        5 => "Май", 6 => "Июнь", 7 => "Июль", 8 => "Август",
+        9 => "Сентябрь", 10 => "Октябрь", 11 => "Ноябрь", _ => "Декабрь",
+    }
+}
+
+priv fn rel_day_name(lang: markup.Lang, day_iso: str, show_year: bool) -> str {
+    let .Some((y, m, d)) = releases.parse_ymd(day_iso) else { return day_iso.clone() }
+    let dow = releases.day_of_week(y, m, d)
+    let out = ""
+    if lang is .En {
+        out.push(rel_month_name(.En, m))
+        out.push(" ")
+        std.text.push_i64(mut out, d)
+        if show_year {
+            out.push(", ")
+            std.text.push_i64(mut out, y)
+        }
+        out.push(", ")
+        out.push(match dow {
+            0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday",
+            4 => "Thursday", 5 => "Friday", _ => "Saturday",
+        })
+        return out
+    }
+    std.text.push_i64(mut out, d)
+    out.push(" ")
+    out.push(match m {
+        1 => "января", 2 => "февраля", 3 => "марта", 4 => "апреля",
+        5 => "мая", 6 => "июня", 7 => "июля", 8 => "августа",
+        9 => "сентября", 10 => "октября", 11 => "ноября", _ => "декабря",
+    })
+    if show_year {
+        out.push(" ")
+        std.text.push_i64(mut out, y)
+    }
+    out.push(", ")
+    out.push(match dow {
+        0 => "воскресенье", 1 => "понедельник", 2 => "вторник", 3 => "среда",
+        4 => "четверг", 5 => "пятница", _ => "суббота",
+    })
+    out
+}
+
+priv fn rel_tr(lang: markup.Lang, en: str) -> str {
+    pages.tr(lang, en)
+}

@@ -1,0 +1,173 @@
+/// Every address of the site. Handlers find the matched one by its id.
+namespace web
+
+/// Body limits of plain forms and of forms with files.
+pub const FORM_LIMIT: u64 = 65_536
+pub const UPLOAD_LIMIT: u64 = 99_614_720
+
+pub const HOME: u32 = 100
+pub const YANDEX_SEARCH: u32 = 101
+pub const SET_LANG: u32 = 102
+pub const ADD_SLASH: u32 = 103
+pub const BOARD_PAGE: u32 = 104
+pub const SUBMIT_THREAD: u32 = 105
+pub const THREAD: u32 = 106
+pub const SUBMIT_REPLY: u32 = 107
+pub const ROOMS: u32 = 108
+pub const SEARCH_YOUTUBE: u32 = 109
+pub const ACTIVE_ROOMS: u32 = 110
+pub const CREATE_ROOM: u32 = 111
+pub const ROOM_PANEL: u32 = 112
+pub const ADD_VIDEO: u32 = 113
+pub const CLEAR_QUEUE: u32 = 114
+pub const SHUFFLE_QUEUE: u32 = 115
+pub const UP_VIDEO: u32 = 116
+pub const MOVE_VIDEO: u32 = 117
+pub const SKIP_VIDEO: u32 = 118
+pub const CONTROL_ROOM: u32 = 119
+pub const UPDATE_ROOM: u32 = 120
+pub const ARCHIVE_ROOM: u32 = 121
+pub const PLAYER_PREVIEW: u32 = 122
+pub const COVER: u32 = 123
+pub const OWN_POSTS: u32 = 124
+pub const SEARCH: u32 = 125
+pub const POST_ACTIONS: u32 = 126
+pub const EMBED: u32 = 127
+pub const REACT: u32 = 128
+pub const VOTE_POLL: u32 = 129
+pub const REPORT: u32 = 130
+pub const DELETE_OWN: u32 = 131
+pub const MODERATE: u32 = 132
+pub const DISMISS: u32 = 133
+pub const THREAD_TOPIC: u32 = 134
+pub const THREAD_FLAGS: u32 = 135
+pub const RELEASES_SLASH: u32 = 136
+pub const RELEASES: u32 = 137
+pub const EVENTS: u32 = 138
+pub const THREAD_STATE: u32 = 139
+pub const STICKERS_JSON: u32 = 140
+pub const CAPTCHA_FILE: u32 = 141
+pub const HEALTH: u32 = 142
+pub const LOGIN_PAGE: u32 = 143
+pub const LOGIN: u32 = 144
+pub const LOGOUT: u32 = 145
+pub const REPORTS: u32 = 146
+pub const BANS: u32 = 147
+pub const UNBAN: u32 = 148
+pub const MOD_LOG: u32 = 149
+pub const STAFF_BOARDS: u32 = 150
+pub const CREATE_BOARD: u32 = 151
+pub const STAFF_BOARD: u32 = 152
+pub const UPDATE_BOARD: u32 = 153
+pub const TELEGRAM_CODE: u32 = 154
+pub const TELEGRAM_OPTIONS: u32 = 155
+pub const UPDATE_CHAT_THREAD: u32 = 156
+pub const TELEGRAM_UNLINK: u32 = 157
+pub const TELEGRAM_RETRY: u32 = 158
+pub const SETTINGS: u32 = 159
+pub const SAVE_SETTINGS: u32 = 160
+pub const SYNC_STICKERS: u32 = 161
+pub const STAFF_RELEASES: u32 = 162
+pub const SAVE_RELEASE_SETTINGS: u32 = 163
+pub const SAVE_RELEASE_ARTISTS: u32 = 164
+pub const CHECK_RELEASES: u32 = 165
+pub const ACCOUNTS: u32 = 166
+pub const CREATE_ACCOUNT: u32 = 167
+pub const SET_ROLE: u32 = 168
+pub const DELETE_ACCOUNT: u32 = 169
+
+pub fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    add(mut b, .Get, "/", HOME, FORM_LIMIT)?
+    add(mut b, .Get, "/media/yandex/{name}", YANDEX_SEARCH, FORM_LIMIT)?
+    add(mut b, .Post, "/lang", SET_LANG, FORM_LIMIT)?
+    add(mut b, .Get, "/{board}", ADD_SLASH, FORM_LIMIT)?
+    add(mut b, .Get, "/{board}/", BOARD_PAGE, FORM_LIMIT)?
+    add(mut b, .Post, "/{board}/", SUBMIT_THREAD, UPLOAD_LIMIT)?
+    add(mut b, .Get, "/{board}/{thread}", THREAD, FORM_LIMIT)?
+    add(mut b, .Post, "/{board}/{thread}", SUBMIT_REPLY, UPLOAD_LIMIT)?
+    add(mut b, .Get, "/rooms/", ROOMS, FORM_LIMIT)?
+    add(mut b, .Get, "/rooms/search", SEARCH_YOUTUBE, FORM_LIMIT)?
+    add(mut b, .Get, "/rooms/active", ACTIVE_ROOMS, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/", CREATE_ROOM, UPLOAD_LIMIT)?
+    add(mut b, .Get, "/rooms/{id}/panel", ROOM_PANEL, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/videos", ADD_VIDEO, UPLOAD_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/queue/clear", CLEAR_QUEUE, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/queue/shuffle", SHUFFLE_QUEUE, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/videos/{video}/up", UP_VIDEO, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/videos/{video}/move", MOVE_VIDEO, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/videos/{video}/skip", SKIP_VIDEO, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/control", CONTROL_ROOM, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/settings", UPDATE_ROOM, FORM_LIMIT)?
+    add(mut b, .Post, "/rooms/{id}/archive", ARCHIVE_ROOM, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/player/{kind}/{mediaID}", PLAYER_PREVIEW, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/player/youtube/{mediaID}/cover", COVER, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/mine", OWN_POSTS, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/search", SEARCH, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/{id}", POST_ACTIONS, FORM_LIMIT)?
+    add(mut b, .Get, "/posts/{id}/embed", EMBED, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/react", REACT, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/poll", VOTE_POLL, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/report", REPORT, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/delete", DELETE_OWN, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/moderate", MODERATE, FORM_LIMIT)?
+    add(mut b, .Post, "/posts/{id}/dismiss", DISMISS, FORM_LIMIT)?
+    add(mut b, .Post, "/threads/{id}/topic", THREAD_TOPIC, FORM_LIMIT)?
+    add(mut b, .Post, "/threads/{id}/flags", THREAD_FLAGS, FORM_LIMIT)?
+    add(mut b, .Get, "/releases", RELEASES_SLASH, FORM_LIMIT)?
+    add(mut b, .Get, "/releases/", RELEASES, FORM_LIMIT)?
+    add(mut b, .Get, "/events/{thread}", EVENTS, FORM_LIMIT)?
+    add(mut b, .Get, "/events/{thread}/state", THREAD_STATE, FORM_LIMIT)?
+    add(mut b, .Get, "/stickers.json", STICKERS_JSON, FORM_LIMIT)?
+    add(mut b, .Get, "/captcha/{file}", CAPTCHA_FILE, FORM_LIMIT)?
+    add(mut b, .Get, "/static/{name}", assets.ROUTE_STATIC, FORM_LIMIT)?
+    add(mut b, .Head, "/static/{name}", assets.ROUTE_STATIC + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/static/js/{version}/{name}", assets.ROUTE_STATIC_JS, FORM_LIMIT)?
+    add(mut b, .Head, "/static/js/{version}/{name}", assets.ROUTE_STATIC_JS + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/static/icons/{name}", assets.ROUTE_STATIC_ICON, FORM_LIMIT)?
+    add(mut b, .Head, "/static/icons/{name}", assets.ROUTE_STATIC_ICON + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/robots.txt", assets.ROUTE_ROBOTS, FORM_LIMIT)?
+    add(mut b, .Head, "/robots.txt", assets.ROUTE_ROBOTS + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/favicon.ico", assets.ROUTE_FAVICON, FORM_LIMIT)?
+    add(mut b, .Head, "/favicon.ico", assets.ROUTE_FAVICON + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/healthz", HEALTH, FORM_LIMIT)?
+    add(mut b, .Head, "/healthz", HEALTH + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/login", LOGIN_PAGE, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/login", LOGIN, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/logout", LOGOUT, FORM_LIMIT)?
+    add(mut b, .Get, "/staff", REPORTS, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/bans", BANS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/bans/{id}/lift", UNBAN, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/log", MOD_LOG, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/boards", STAFF_BOARDS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/boards", CREATE_BOARD, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/boards/{slug}", STAFF_BOARD, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/boards/{slug}", UPDATE_BOARD, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/boards/{slug}/telegram/code", TELEGRAM_CODE, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/boards/{slug}/telegram", TELEGRAM_OPTIONS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/boards/{slug}/telegram/thread", UPDATE_CHAT_THREAD, UPLOAD_LIMIT)?
+    add(mut b, .Post, "/staff/boards/{slug}/telegram/unlink", TELEGRAM_UNLINK, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/telegram/retry", TELEGRAM_RETRY, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/settings", SETTINGS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/settings", SAVE_SETTINGS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/settings/stickers/sync", SYNC_STICKERS, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/releases", STAFF_RELEASES, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/releases", SAVE_RELEASE_SETTINGS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/releases/artists", SAVE_RELEASE_ARTISTS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/releases/check", CHECK_RELEASES, FORM_LIMIT)?
+    add(mut b, .Get, "/staff/accounts", ACCOUNTS, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/accounts", CREATE_ACCOUNT, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/accounts/{id}/role", SET_ROLE, FORM_LIMIT)?
+    add(mut b, .Post, "/staff/accounts/{id}/delete", DELETE_ACCOUNT, FORM_LIMIT)?
+    add(mut b, .Get, "/media/{name}", assets.ROUTE_MEDIA, FORM_LIMIT)?
+    add(mut b, .Head, "/media/{name}", assets.ROUTE_MEDIA + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/thumb/{name}", assets.ROUTE_THUMB, FORM_LIMIT)?
+    add(mut b, .Head, "/thumb/{name}", assets.ROUTE_THUMB + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/sticker/{name}", assets.ROUTE_STICKER, FORM_LIMIT)?
+    add(mut b, .Head, "/sticker/{name}", assets.ROUTE_STICKER + 1000, FORM_LIMIT)?
+    add(mut b, .Get, "/releases/cover/{name}", assets.ROUTE_RELEASE_COVER, FORM_LIMIT)?
+    add(mut b, .Head, "/releases/cover/{name}", assets.ROUTE_RELEASE_COVER + 1000, FORM_LIMIT)?
+}
+
+priv fn add(mut b: http.RouterBuilder, method: http.Method, path: str, id: u32, limit: u64) fails { http.RouteConflict } {
+    b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(limit) })?
+}

@@ -1,0 +1,324 @@
+namespace identity
+
+// IPv4/IPv6 parsing, prefix masking, formatting, and reverse-proxy client IP resolution.
+
+@derive(Copy, Eq)
+pub enum IpAddr {
+    V4(u32),
+    V6(u64, u64),
+}
+
+@derive(Copy, Eq)
+pub struct IpPrefix {
+    pub addr: IpAddr
+    pub bits: u64
+}
+
+pub struct Resolver {
+    pub header: str
+    pub trusted: Vec<IpPrefix>
+}
+
+pub fn is_v6(ip: IpAddr) -> bool {
+    match ip {
+        .V4(_) => false,
+        .V6(_, _) => true,
+    }
+}
+
+pub fn unmap_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        .V4(v) => .V4(v),
+        .V6(hi, lo) => {
+            if hi == 0 && (lo >> 32) == 0xffff {
+                .V4((lo & 0xffffffff).to_u32())
+            } else {
+                .V6(hi, lo)
+            }
+        },
+    }
+}
+
+priv fn mask_u64_high(v: u64, bits: u64) -> u64 {
+    if bits == 0 {
+        return 0
+    }
+    if bits >= 64 {
+        return v
+    }
+    let shift = 64 - bits
+    (v >> shift) << shift
+}
+
+pub fn ip_prefix(ip: IpAddr, bits: u64) -> IpPrefix {
+    match ip {
+        .V4(v) => {
+            let b = if bits > 32 { 32 } else { bits }
+            let m = mask_u64_high(v.to_u64(), b + 32)
+            IpPrefix { addr: .V4(m.to_u32()), bits: b }
+        },
+        .V6(hi, lo) => {
+            let b = if bits > 128 { 128 } else { bits }
+            if b <= 64 {
+                IpPrefix { addr: .V6(mask_u64_high(hi, b), 0), bits: b }
+            } else {
+                IpPrefix { addr: .V6(hi, mask_u64_high(lo, b - 64)), bits: b }
+            }
+        },
+    }
+}
+
+pub fn prefix_contains(p: IpPrefix, ip: IpAddr) -> bool {
+    match p.addr {
+        .V4(pv) => match ip {
+            .V4(iv) => {
+                let masked = ip_prefix(.V4(iv), p.bits)
+                masked.addr == .V4(pv)
+            },
+            .V6(_, _) => false,
+        },
+        .V6(phi, plo) => match ip {
+            .V4(_) => false,
+            .V6(ihi, ilo) => {
+                let masked = ip_prefix(.V6(ihi, ilo), p.bits)
+                masked.addr == .V6(phi, plo)
+            },
+        },
+    }
+}
+
+priv fn parse_v4_str(s: str) -> u32 fails { Error } {
+    let parts = s.split(".")
+    if parts.len() != 4 {
+        fail .InvalidInput
+    }
+    let out: u32 = 0
+    for i in 0..4 {
+        let p = parts[i]
+        if p.is_empty() || (p.len() > 1 && p.byte(0) == '0') {
+            fail .InvalidInput
+        }
+        for j in 0..p.len() {
+            let b = p.byte(j)
+            if b < '0' || b > '9' {
+                fail .InvalidInput
+            }
+        }
+        let n = try { std.num.parse_u64(p)? } catch { _ => fail .InvalidInput }
+        if n > 255 {
+            fail .InvalidInput
+        }
+        out = (out << 8) | n.to_u32()
+    }
+    out
+}
+
+priv fn parse_hex_group(s: str) -> u64 fails { Error } {
+    if s.is_empty() || s.len() > 4 {
+        fail .InvalidInput
+    }
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a').to_u64() + 10
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A').to_u64() + 10
+        } else {
+            fail .InvalidInput
+        }
+        v = (v << 4) | d
+    }
+    v
+}
+
+priv fn parse_v6_side(s: str) -> Vec<u64> fails { Error } {
+    if s.is_empty() {
+        return []
+    }
+    let parts = s.split(":")
+    let groups: Vec<u64> = []
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if i + 1 == parts.len() && p.contains(".") {
+            let v4 = parse_v4_str(p)?
+            groups.push((v4 >> 16).to_u64())
+            groups.push((v4 & 0xffff).to_u64())
+        } else {
+            groups.push(parse_hex_group(p)?)
+        }
+    }
+    groups
+}
+
+pub fn parse_ip(raw: str) -> IpAddr fails { Error } {
+    let zone = raw.find("%") ?? raw.len()
+    let s = raw[0..zone].clone()
+    if s.is_empty() {
+        fail .InvalidInput
+    }
+    if !s.contains(":") {
+        if zone < raw.len() { fail .InvalidInput }
+        return .V4(parse_v4_str(s)?)
+    }
+    let groups: Vec<u64> = Vec.filled(8, 0)
+    match try { s.find("::")? } {
+        .Ok(pos) => {
+            let left_str = s[0..pos].clone()
+            let right_str = s[(pos + 2)..s.len()].clone()
+            if right_str.contains("::") {
+                fail .InvalidInput
+            }
+            let left = parse_v6_side(left_str)?
+            let right = parse_v6_side(right_str)?
+            if left.len() + right.len() >= 8 {
+                fail .InvalidInput
+            }
+            for i in 0..left.len() {
+                groups[i] = left[i]
+            }
+            let off = 8 - right.len()
+            for i in 0..right.len() {
+                groups[off + i] = right[i]
+            }
+        },
+        .Err(_) => {
+            let all = parse_v6_side(s)?
+            if all.len() != 8 {
+                fail .InvalidInput
+            }
+            for i in 0..8 {
+                groups[i] = all[i]
+            }
+        },
+    }
+    let hi: u64 = (groups[0] << 48) | (groups[1] << 32) | (groups[2] << 16) | groups[3]
+    let lo: u64 = (groups[4] << 48) | (groups[5] << 32) | (groups[6] << 16) | groups[7]
+    .V6(hi, lo)
+}
+
+pub fn parse_prefix(s: str) -> IpPrefix fails { Error } {
+    let slash = s.find("/") ?? fail .InvalidInput
+    let ip = parse_ip(s[0..slash].clone())?
+    let bits_str = s[(slash + 1)..s.len()].clone()
+    let bits = try { std.num.parse_u64(bits_str)? } catch { _ => fail .InvalidInput }
+    let max_bits: u64 = if is_v6(ip) { 128 } else { 32 }
+    if bits > max_bits {
+        fail .InvalidInput
+    }
+    ip_prefix(ip, bits)
+}
+
+priv fn push_hex_group(mut out: str, v: u64) {
+    let hex = "0123456789abcdef"
+    let started = false
+    for shift_idx in 0..4 {
+        let shift = (3 - shift_idx) * 4
+        let d = (v >> shift) & 0x0f
+        if d != 0 || started || shift_idx == 3 {
+            out.push(hex[d..(d + 1)].clone())
+            started = true
+        }
+    }
+}
+
+pub fn format_ip(ip: IpAddr) -> str {
+    match ip {
+        .V4(v) => {
+            let b0 = (v >> 24) & 0xff
+            let b1 = (v >> 16) & 0xff
+            let b2 = (v >> 8) & 0xff
+            let b3 = v & 0xff
+            "$b0.$b1.$b2.$b3"
+        },
+        .V6(hi, lo) => {
+            let g: Vec<u64> = [
+                (hi >> 48) & 0xffff,
+                (hi >> 32) & 0xffff,
+                (hi >> 16) & 0xffff,
+                hi & 0xffff,
+                (lo >> 48) & 0xffff,
+                (lo >> 32) & 0xffff,
+                (lo >> 16) & 0xffff,
+                lo & 0xffff,
+            ]
+            // RFC 5952 longest run of >=2 zero groups.
+            let best_start: u64 = 8
+            let best_len: u64 = 0
+            let cur_start: u64 = 8
+            let cur_len: u64 = 0
+            for i in 0..8 {
+                if g[i] == 0 {
+                    if cur_len == 0 {
+                        cur_start = i
+                    }
+                    cur_len += 1
+                    if cur_len > best_len && cur_len >= 2 {
+                        best_start = cur_start
+                        best_len = cur_len
+                    }
+                } else {
+                    cur_len = 0
+                }
+            }
+            let out = ""
+            loop (i: u64 = 0) {
+                if i >= 8 {
+                    break
+                }
+                if i == best_start && best_len >= 2 {
+                    out.push("::")
+                    let next = i + best_len
+                    if next < 8 {
+                        push_hex_group(mut out, g[next])
+                        continue(next + 1)
+                    }
+                    break
+                }
+                if i > 0 {
+                    out.push(":")
+                }
+                push_hex_group(mut out, g[i])
+                continue(i + 1)
+            }
+            out
+        },
+    }
+}
+
+pub fn format_prefix(p: IpPrefix) -> str {
+    let s = format_ip(p.addr)
+    let bits = p.bits
+    "$s/$bits"
+}
+
+pub fn trusts(r: Resolver, ip: IpAddr) -> bool {
+    for i in 0..r.trusted.len() {
+        if prefix_contains(r.trusted[i], ip) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn client_ip(r: Resolver, peer: IpAddr, header_values: [str]) -> IpAddr fails { Error } {
+    let ip = unmap_ip(peer)
+    let joined = ""
+    for i in 0..header_values.len() {
+        if i > 0 {
+            joined.push(",")
+        }
+        joined.push(header_values[i])
+    }
+    let hops = joined.split(",")
+    let idx: u64 = hops.len()
+    while idx > 0 && trusts(r, ip) {
+        idx -= 1
+        let hop = hops[idx].trim()
+        let next = try { parse_ip(hop)? } catch { Error.InvalidInput => break, e => fail e }
+        ip = unmap_ip(next)
+    }
+    ip
+}

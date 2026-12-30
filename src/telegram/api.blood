@@ -1,0 +1,307 @@
+/// The Bot API: calls, uploads and downloads behind one service, the only code that knows the token.
+namespace telegram
+
+const CONNECT_MS: u64 = 10_000
+/// A stop signal waits for the running request, so ordinary calls end soon.
+const CALL_MS: u64 = 20_000
+const TRANSFER_MS: u64 = 600_000
+const MAX_ANSWER: u64 = 8_388_608
+/// The staff panel allows no more than this.
+const MAX_DOWNLOAD_MB: i64 = 2000
+const MAX_STICKER_MB: i64 = 2
+const HIDDEN: str = "[token]"
+
+/// Every text here is fixed or comes from Telegram, because request errors carry the address with the token.
+@derive(Show)
+pub enum Error {
+    Refused { code: i64, text: str, retry_after: i64, migrate_to: i64 },
+    Network(str),
+    TooLarge { max_mb: i64 },
+}
+
+/// Telegram will never accept this very request.
+pub fn refused(e: Error) -> bool {
+    match e {
+        .Refused { code, migrate_to, .. } => (code == 400 || code == 413) && migrate_to == 0,
+        _ => false,
+    }
+}
+
+pub fn refused_with(e: Error, words: [str]) -> bool {
+    let .Refused { code, text, .. } = e else { return false }
+    if code != 400 { return false }
+    let low = std.text.ascii_lower_str(text)
+    for w in words {
+        if low.contains(w) { return true }
+    }
+    false
+}
+
+pub fn error_text(e: Error) -> str {
+    match e {
+        .Refused { code, text, .. } => "telegram $code: $text",
+        .Network(what) => "telegram: $what",
+        .TooLarge { max_mb } => "telegram: the file is larger than $max_mb MB",
+    }
+}
+
+priv struct Param {
+    name: str,
+    value: str,
+    is_text: bool,
+}
+
+/// Request fields. One list serves both JSON calls and multipart uploads.
+pub struct Params {
+    items: Vec<Param>,
+}
+
+pub fn Params.new() -> Params {
+    Params { items: [] }
+}
+
+pub fn Params.text(mut p: Params, name: str, value: str) {
+    p.items.push(Param { name: name.clone(), value: value.clone(), is_text: true })
+}
+
+pub fn Params.json(mut p: Params, name: str, raw: str) {
+    p.items.push(Param { name: name.clone(), value: raw.clone(), is_text: false })
+}
+
+pub fn Params.int(mut p: Params, name: str, n: i64) {
+    p.json(name, "$n")
+}
+
+pub fn Params.flag(mut p: Params, name: str, on: bool) {
+    p.json(name, if on { "true" } else { "false" })
+}
+
+pub fn Params.to_json(p: Params) -> str {
+    let out = "{"
+    for i in 0..p.items.len() {
+        let it = p.items[i]
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(it.name))
+        out.push(":")
+        out.push(if it.is_text { std.json.encode(it.value) } else { it.value.clone() })
+    }
+    out.push("}")
+    out
+}
+
+/// The bytes come from the file at `path`, or from `data` when there is no path.
+pub struct InputFile {
+    pub field: str,
+    pub name: str,
+    pub path: str = "",
+    pub data: Vec<u8> = [],
+}
+
+@derive(std.Json)
+pub struct Me {
+    pub id: i64,
+    pub username: str = "",
+    pub can_read_all_group_messages: bool = false,
+}
+
+pub shareable service Api {
+    /// Returns the `result` field as JSON.
+    fn call(method: str, params: Params) -> str from {} fails { Error };
+    fn upload(method: str, params: Params, files: [InputFile]) -> str from {} fails { Error };
+    /// Returns the path of the file: `into`, or its place on the disk of a local Bot API server, which nobody may change.
+    fn download(file_id: str, max_mb: i64, into: str) -> str from {} fails { Error };
+    /// For stickers, which are at most 2 MB.
+    fn read_sticker(file_id: str) -> Vec<u8> from {} fails { Error };
+    /// The bot account, once Telegram has accepted the token.
+    fn me() -> Option<Me> from {};
+    fn set_me(me: Me);
+}
+
+pub layer Api.Live(base: str, token: str): Api needs { http.Client, curl.CurlFfi, std.sys.Fs, std.sys.Random } {
+    let account: std.sync.Shared<std.sync.Mutex<Option<Me>>> = std.sync.Shared.new_mutex(Option<Me>.None)
+
+    fn call(method: str, params: Params) -> str fails { Error } {
+        let body = std.bytes.of_str(params.to_json())
+        post(base, token, method, "application/json", move body, CALL_MS)?
+    }
+
+    fn upload(method: str, params: Params, files: [InputFile]) -> str fails { Error } {
+        let seed = std.sys.Random.bytes(16) catch { _ => fail .Network("no random bytes") }
+        let boundary = "chan"
+        for b in seed { boundary.push("${b.to_u64()}") }
+        let (body, on_disk) = multipart(params, files, boundary)
+        let req = post_request(base, token, method, "multipart/form-data; boundary=$boundary", move body, TRANSFER_MS)?
+        let resp = curl.upload(client_options(), req, on_disk) catch { e => fail .Network(kind_text(e)) }
+        parse_answer(resp.status, resp.body.view_of(), token)?
+    }
+
+    fn download(file_id: str, max_mb: i64, into: str) -> str fails { Error } {
+        fetch_file(base, token, file_id, max_mb, into)?
+    }
+
+    fn read_sticker(file_id: str) -> Vec<u8> fails { Error } {
+        let place = locate(base, token, file_id, MAX_STICKER_MB)?
+        if place.starts_with("/") {
+            return std.sys.Fs.read(place) catch { _ => fail .Network("the file is not readable") }
+        }
+        let resp = http.Client.execute(file_request(base, token, place, MAX_STICKER_MB)) catch { e => fail .Network(kind_text(e)) }
+        if resp.status != 200 { fail .Network("file status ${resp.status}") }
+        resp.body
+    }
+
+    fn me() -> Option<Me> {
+        account.with_mutex { mut m => m.clone() }
+    }
+
+    fn set_me(me: Me) {
+        account.with_mutex { mut m => m = .Some(me.clone()) }
+    }
+}
+
+pub fn decode<T: std.Json>(raw: str) -> T fails { Error } {
+    std.json.decode<T>(raw) catch { _ => fail .Network("unreadable answer") }
+}
+
+@derive(std.Json)
+priv struct ParametersJson {
+    retry_after: i64 = 0,
+    migrate_to_chat_id: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct RefusalJson {
+    error_code: i64 = 0,
+    description: str = "",
+    parameters: Option<ParametersJson> = .None,
+}
+
+@derive(std.Json)
+priv struct FileJson {
+    file_path: str = "",
+    file_size: i64 = 0,
+}
+
+priv fn timeouts(total: u64) -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: CONNECT_MS, headers_ms: total, total_ms: total, idle_ms: total }
+}
+
+priv fn post_request(base: str, token: str, method: str, content_type: str, move body: Vec<u8>, total: u64) -> http.ClientRequest fails { Error } {
+    let req = http.ClientRequest.post("$base/bot$token/$method")
+        .with_header("Content-Type", content_type) catch { _ => fail .Network("bad header") }
+    req.with_bytes_body(move body).with_timeout(timeouts(total)).with_max_response_bytes(MAX_ANSWER)
+}
+
+priv fn post(base: str, token: str, method: str, content_type: str, move body: Vec<u8>, total: u64) -> str needs { http.Client } fails { Error } {
+    let req = post_request(base, token, method, content_type, move body, total)?
+    let resp = http.Client.execute(req) catch { e => fail .Network(kind_text(e)) }
+    parse_answer(resp.status, resp.body.view_of(), token)?
+}
+
+priv fn parse_answer(status: u16, body: [u8], token: str) -> str fails { Error } {
+    let parsed = try {
+        let c = std.json.Cursor.new(body)
+        if c.bool_or("ok", false)? {
+            match c.get_field("result")? {
+                .Some(r) => Option<str>.Some(std.text.from_utf8_slice(r.raw()?) catch { _ => "null" }),
+                .None => Option<str>.Some("null"),
+            }
+        } else {
+            Option<str>.None
+        }
+    }
+    match parsed {
+        .Ok(.Some(result)) => result,
+        .Ok(.None) => {
+            let r = std.json.decode_bytes<RefusalJson>(body) catch { _ => fail .Network("status $status") }
+            let p = r.parameters ?? ParametersJson {}
+            fail .Refused {
+                code: r.error_code,
+                text: std.text.replace(r.description, token, HIDDEN),
+                retry_after: p.retry_after,
+                migrate_to: p.migrate_to_chat_id,
+            }
+        },
+        .Err(_) => fail .Network("status $status"),
+    }
+}
+
+/// Only fixed words: the error itself holds the address.
+priv fn kind_text(e: http.ClientError) -> str {
+    match e {
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { .. } => "answer too large",
+            _ => "bad answer",
+        },
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "timeout",
+            .Dns { .. } => "host not found",
+            .Connect { .. } => "could not connect",
+            .Tls { .. } => "tls failed",
+            .BodyRead { .. } => "answer cut off or too large",
+            .Cancelled => "cancelled",
+            _ => "request failed",
+        },
+    }
+}
+
+priv fn file_request(base: str, token: str, place: str, max_mb: i64) -> http.ClientRequest {
+    http.ClientRequest.get("$base/file/bot$token/$place")
+        .with_timeout(timeouts(TRANSFER_MS)).with_max_response_bytes(max_mb.to_u64() * 1_048_576)
+}
+
+priv fn fetch_file(base: str, token: str, file_id: str, max_mb: i64, into: str) -> str needs { http.Client, curl.CurlFfi, std.sys.Fs } fails { Error } {
+    let max_mb = clamp_i64(max_mb, 1, MAX_DOWNLOAD_MB)
+    let place = locate(base, token, file_id, max_mb)?
+    if place.starts_with("/") { return place }
+    let status = curl.download(client_options(), file_request(base, token, place, max_mb), into) catch { e => fail .Network(kind_text(e)) }
+    if status != 200 { fail .Network("file status $status") }
+    into.clone()
+}
+
+/// The address of a file. A Bot API server in local mode answers with a path on disk.
+priv fn locate(base: str, token: str, file_id: str, max_mb: i64) -> str needs { http.Client, std.sys.Fs } fails { Error } {
+    let p = Params.new()
+    p.text("file_id", file_id)
+    let answer = post(base, token, "getFile", "application/json", std.bytes.of_str(p.to_json()), CALL_MS)?
+    let file = decode<FileJson>(answer)?
+    if file.file_size > max_mb * 1_048_576 { fail .TooLarge { max_mb } }
+    if file.file_path.starts_with("/") {
+        let stat = std.sys.Fs.stat(file.file_path) catch { _ => fail .Network("the file is not on disk") }
+        if stat.len > max_mb.to_u64() * 1_048_576 { fail .TooLarge { max_mb } }
+    }
+    file.file_path
+}
+
+priv fn clamp_i64(n: i64, low: i64, high: i64) -> i64 {
+    if n < low { low } else if n > high { high } else { n }
+}
+
+priv fn multipart(params: Params, files: [InputFile], boundary: str) -> (Vec<u8>, Vec<curl.BodyFile>) {
+    let size: u64 = 1024
+    let on_disk: Vec<curl.BodyFile> = []
+    for f in files { size += f.data.len() + 512 }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for it in params.items {
+        out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${it.name}\"\r\n\r\n${it.value}\r\n")
+    }
+    for f in files {
+        out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${f.field}\"; filename=\"${quoted(f.name)}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        if f.path.is_empty() { out.push_bytes(f.data.view_of()) } else { on_disk.push(curl.BodyFile { at: out.len(), path: f.path.clone() }) }
+        out.push_str("\r\n")
+    }
+    out.push_str("--$boundary--\r\n")
+    (out.into_vec(), on_disk)
+}
+
+/// A visitor chose the name, so it must not end the header early.
+priv fn quoted(name: str) -> str {
+    let s = std.text.replace(name, "\\", "\\\\")
+    let s = std.text.replace(s, "\"", "\\\"")
+    let s = std.text.replace(s, "\r", "%0D")
+    std.text.replace(s, "\n", "%0A")
+}
+
+/// The bot needs its own HTTP client: a local Bot API server has a private address.
+pub fn client_options() -> curl.Options {
+    curl.Options { block_private: false }
+}

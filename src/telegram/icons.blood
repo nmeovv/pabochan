@@ -1,0 +1,50 @@
+/// Group icons of the bot's emoji pack. The board shows the same set.
+namespace telegram
+
+/// The plain emoji under every icon of the pack.
+const ICON_FALLBACK: str = "🎵"
+
+pub struct Icon {
+    pub slug: str,
+    pub label: str,
+    pub emoji_id: str,
+}
+
+pub fn icons() -> Vec<Icon> {
+    let out: Vec<Icon> = []
+    for row in ICONS.split("\n") {
+        let (slug, rest) = cut_at(row, "|")
+        let (label, emoji_id) = cut_at(rest, "|")
+        out.push(Icon { slug, label, emoji_id })
+    }
+    out
+}
+
+pub fn find_icon(slug: str) -> Option<Icon> {
+    for i in icons() { if i.slug == slug { return .Some(i.clone()) } }
+    .None
+}
+
+/// Finds the icon that a member named, or sent as an emoji of the pack.
+pub fn icon_of_message(m: Message, argument: str) -> Option<Icon> {
+    let all = icons()
+    for e in m.entities {
+        if e.kind != "custom_emoji" { continue }
+        for i in all { if i.emoji_id == e.custom_emoji_id { return .Some(i.clone()) } }
+    }
+    let key = icon_key(argument)
+    if key.is_empty() { return .None }
+    for i in all { if i.slug == key || icon_key(i.label) == key { return .Some(i.clone()) } }
+    .None
+}
+
+/// Letters and digits only, so "fromis_9" and "Fromis 9" match. The names have no other letters.
+priv fn icon_key(s: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(s).chars() {
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c > 127 { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+const ICONS: str = "a2olite|A2O Lite|5287290271078331175\naespa|aespa|5287745241258962608\nartms|ARTMS|5287783762820642687\natheart|AtHeart|5287762897869520275\nbabydontcry|Baby DONT Cry|5287494462413516311\nbabymonster|BabyMonster|5287766887894135710\nbadvillain|BadVillain|5287783191589991460\ncosmosy|cosmosy|5287457856407254008\nfromis9|fromis_9|5287729190966179096\nhearts2hearts|Hearts2Hearts|5287529818584299402\nheartofwoman|Heart of Woman|5287551134506989103\nhitgs|HITGS|5287476183032705056\nidle|i-dle|5287371939881465237\nifeye|ifeye|5287307541141828065\nillit|ILLIT|5287639237171134597\nive|IVE|5287481190964574300\nizna|izna|5287432120963213181\nkiiikiii|KiiiKiii|5287698636568894901\nkiiras|Kiiras|5287692537715274269\nkissoflife|Kiss of Life|5287594749899877943\nlesserafim|LE SSERAFIM|5289998497066562178\nmadein|Madein|5287724410667578306\nmeovv|Meovv|5287631879892151412\nnewjeans|NewJeans|5287581654544594990\nnmixx|NMIXX|5287765930116428844\noddyouth|Odd Youth|5287469341149803008\nqwer|QWER|5287486727177418834\nredvelvet|Red Velvet|5287352745672623094\nrescene|Rescene|5287392401105662062\nsaymyname|Say My Name|5287738197512596032\nstayc|STAYC|5287777646787212715\ntriples|tripleS|5287668713531682796\ntuide|TUIDE|5287494874730375871\ntwice|Twice|5287398929455955136\nunchild|UNCHILD|5287515408969019678\nuspeer|USPEER|5287376634280720887\nvvup|VVUP|5287458595141628430\nyoungposse|Young Posse|5287295437923991865"

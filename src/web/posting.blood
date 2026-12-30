@@ -1,0 +1,951 @@
+/// Posting HTTP handlers, upload concurrency gate and linear-time multipart parser.
+namespace web
+
+pub const MAX_SIMULTANEOUS_UPLOADS: i64 = 8
+const MAX_MULTIPART_PARTS: u64 = 256
+const MAX_PART_HEADER_BYTES: u64 = 16_384
+const MAX_BOUNDARY_LEN: u64 = 70
+
+/// Limits concurrent multipart uploads and media staging to 8 at a time.
+pub shareable service UploadGate {
+    fn try_enter() -> bool;
+    fn leave();
+}
+
+pub layer UploadGate.Memory: UploadGate {
+    let active: std.sync.Atomic<i64> = std.sync.Atomic.new<i64>(0)
+    fn try_enter() -> bool {
+        loop {
+            let cur = active.load(.Acquire)
+            if cur >= MAX_SIMULTANEOUS_UPLOADS {
+                return false
+            }
+            let (_, swapped) = active.compare_exchange(cur, cur + 1, .AcqRel, .Acquire)
+            if swapped {
+                return true
+            }
+        }
+    }
+    fn leave() {
+        let _ = active.fetch_sub(1, .AcqRel)
+    }
+}
+
+/// Byte-range reference to an uploaded file part inside the request body.
+pub struct FileSpan {
+    pub field: str,
+    pub filename: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Parsed multipart form with offset-based file spans to avoid copying large payloads.
+pub struct MultipartForm {
+    pub fields: std.SecureMap<str, str>,
+    pub files: Vec<FileSpan>,
+}
+
+pub fn MultipartForm.get(f: MultipartForm, key: str) -> str {
+    f.fields.get_cloned_str(key) ?? ""
+}
+
+pub fn MultipartForm.checked(f: MultipartForm, key: str) -> bool {
+    let v = f.get(key)
+    !v.is_empty() && v != "0"
+}
+
+/// Extract and validate the boundary token from a Content-Type header value.
+pub fn multipart_boundary(content_type: str) -> Option<str> {
+    let parts = content_type.split(";")
+    if parts.is_empty() {
+        return .None
+    }
+    if !std.text.eq_ignore_ascii_case(parts[0].trim(), "multipart/form-data") {
+        return .None
+    }
+    for i in 1..parts.len() {
+        let p = parts[i].trim()
+        let eq = try { p.find("=")? }
+        let .Ok(idx) = eq else { continue }
+        let name = p[0..idx].trim()
+        if !std.text.eq_ignore_ascii_case(name, "boundary") {
+            continue
+        }
+        let val = p[(idx + 1)..p.len()].trim()
+        if val.len() >= 2 && val.byte(0) == '"' && val.byte(val.len() - 1) == '"' {
+            val = val[1..(val.len() - 1)].clone()
+        }
+        if val.is_empty() || val.len() > MAX_BOUNDARY_LEN {
+            return .None
+        }
+        if val.contains("\r") || val.contains("\n") {
+            return .None
+        }
+        return .Some(val)
+    }
+    .None
+}
+
+// Boyer-Moore-Horspool search avoids quadratic scans across 95 MiB upload bodies.
+priv fn find_bytes_from(hay: [u8], needle: [u8], from: u64, skip: [u64]) -> Option<u64> {
+    let nlen = needle.len()
+    let hlen = hay.len()
+    if nlen == 0 {
+        return .Some(from)
+    }
+    if from > hlen || hlen - from < nlen {
+        return .None
+    }
+    let last = nlen - 1
+    let pos = from
+    let limit = hlen - nlen
+    while pos <= limit {
+        let j = last
+        loop {
+            if hay[pos + j] != needle[j] {
+                break
+            }
+            if j == 0 {
+                return .Some(pos)
+            }
+            j -= 1
+        }
+        let step = skip[hay[pos + last].to_u64()]
+        if step == 0 {
+            pos += 1
+        } else {
+            pos += step
+        }
+    }
+    .None
+}
+
+priv fn build_bmh_table(needle: [u8]) -> Vec<u64> {
+    let nlen = needle.len()
+    let table: Vec<u64> = Vec.filled(256, nlen)
+    if nlen > 1 {
+        let last = nlen - 1
+        for i in 0..last {
+            table[needle[i].to_u64()] = last - i
+        }
+    }
+    table
+}
+
+priv fn is_token_byte(b: u8) -> bool {
+    match b {
+        '(' | ')' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '[' | ']' | '?' | '=' => false,
+        _ => b > ' ' && b < 0x7f,
+    }
+}
+
+priv fn skip_spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && (s.byte(at) == ' ' || s.byte(at) == '\t') { at += 1 }
+    at
+}
+
+priv fn token_end(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && is_token_byte(s.byte(at)) { at += 1 }
+    at
+}
+
+/// The value at `from` and the place after it. `None` when a quote is not closed or there is nothing.
+priv fn header_value(s: str, from: u64) -> Option<(str, u64)> {
+    if from >= s.len() || s.byte(from) != '"' {
+        let end = token_end(s, from)
+        return if end > from { .Some((s[from..end].clone(), end)) } else { .None }
+    }
+    let out = std.bytes.Bytes.new()
+    let at = from + 1
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == '"' { return .Some((std.text.from_utf8_lossy(out.view_of()), at + 1)) }
+        // A backslash before an ordinary letter is part of a Windows path.
+        if b == '\\' && at + 1 < s.len() && s.byte(at + 1) > ' ' && s.byte(at + 1) < 0x7f && !is_token_byte(s.byte(at + 1)) {
+            at += 1
+        }
+        out.push_byte(s.byte(at))
+        at += 1
+    }
+    .None
+}
+
+/// The text of `UTF-8'en'%D0%AF.png`.
+priv fn extended_value(raw: str) -> Option<str> {
+    let parts = raw.split("'")
+    if parts.len() < 3 { return .None }
+    if !std.text.eq_ignore_ascii_case(parts[0], "utf-8") && !std.text.eq_ignore_ascii_case(parts[0], "us-ascii") { return .None }
+    let text = raw[parts[0].len() + parts[1].len() + 2..raw.len()]
+    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(text).view_of()) catch { _ => return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// The `name` and `filename` of a part, both empty when the header is not a valid one.
+priv fn parse_disposition(value: str) -> (str, str) {
+    let nothing = ("", "")
+    let at = token_end(value, skip_spaces(value, 0))
+    if !std.text.eq_ignore_ascii_case(value[0..at].trim(), "form-data") { return nothing }
+    let name: Option<str> = .None
+    let filename: Option<str> = .None
+    let extended: Option<str> = .None
+    loop {
+        at = skip_spaces(value, at)
+        if at == value.len() { break }
+        if value.byte(at) != ';' { return nothing }
+        at = skip_spaces(value, at + 1)
+        if at == value.len() { break }
+        let end = token_end(value, at)
+        let key = std.text.ascii_lower_str(value[at..end].clone())
+        at = skip_spaces(value, end)
+        if key.is_empty() || at == value.len() || value.byte(at) != '=' { return nothing }
+        let (text, next) = header_value(value, skip_spaces(value, at + 1)) ?? return nothing
+        at = next
+        let known = match key {
+            "name" => name.clone(),
+            "filename" => filename.clone(),
+            "filename*" => extended.clone(),
+            _ => continue,
+        }
+        // Two different names would let one server see another file than the next.
+        if known is .Some(k) && k != text { return nothing }
+        match key {
+            "name" => { name = .Some(text) },
+            "filename" => { filename = .Some(text) },
+            _ => { extended = .Some(text) },
+        }
+    }
+    if extended is .Some(raw) && extended_value(raw) is .Some(text) { filename = .Some(text) }
+    (name ?? "", filename ?? "")
+}
+
+priv fn parse_part_disposition(headers_raw: str) -> (str, str) {
+    for line in headers_raw.split("\r\n") {
+        let idx = (try line.find(":")).ok() ?? continue
+        if std.text.eq_ignore_ascii_case(line[0..idx].trim(), "content-disposition") {
+            return parse_disposition(line[(idx + 1)..line.len()].clone())
+        }
+    }
+    ("", "")
+}
+
+/// Parse multipart/form-data without copying file payloads; fails cleanly on malformed input.
+pub fn parse_multipart(body: [u8], boundary: str) -> MultipartForm needs { std.sys.Random } fails { board.Failure } {
+    if boundary.is_empty() || boundary.len() > MAX_BOUNDARY_LEN {
+        fail .Invalid("Could not read the form. Reload the page.")
+    }
+    let first_sep_str = "--"
+    first_sep_str.push(boundary)
+    let first_sep = std.bytes.of_str(first_sep_str)
+
+    let delim_str = "\r\n--"
+    delim_str.push(boundary)
+    let delim = std.bytes.of_str(delim_str)
+    let delim_skip = build_bmh_table(delim.view_of())
+
+    let crlfcrlf: [u8] = [13, 10, 13, 10]
+    let header_skip = build_bmh_table(crlfcrlf)
+
+    // Allow optional preamble before the opening boundary.
+    let first_skip = build_bmh_table(first_sep.view_of())
+    let start = find_bytes_from(body, first_sep.view_of(), 0, first_skip.view_of()) ?? fail .Invalid("Could not read the form. Reload the page.")
+    let pos = start + first_sep.len()
+
+    let fields: std.SecureMap<str, str> = std.SecureMap.new() catch { _ => fail .Internal("random source failed") }
+    let files: Vec<FileSpan> = []
+    let part_count: u64 = 0
+
+    loop {
+        if pos + 2 > body.len() {
+            fail .Invalid("Could not read the form. Reload the page.")
+        }
+        let b0 = body[pos]
+        let b1 = body[pos + 1]
+        if b0 == '-' && b1 == '-' {
+            return MultipartForm { fields: fields, files: files }
+        }
+        if b0 != '\r' || b1 != '\n' {
+            fail .Invalid("Could not read the form. Reload the page.")
+        }
+        pos += 2
+        part_count += 1
+        if part_count > MAX_MULTIPART_PARTS {
+            fail .Invalid("Could not read the form. Reload the page.")
+        }
+
+        let header_end = find_bytes_from(body, crlfcrlf, pos, header_skip.view_of()) ?? fail .Invalid("Could not read the form. Reload the page.")
+        if header_end - pos > MAX_PART_HEADER_BYTES {
+            fail .Invalid("Could not read the form. Reload the page.")
+        }
+        let (field_name, filename) = parse_part_disposition(std.text.from_utf8_lossy(body[pos..header_end]))
+        let data_start = header_end + 4
+
+        let data_end = find_bytes_from(body, delim.view_of(), data_start, delim_skip.view_of()) ?? fail .Invalid("Could not read the form. Reload the page.")
+        // A part without a name has no use, but it does not spoil the others.
+        if field_name.is_empty() {
+            ()
+        } else if !filename.is_empty() {
+            files.push(FileSpan { field: field_name, filename, start: data_start, end: data_end })
+        } else if !fields.contains(field_name) {
+            fields.insert(field_name, std.text.from_utf8_lossy(body[data_start..data_end]))
+        }
+        pos = data_end + delim.len()
+    }
+}
+
+priv fn parse_id(raw: str) -> i64 fails { board.Failure } {
+    let n = std.num.parse_i64(raw) catch { _ => fail .NotFound }
+    if n <= 0 {
+        fail .NotFound
+    }
+    n
+}
+
+priv fn parse_opt_i64(raw: str) -> i64 {
+    std.num.parse_i64(raw.trim()) catch { _ => 0 }
+}
+
+priv fn parse_urlencoded_form(req: http.Request) -> std.SecureMap<str, str> needs { std.sys.Random } fails { board.Failure } {
+    let body_str = std.text.from_utf8_slice(req.body_bytes()) catch { _ => fail .Invalid("Could not read the form. Reload the page.") }
+    let pairs = http.Form.parse(body_str)
+    let out: std.SecureMap<str, str> = std.SecureMap.new() catch { _ => fail .Internal("random source failed") }
+    for (k, v) in pairs {
+        if !out.contains(k) {
+            out.insert(k.clone(), v.clone())
+        }
+    }
+    out
+}
+
+priv fn json_escape(s: str) -> str {
+    let out = "\""
+    for cp in s.chars() {
+        if cp == '"' {
+            out.push("\\\"")
+        } else if cp == '\\' {
+            out.push("\\\\")
+        } else if cp == '\n' {
+            out.push("\\n")
+        } else if cp == '\r' {
+            out.push("\\r")
+        } else if cp == '\t' {
+            out.push("\\t")
+        } else if cp < 0x20 {
+            out.push(" ")
+        } else {
+            std.text.push_scalar(mut out, cp)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn json_response(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json")
+}
+
+priv fn html_response(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("text/html; charset=utf-8")
+}
+
+priv fn post_path(board_slug: str, thread_id: i64, post_id: i64) -> str {
+    let s = "/"
+    s.push(board_slug)
+    s.push("/")
+    std.text.push_i64(mut s, thread_id)
+    s.push("?post=")
+    std.text.push_i64(mut s, post_id)
+    s.push("#p")
+    std.text.push_i64(mut s, post_id)
+    s
+}
+
+priv fn submit_path(board_slug: str, thread_id: i64, post_id: i64) -> str {
+    let s = "/"
+    s.push(board_slug)
+    s.push("/")
+    std.text.push_i64(mut s, thread_id)
+    s.push("#p")
+    std.text.push_i64(mut s, post_id)
+    s
+}
+
+priv fn after_removal_path(p: markup.PostLink, removed: [store.Removed]) -> str {
+    for r in removed {
+        if r.post_id == p.thread_id {
+            let s = "/"
+            s.push(p.board)
+            s.push("/")
+            return s
+        }
+    }
+    let s = "/"
+    s.push(p.board)
+    s.push("/")
+    std.text.push_i64(mut s, p.thread_id)
+    s
+}
+
+priv fn encode_reactions_json(items: [store.Reaction]) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        let r = items[i]
+        out.push("{\"PostID\":")
+        std.text.push_i64(mut out, r.post_id)
+        out.push(",\"Emoji\":")
+        out.push(json_escape(r.emoji))
+        out.push(",\"Total\":")
+        std.text.push_i64(mut out, r.total)
+        out.push(",\"Telegram\":")
+        std.text.push_i64(mut out, r.telegram)
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn encode_poll_json(p: store.Poll) -> str {
+    let out = "{\"id\":"
+    std.text.push_i64(mut out, p.id)
+    out.push(",\"post_id\":")
+    std.text.push_i64(mut out, p.post_id)
+    out.push(",\"question\":")
+    out.push(json_escape(p.question))
+    out.push(",\"total\":")
+    std.text.push_i64(mut out, p.total)
+    out.push(",\"options\":[")
+    for i in 0..p.options.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        let o = p.options[i]
+        out.push("{\"id\":")
+        std.text.push_i64(mut out, o.id)
+        out.push(",\"position\":")
+        std.text.push_i64(mut out, o.position)
+        out.push(",\"label\":")
+        out.push(json_escape(o.label))
+        out.push(",\"votes\":")
+        std.text.push_i64(mut out, o.votes)
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+priv fn render_post_error(
+    b: store.Board,
+    thread_id: i64,
+    err_text: str,
+    name: str,
+    subject: str,
+    body: str,
+    sage: bool,
+    icon: str,
+    sticker: str,
+    video_url: str,
+    video_rotate: i64,
+    captcha_id: str,
+    form_ts: str,
+    lang: markup.Lang,
+) -> str {
+    let action = if thread_id == 0 {
+        let s = "/"
+        s.push(b.slug)
+        s.push("/")
+        s
+    } else {
+        let s = "/"
+        s.push(b.slug)
+        s.push("/")
+        std.text.push_i64(mut s, thread_id)
+        s
+    }
+    let out = "<!doctype html><html lang=\""
+    if lang is .Ru { out.push("ru") } else { out.push("en") }
+    out.push("\"><head><meta charset=\"utf-8\"><title>Post not sent</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><main id=\"content\"><section class=\"narrow\"><h1>Post not sent</h1><form method=\"post\" enctype=\"multipart/form-data\" action=\"")
+    out.push(markup.escape_html(action))
+    out.push("\"><p class=\"error\" role=\"alert\">")
+    out.push(markup.escape_html(err_text))
+    out.push("</p><input type=\"hidden\" name=\"form_ts\" value=\"")
+    out.push(markup.escape_html(form_ts))
+    out.push("\"><input type=\"hidden\" name=\"captcha_id\" value=\"")
+    out.push(markup.escape_html(captcha_id))
+    out.push("\"><input type=\"hidden\" name=\"icon\" value=\"")
+    out.push(markup.escape_html(icon))
+    out.push("\"><input type=\"hidden\" name=\"sticker\" value=\"")
+    out.push(markup.escape_html(sticker))
+    out.push("\"><label>Name <input name=\"name\" value=\"")
+    out.push(markup.escape_html(name))
+    out.push("\"></label>")
+    if thread_id == 0 {
+        out.push("<label>Subject <input name=\"subject\" value=\"")
+        out.push(markup.escape_html(subject))
+        out.push("\"></label>")
+    }
+    out.push("<label>Comment <textarea name=\"body\">")
+    out.push(markup.escape_html(body))
+    out.push("</textarea></label>")
+    if thread_id != 0 {
+        out.push("<label><input type=\"checkbox\" name=\"sage\" value=\"1\"")
+        if sage { out.push(" checked") }
+        out.push("> Sage</label>")
+    }
+    if !video_url.is_empty() {
+        out.push("<input type=\"text\" name=\"video_url\" value=\"")
+        out.push(markup.escape_html(video_url))
+        out.push("\"><input type=\"hidden\" name=\"video_rotate\" value=\"")
+        std.text.push_i64(mut out, video_rotate)
+        out.push("\">")
+    }
+    out.push("<button type=\"submit\">Post</button></form><p>Choose your files again.</p></section></main></body></html>")
+    out
+}
+
+priv fn reject_submit(
+    v: Visitor,
+    req: http.Request,
+    b: store.Board,
+    thread_id: i64,
+    form: MultipartForm,
+    move cause: board.Failure,
+) -> http.Response needs { Admission } fails { sql.Error, board.Failure } {
+    let (status, text) = explain(v.lang, cause)
+    if status == 500 {
+        fail cause
+    }
+    let captcha_id = Admission.challenge(v, b, thread_id == 0)?
+    let form_ts = Admission.stamp_after_error(form.get("form_ts"))
+    if wants_json(req) {
+        let j = "{\"error\":"
+        j.push(json_escape(text))
+        j.push(",\"captcha\":")
+        j.push(json_escape(captcha_id))
+        j.push(",\"form_ts\":")
+        j.push(json_escape(form_ts))
+        j.push("}")
+        return json_response(status, j)
+    }
+    let html = render_post_error(
+        b,
+        thread_id,
+        text,
+        form.get("name"),
+        form.get("subject"),
+        form.get("body"),
+        form.checked("sage"),
+        form.get("icon"),
+        form.get("sticker"),
+        form.get("video_url").trim(),
+        parse_opt_i64(form.get("video_rotate")),
+        captcha_id,
+        form_ts,
+        v.lang,
+    )
+    html_response(status, html)
+}
+
+priv fn find_board(v: Visitor, slug: str) -> store.Board needs { sql.Db } fails { sql.Error, board.Failure } {
+    let b = store.board_by_slug(slug)? ?? fail board.Failure.NotFound
+    let role = board.role_on(v.staff, b.slug)
+    if !posts.can_view_board(b, role) {
+        fail board.Failure.NotFound
+    }
+    b
+}
+
+priv fn post_target(v: Visitor, req: http.Request) -> (markup.PostLink, store.Board) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let raw_id = req.param(0) ?? fail board.Failure.NotFound
+    let id = parse_id(raw_id)?
+    let link = store.post_link(id)? ?? fail board.Failure.NotFound
+    let b = find_board(v, link.board)?
+    (link, b)
+}
+
+priv fn writable_post(v: Visitor, req: http.Request) -> markup.PostLink needs { sql.Db } fails { sql.Error, board.Failure } {
+    let (link, b) = post_target(v, req)?
+    let role = board.role_on(v.staff, b.slug)
+    if !posts.can_post_board(b, role) {
+        fail .Forbidden
+    }
+    store.check_ban(v.actor.view_of(), link.board)?
+    link
+}
+
+priv fn parse_submit_form(req: http.Request) -> MultipartForm needs { std.sys.Random } fails { board.Failure } {
+    let ct = req.header("content-type") ?? ""
+    if multipart_boundary(ct) is .Some(boundary) {
+        return parse_multipart(req.body_bytes(), boundary)?
+    }
+    let fields = parse_urlencoded_form(req)?
+    MultipartForm { fields: fields, files: [] }
+}
+
+priv fn build_uploads(form: MultipartForm) -> Vec<posting.Upload> {
+    let spoiler = !form.get("spoiler").is_empty()
+    let uploads: Vec<posting.Upload> = []
+    for f in form.files {
+        if f.field != "files" {
+            continue
+        }
+        uploads.push(posting.Upload { name: f.filename.clone(), spoiler, start: f.start, end: f.end })
+    }
+    let link = form.get("video_url").trim()
+    if !link.is_empty() {
+        let rotate = parse_opt_i64(form.get("video_rotate"))
+        uploads.push(posting.Upload {
+            name: "",
+            spoiler: spoiler,
+            url: link,
+            rotate: rotate,
+        })
+    }
+    uploads
+}
+
+// Without this, every post made without a cookie would share one empty author.
+priv fn ensure_poster(v: Visitor) -> (Visitor, Option<str>) needs { Site, identity.IdentityFfi } fails { board.Failure } {
+    if v.poster is .Some(_) {
+        return (v.clone(), .None)
+    }
+    let token = identity.new_token() catch { _ => fail .Internal("make poster token failed") }
+    let known = v.clone()
+    known.poster = .Some(identity.token_hash(token) catch { _ => fail .Internal("hash poster token failed") })
+    known.newcomer = true
+    (known, .Some(format_cookie(POSTER_COOKIE, token, POSTER_LIFETIME_SECS, Site.config().is_https())))
+}
+
+priv fn with_cookie(move res: http.Response, cookie: Option<str>) -> http.Response {
+    match cookie {
+        .Some(c) => res.with_added_header("Set-Cookie", c),
+        .None => res,
+    }
+}
+
+/// Handle POST /{board}/ (new thread) and POST /{board}/{thread} (reply).
+pub fn submit(v: Visitor, req: http.Request) -> http.Response needs { Site, identity.IdentityFfi, sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random } fails { sql.Error, board.Failure } {
+    let (known, cookie) = ensure_poster(v)?
+    with_cookie(move submit_known(known, req)?, cookie)
+}
+
+priv fn submit_known(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random } fails { sql.Error, board.Failure } {
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let b = find_board(v, slug)?
+    let thread_id: i64 = 0
+    if req.param(1) is .Some(raw_tid) {
+        if !raw_tid.is_empty() {
+            thread_id = parse_id(raw_tid)?
+        }
+    }
+    let role = board.role_on(v.staff, b.slug)
+    if !posts.can_post_board(b, role) {
+        fail .Invalid("Only moderators can post on this board.")
+    }
+    let settings = store.load_settings()?
+    if !settings.posting && posts.role_rank(role) < posts.role_rank(.Janitor) {
+        fail .Invalid("Posting is temporarily closed.")
+    }
+    store.check_ban(v.actor.view_of(), b.slug)?
+
+    if !UploadGate.try_enter() {
+        fail board.Failure.Busy
+    }
+    let form_res = try { parse_submit_form(req)? }
+    UploadGate.leave()
+    let form = match form_res {
+        .Ok(f) => f,
+        .Err(e) => {
+            if wants_json(req) {
+                let (status, text) = explain(v.lang, e)
+                let j = "{\"error\":"
+                j.push(json_escape(text))
+                j.push("}")
+                return json_response(status, j)
+            }
+            fail e
+        },
+    }
+    let hp_res = try { Admission.check_honeypot(form.get("website"))? }
+    if hp_res is .Err(e) {
+        return reject_submit(v, req, b, thread_id, form, e)?
+    }
+
+    if thread_id != 0 {
+        if settings.reply_limit && posts.role_rank(role) < posts.role_rank(.Janitor) && !Admission.allow_reply(v.actor.view_of()) {
+            return reject_submit(v, req, b, thread_id, form, .TooFast { seconds: 0 })?
+        }
+    }
+
+    let n = store.NewPost {
+        board: b.slug.clone()
+        thread_id: thread_id
+        subject: form.get("subject")
+        body: form.get("body")
+        sage: form.checked("sage")
+        sticky: false
+        capcode: form.checked("capcode")
+        author: ""
+        tripcode: ""
+        icon: if settings.icons { form.get("icon") } else { "" }
+        sticker_id: if settings.stickers { form.get("sticker") } else { "" }
+        files: []
+        actor: v.actor.clone()
+        poster: match v.poster { .Some(p) => p.clone(), .None => [] }
+        staff: v.staff.clone()
+        telegram: .None
+        poll: .None
+        pass_optional: false
+    }
+    let uploads = build_uploads(form)
+    let check_err: Option<board.Failure> = .None
+    let checked_post = posting.check(n, uploads.view_of()) catch {
+        sql.Error.Connection => fail sql.Error.Connection,
+        sql.Error.Busy => fail sql.Error.Busy,
+        sql.Error.Timeout => fail sql.Error.Timeout,
+        sql.Error.UniqueViolation => fail sql.Error.UniqueViolation,
+        sql.Error.ForeignKeyViolation => fail sql.Error.ForeignKeyViolation,
+        sql.Error.Constraint => fail sql.Error.Constraint,
+        sql.Error.Syntax { at } => fail sql.Error.Syntax { at: at },
+        sql.Error.NotFound => fail sql.Error.NotFound,
+        sql.Error.Decode => fail sql.Error.Decode,
+        sql.Error.Transaction => fail sql.Error.Transaction,
+        sql.Error.MigrationMismatch { version } => fail sql.Error.MigrationMismatch { version: version },
+        sql.Error.Usage => fail sql.Error.Usage,
+        sql.Error.Internal => fail sql.Error.Internal,
+        board.Failure.Invalid(m) => { check_err = .Some(board.Failure.Invalid(m)); n.clone() },
+        board.Failure.Limit { format, values } => { check_err = .Some(board.Failure.Limit { format: format, values: values }); n.clone() },
+        board.Failure.TooFast { seconds } => { check_err = .Some(board.Failure.TooFast { seconds: seconds }); n.clone() },
+        board.Failure.Banned { until_ms, reason } => { check_err = .Some(board.Failure.Banned { until_ms: until_ms, reason: reason }); n.clone() },
+        board.Failure.NotFound => { check_err = .Some(board.Failure.NotFound); n.clone() },
+        board.Failure.Forbidden => { check_err = .Some(board.Failure.Forbidden); n.clone() },
+        board.Failure.CaptchaNeeded => { check_err = .Some(board.Failure.CaptchaNeeded); n.clone() },
+        board.Failure.TooManyRequests => { check_err = .Some(board.Failure.TooManyRequests); n.clone() },
+        board.Failure.Busy => { check_err = .Some(board.Failure.Busy); n.clone() },
+        board.Failure.Duplicate => { check_err = .Some(board.Failure.Duplicate); n.clone() },
+        board.Failure.Internal(m) => { check_err = .Some(board.Failure.Internal(m)); n.clone() },
+    }
+    let _ = checked_post
+    if check_err is .Some(e) {
+        return reject_submit(v, req, b, thread_id, form, move e)?
+    }
+
+    if settings.names {
+        let name_res = try { posts.split_name(form.get("name"))? }
+        match name_res {
+            .Ok(parts) => {
+                n.author = parts.name
+                n.tripcode = Admission.tripcode(parts.password)
+            },
+            .Err(e) => return reject_submit(v, req, b, thread_id, form, e)?,
+        }
+    }
+
+    let admit_err: Option<board.Failure> = .None
+    let admitted: AdmitResult = Admission.admit(
+        v,
+        b,
+        thread_id == 0,
+        n.body,
+        form.get("captcha"),
+        form.get("captcha_id"),
+        form.get("form_ts"),
+        form.get("website"),
+        header_risk(req),
+        v.newcomer,
+    ) catch {
+        sql.Error.Connection => fail sql.Error.Connection,
+        sql.Error.Busy => fail sql.Error.Busy,
+        sql.Error.Timeout => fail sql.Error.Timeout,
+        sql.Error.UniqueViolation => fail sql.Error.UniqueViolation,
+        sql.Error.ForeignKeyViolation => fail sql.Error.ForeignKeyViolation,
+        sql.Error.Constraint => fail sql.Error.Constraint,
+        sql.Error.Syntax { at } => fail sql.Error.Syntax { at: at },
+        sql.Error.NotFound => fail sql.Error.NotFound,
+        sql.Error.Decode => fail sql.Error.Decode,
+        sql.Error.Transaction => fail sql.Error.Transaction,
+        sql.Error.MigrationMismatch { version } => fail sql.Error.MigrationMismatch { version: version },
+        sql.Error.Usage => fail sql.Error.Usage,
+        sql.Error.Internal => fail sql.Error.Internal,
+        board.Failure.Invalid(m) => { admit_err = .Some(board.Failure.Invalid(m)); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Limit { format, values } => { admit_err = .Some(board.Failure.Limit { format: format, values: values }); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.TooFast { seconds } => { admit_err = .Some(board.Failure.TooFast { seconds: seconds }); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Banned { until_ms, reason } => { admit_err = .Some(board.Failure.Banned { until_ms: until_ms, reason: reason }); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.NotFound => { admit_err = .Some(board.Failure.NotFound); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Forbidden => { admit_err = .Some(board.Failure.Forbidden); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.CaptchaNeeded => { admit_err = .Some(board.Failure.CaptchaNeeded); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.TooManyRequests => { admit_err = .Some(board.Failure.TooManyRequests); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Busy => { admit_err = .Some(board.Failure.Busy); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Duplicate => { admit_err = .Some(board.Failure.Duplicate); AdmitResult { pass_optional: false, attempt_id: 0 } },
+        board.Failure.Internal(m) => { admit_err = .Some(board.Failure.Internal(m)); AdmitResult { pass_optional: false, attempt_id: 0 } },
+    }
+    if admit_err is .Some(e) {
+        return reject_submit(v, req, b, thread_id, form, move e)?
+    }
+    n.pass_optional = admitted.pass_optional
+
+    let create_err: Option<board.Failure> = .None
+    let created: markup.PostLink = posting.create(n, uploads.view_of(), req.body_bytes()) catch {
+        sql.Error.Connection => { Admission.release(admitted.attempt_id); fail sql.Error.Connection },
+        sql.Error.Busy => { Admission.release(admitted.attempt_id); fail sql.Error.Busy },
+        sql.Error.Timeout => { Admission.release(admitted.attempt_id); fail sql.Error.Timeout },
+        sql.Error.UniqueViolation => { Admission.release(admitted.attempt_id); fail sql.Error.UniqueViolation },
+        sql.Error.ForeignKeyViolation => { Admission.release(admitted.attempt_id); fail sql.Error.ForeignKeyViolation },
+        sql.Error.Constraint => { Admission.release(admitted.attempt_id); fail sql.Error.Constraint },
+        sql.Error.Syntax { at } => { Admission.release(admitted.attempt_id); fail sql.Error.Syntax { at: at } },
+        sql.Error.NotFound => { Admission.release(admitted.attempt_id); fail sql.Error.NotFound },
+        sql.Error.Decode => { Admission.release(admitted.attempt_id); fail sql.Error.Decode },
+        sql.Error.Transaction => { Admission.release(admitted.attempt_id); fail sql.Error.Transaction },
+        sql.Error.MigrationMismatch { version } => { Admission.release(admitted.attempt_id); fail sql.Error.MigrationMismatch { version: version } },
+        sql.Error.Usage => { Admission.release(admitted.attempt_id); fail sql.Error.Usage },
+        sql.Error.Internal => { Admission.release(admitted.attempt_id); fail sql.Error.Internal },
+        board.Failure.Invalid(m) => { create_err = .Some(board.Failure.Invalid(m)); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Limit { format, values } => { create_err = .Some(board.Failure.Limit { format: format, values: values }); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.TooFast { seconds } => { create_err = .Some(board.Failure.TooFast { seconds: seconds }); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Banned { until_ms, reason } => { create_err = .Some(board.Failure.Banned { until_ms: until_ms, reason: reason }); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.NotFound => { create_err = .Some(board.Failure.NotFound); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Forbidden => { create_err = .Some(board.Failure.Forbidden); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.CaptchaNeeded => { create_err = .Some(board.Failure.CaptchaNeeded); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.TooManyRequests => { create_err = .Some(board.Failure.TooManyRequests); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Busy => { create_err = .Some(board.Failure.Busy); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Duplicate => { create_err = .Some(board.Failure.Duplicate); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+        board.Failure.Internal(m) => { create_err = .Some(board.Failure.Internal(m)); markup.PostLink { post_id: 0, thread_id: 0, board: "" } },
+    }
+    if create_err is .Some(e) {
+        Admission.release(admitted.attempt_id)
+        return reject_submit(v, req, b, thread_id, form, move e)?
+    }
+    let path = submit_path(b.slug, created.thread_id, created.post_id)
+    if wants_json(req) {
+        let j = "{\"id\":"
+        std.text.push_i64(mut j, created.post_id)
+        j.push(",\"url\":")
+        j.push(json_escape(path))
+        j.push("}")
+        return json_response(201, j)
+    }
+    see_other(path)
+}
+
+/// Handle POST /posts/{id}/react.
+pub fn react(v: Visitor, req: http.Request) -> http.Response needs { Site, identity.IdentityFfi, sql.Db, store.Changes, live.Hub, std.sys.Random } fails { sql.Error, board.Failure } {
+    let p = writable_post(v, req)?
+    let form = parse_urlencoded_form(req)?
+    let emoji = form.get_cloned_str("emoji") ?? ""
+    let (known, cookie) = ensure_poster(v)?
+    let poster = known.poster ?? []
+    let counts = posting.react(p, poster.view_of(), emoji)?
+    if wants_json(req) {
+        return with_cookie(move json_response(200, encode_reactions_json(counts.view_of())), cookie)
+    }
+    with_cookie(move see_other(post_path(p.board, p.thread_id, p.post_id)), cookie)
+}
+
+/// Handle POST /posts/{id}/poll.
+pub fn vote_poll(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, std.sys.Random } fails { sql.Error, board.Failure } {
+    let p = writable_post(v, req)?
+    let form = parse_urlencoded_form(req)?
+    let raw_opt = form.get_cloned_str("option") ?? ""
+    let opt_id = std.num.parse_i64(raw_opt.trim()) catch { _ => fail .Invalid("Choose a poll option.") }
+    if opt_id <= 0 {
+        fail .Invalid("Choose a poll option.")
+    }
+    let poll_opt = posting.vote_poll(p, opt_id, v.actor.view_of())?
+    if wants_json(req) {
+        match poll_opt {
+            .Some(poll) => return json_response(200, encode_poll_json(poll)),
+            .None => return json_response(200, "null"),
+        }
+    }
+    see_other(post_path(p.board, p.thread_id, p.post_id))
+}
+
+/// Handle POST /posts/{id}/report.
+pub fn report(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, board.Failure } {
+    let (p, _b) = post_target(v, req)?
+    store.check_ban(v.actor.view_of(), p.board)?
+    let form = parse_urlencoded_form(req)?
+    let reason = posts.normalize_line(form.get_cloned_str("reason") ?? "")
+    store.report(p.post_id, v.actor.view_of(), reason)?
+    if wants_json(req) {
+        let msg = if v.lang is .Ru { "Жалоба отправлена" } else { "Report sent" }
+        let j = "{\"message\":"
+        j.push(json_escape(msg))
+        j.push("}")
+        return json_response(200, j)
+    }
+    let title = if v.lang is .Ru { "Жалоба" } else { "Report" }
+    let heading = if v.lang is .Ru { "Жалоба отправлена" } else { "Report sent" }
+    let text = if v.lang is .Ru { "Модераторы её рассмотрят." } else { "Moderators will review it." }
+    let body = "<!doctype html><html><head><meta charset=\"utf-8\"><title>"
+    body.push(title)
+    body.push("</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><main id=\"content\"><section class=\"narrow\"><h1>")
+    body.push(heading)
+    body.push("</h1><p>")
+    body.push(text)
+    body.push("</p><p class=\"links\"><a href=\"/\">Home</a></p></section></main></body></html>")
+    html_response(200, body)
+}
+
+/// Handle POST /posts/{id}/delete.
+pub fn delete_own(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+    let (p, _b) = post_target(v, req)?
+    let poster = v.poster ?? fail .Invalid("This is not your post, or your cookie has changed.")
+    let removed = posting.delete_own(p.post_id, poster.view_of())?
+    let url = after_removal_path(p, removed.view_of())
+    if wants_json(req) {
+        let j = "{\"deleted\":"
+        std.text.push_i64(mut j, p.post_id)
+        j.push(",\"url\":")
+        j.push(json_escape(url))
+        j.push("}")
+        return json_response(200, j)
+    }
+    see_other(url)
+}
+
+test "multipart parser basic, files, quoted names and malformed inputs" {
+    let ct = "multipart/form-data; boundary=\"----WebKitFormBoundary7MA4YWxkTrZu0gW\""
+    let opt_b = multipart_boundary(ct)
+    assert opt_b is .Some(_)
+    let b = opt_b ?? ""
+    assert b == "----WebKitFormBoundary7MA4YWxkTrZu0gW"
+
+    let raw = "--"
+    raw.push(b)
+    raw.push("\r\nContent-Disposition: form-data; name=\"subject\"\r\n\r\nHello\r\n--")
+    raw.push(b)
+    raw.push("\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a\\\"b.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--")
+    raw.push(b)
+    raw.push("--\r\n")
+    let raw_bytes = std.bytes.of_str(raw)
+    provide { std.sys.Host } {
+        let form = try { parse_multipart(raw_bytes.view_of(), b)? }
+        assert form is .Ok(_)
+        if form is .Ok(f) {
+            assert f.get("subject") == "Hello"
+            assert f.files.len() == 1
+            assert f.files[0].filename == "a\"b.png"
+            let payload = std.text.from_utf8_slice(raw_bytes.view_of()[f.files[0].start..f.files[0].end]) ?? ""
+            assert payload == "PNGDATA"
+        }
+
+        assert parse_disposition("form-data; name=\"files\"; filename=\"a;b=c.png\"") == ("files", "a;b=c.png")
+        assert parse_disposition("form-data; filename=\"C:\\dir\\x.png\"; name=files;") == ("files", "C:\\dir\\x.png")
+        assert parse_disposition("form-data; name=\"files\"; filename=\"x.png\"; filename*=UTF-8''%D0%AF%3B.png") == ("files", "\u{42f};.png")
+        assert parse_disposition("form-data; name=\"a\"; name=\"b\"") == ("", "")
+        assert parse_disposition("form-data; name=\"open") == ("", "")
+        assert parse_disposition("attachment; name=\"a\"") == ("", "")
+        let odd = std.bytes.of_str("--b\r\nContent-Type: text/plain\r\n\r\nlost\r\n--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nkept\r\n--b--\r\n")
+        assert (parse_multipart(odd.view_of(), "b")?).get("x") == "kept"
+
+        assert multipart_boundary("application/x-www-form-urlencoded").is_none()
+        assert multipart_boundary("multipart/form-data; boundary=").is_none()
+        assert (try { parse_multipart(std.bytes.of_str("garbage").view_of(), "b")? }).is_err()
+        assert (try { parse_multipart(std.bytes.of_str("--b\r\nnoheaders").view_of(), "b")? }).is_err()
+        assert (try { parse_multipart(std.bytes.of_str("--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\ntruncated").view_of(), "b")? }).is_err()
+    }
+}

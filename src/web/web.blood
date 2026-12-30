@@ -1,0 +1,804 @@
+/// The HTTP side of the board: routes, CSRF, rate limits, caching, gzip, SSE, and error handling.
+namespace web
+
+const GZIP_MIN_BYTES: u64 = 1024
+const TOO_MANY_REQUESTS_MSG: str = "Too many requests. Wait a minute."
+
+/// What handlers know about the running site.
+pub shareable service Site {
+    fn config() -> config.Config;
+    fn assets() -> assets.AssetIndex;
+}
+
+pub layer Site.Fixed(move cfg: config.Config, move idx: assets.AssetIndex): Site {
+    fn config() -> config.Config { cfg.clone() }
+    fn assets() -> assets.AssetIndex { idx.clone() }
+}
+
+/// Routes on the reactor thread. Everything that touches the disk or the database runs on a worker.
+pub layer Server(clients: identity.Resolver): http.Exchange needs { live.HubControl, Peers, BodyBudget, assets.FileReplies } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        add_routes(mut b)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        // Without the address a ban or a limit would hit the wrong person, so there is no answer to guess.
+        if !Peers.learn(meta.conn_id) { return .Reply(http.Response.status(503)) }
+        let peer = Peers.address(meta.conn_id) ?? return .Reply(http.Response.status(503))
+        let ip = identity.client_ip(clients, peer, header_values(req, clients.header)) catch { _ => peer }
+        let head = req.head()
+        let body = if head.chunked || head.content_length > UPLOAD_LIMIT { UPLOAD_LIMIT } else { head.content_length }
+        if !BodyBudget.claim(meta.conn_id, identity.network(ip), body) { return .Reply(plain_failure(req, .En, .Busy)) }
+        .Proceed
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.unmatched_response(req) ?? http.Response.status(500))
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        secure(mut head)
+        live.HubControl.open(meta.conn_id)
+    }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        assets.FileReplies.next_part(meta.conn_id, mut out)
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        live.HubControl.unsubscribe_conn(meta.conn_id)
+        assets.FileReplies.done(meta.conn_id)
+        BodyBudget.release(meta.conn_id)
+    }
+}
+
+/// `sql.Db` keeps the open transaction of one request, so every request gets its own over the shared pool.
+pub layer Workers(pool: sql.pg.Pool): http.WorkerHandler
+    needs {
+        Site, Peers, store.Changes, pages.PreviewCache, http.Client, http.SseHub, live.Hub, live.HubControl, assets.FileReplies,
+        Limiters, Risk, Admission, UploadGate, media.Library, telegram.Forum, LoginLimiter,
+        captcha.Service, FragmentCache, SettingsCache, Gate, rooms.Service, releases.Service, YandexCache,
+        identity.IdentityFfi, std.sys.Fs, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio,
+    }
+{
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let rid = base_route_id(meta.route_id)
+        if rid != meta.route_id {
+            req.route_id = rid
+        }
+        let eff_meta = http.RequestMeta {
+            request_id: meta.request_id,
+            start_ns: meta.start_ns,
+            conn_id: meta.conn_id,
+            route_id: rid,
+            match_status: meta.match_status,
+            body_plan: meta.body_plan,
+            trace: meta.trace,
+            cancelled: meta.cancelled,
+        }
+        provide { sql.pg.Pooled(pool) } {
+            if is_file_route(rid) {
+                let settings = current_settings() catch { _ => store.Settings {} }
+                let resp = assets.handle_with(meta.conn_id, req, Site.config().data_dir, Site.assets(), settings.releases)
+                return assets.send(req, maybe_gzip(req, resp))
+            }
+            if !is_static_route(rid) && !check_cross_origin(req, Site.config().origin) {
+                let resp = http.Response.text(403, "cross-origin request detected from Sec-Fetch-Site header")
+                return .Reply(resp)
+            }
+            if is_static_route(rid) {
+                let resp = assets.handle_with(meta.conn_id, req, Site.config().data_dir, Site.assets(), false)
+                return .Reply(maybe_gzip(req, resp))
+            }
+            dispatch(eff_meta, mut req)
+        }
+    }
+}
+
+priv fn base_route_id(id: u32) -> u32 {
+    if id >= 1000 && id < 2000 { id - 1000 } else { id }
+}
+
+priv fn is_file_route(id: u32) -> bool {
+    id == assets.ROUTE_MEDIA || id == assets.ROUTE_THUMB || id == assets.ROUTE_STICKER || id == assets.ROUTE_RELEASE_COVER
+}
+
+priv fn is_static_route(id: u32) -> bool {
+    id == assets.ROUTE_STATIC || id == assets.ROUTE_STATIC_JS || id == assets.ROUTE_STATIC_ICON
+        || id == assets.ROUTE_ROBOTS || id == assets.ROUTE_FAVICON
+}
+
+priv fn route_requires_staff(id: u32) -> bool {
+    id == MODERATE || id == DISMISS || id == THREAD_TOPIC || id == THREAD_FLAGS
+        || id == LOGOUT || id == REPORTS || id == BANS || id == UNBAN || id == MOD_LOG
+        || id == STAFF_BOARDS || id == STAFF_BOARD || id == UPDATE_BOARD
+}
+
+priv fn route_requires_admin(id: u32) -> bool {
+    id == CREATE_BOARD || id == TELEGRAM_CODE || id == TELEGRAM_OPTIONS || id == UPDATE_CHAT_THREAD
+        || id == TELEGRAM_UNLINK || id == TELEGRAM_RETRY || id == SETTINGS || id == SAVE_SETTINGS
+        || id == SYNC_STICKERS || id == STAFF_RELEASES || id == SAVE_RELEASE_SETTINGS
+        || id == SAVE_RELEASE_ARTISTS || id == CHECK_RELEASES || id == ACCOUNTS
+        || id == CREATE_ACCOUNT || id == SET_ROLE || id == DELETE_ACCOUNT
+}
+
+/// Cross-origin protection by `Sec-Fetch-Site` and `Origin`.
+pub fn check_cross_origin(req: http.Request, trusted_origin: str) -> bool {
+    match req.head.method {
+        .Get | .Head | .Options => return true,
+        _ => {},
+    }
+    if req.header("Sec-Fetch-Site") is .Some(sfs) {
+        if sfs == "same-origin" || sfs == "none" {
+            return true
+        }
+        return origin_matches_trusted(req, trusted_origin)
+    }
+    let origin = req.header("Origin") ?? return true
+    if origin.is_empty() { return true }
+    if origin == trusted_origin { return true }
+    if req.header("Host") is .Some(host) {
+        if origin == "http://$host" || origin == "https://$host" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn origin_matches_trusted(req: http.Request, trusted_origin: str) -> bool {
+    let origin = req.header("Origin") ?? return false
+    origin == trusted_origin
+}
+
+priv fn dispatch(meta: http.RequestMeta, mut req: http.Request) -> http.Outcome
+    needs {
+        Site, Peers, store.Changes, pages.PreviewCache, http.Client, sql.Db, http.SseHub, live.Hub, live.HubControl,
+        Limiters, Risk, Admission, UploadGate, media.Library, telegram.Forum, LoginLimiter,
+        captcha.Service, FragmentCache, SettingsCache, Gate, rooms.Service, releases.Service, YandexCache,
+        identity.IdentityFfi, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio,
+    }
+{
+    let cfg = Site.config()
+    let peer = Peers.address(meta.conn_id) ?? return .Reply(fail_response(req, .None, board.Failure.Busy))
+    let v: Visitor = identify(req, cfg, peer) catch {
+        sql.Error.Busy | sql.Error.Timeout => {
+            return .Reply(fail_response(req, .None, board.Failure.Busy))
+        },
+        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            log_error(req, "identify sql error")
+            return .Reply(fail_response(req, .None, board.Failure.Internal("identify sql")))
+        },
+        board.Failure.Internal(msg) => {
+            log_error(req, msg)
+            return .Reply(fail_response(req, .None, board.Failure.Internal("identify failed")))
+        },
+        f => {
+            return .Reply(fail_response(req, .None, f))
+        },
+    }
+
+    if req.head.method is .Post {
+        if !Limiters.allow_post(v.actor.view_of()) || !Limiters.allow_global_post() {
+            return .Reply(fail_response(req, .Some(v), board.Failure.Invalid(TOO_MANY_REQUESTS_MSG)))
+        }
+    }
+
+    if route_requires_admin(meta.route_id) {
+        match v.staff {
+            .None => {
+                if req.head.method is .Get {
+                    return .Reply(http.Response.empty(303).with_header("Location", "/staff/login"))
+                }
+                return .Reply(fail_response(req, .Some(v), board.Failure.Forbidden))
+            },
+            .Some(s) if !s.is_admin => {
+                return .Reply(fail_response(req, .Some(v), board.Failure.Forbidden))
+            },
+            _ => {},
+        }
+    } else if route_requires_staff(meta.route_id) {
+        if v.staff.is_none() {
+            if req.head.method is .Get {
+                return .Reply(http.Response.empty(303).with_header("Location", "/staff/login"))
+            }
+            return .Reply(fail_response(req, .Some(v), board.Failure.Forbidden))
+        }
+    }
+
+    let out = answer(meta, mut req, v) catch {
+        sql.Error.Busy | sql.Error.Timeout => .Reply(fail_response(req, .Some(v), board.Failure.Busy)),
+        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            log_error(req, "sql error")
+            .Reply(fail_response(req, .Some(v), board.Failure.Internal("sql")))
+        },
+        board.Failure.Internal(msg) => {
+            log_error(req, msg)
+            .Reply(fail_response(req, .Some(v), board.Failure.Internal("internal")))
+        },
+        f => .Reply(fail_response(req, .Some(v), f)),
+    }
+    match out {
+        .Reply(r) => .Reply(maybe_gzip(req, r)),
+        other => other,
+    }
+}
+
+priv fn answer(meta: http.RequestMeta, mut req: http.Request, v: Visitor) -> http.Outcome
+    needs {
+        Site, store.Changes, pages.PreviewCache, http.Client, sql.Db, http.SseHub, live.Hub, live.HubControl,
+        Limiters, Risk, Admission, UploadGate, media.Library, telegram.Forum, LoginLimiter,
+        captcha.Service, FragmentCache, SettingsCache, Gate, rooms.Service, releases.Service, YandexCache,
+        identity.IdentityFfi, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio,
+    }
+    fails { sql.Error, board.Failure }
+{
+    let cfg = Site.config()
+    match meta.route_id {
+        THREAD if req.param(0) == .Some("rooms") => http.Outcome.Reply(fill_form(room_page(v, req)?, req, v)?),
+        CREATE_ROOM => http.Outcome.Reply(create_room(v, req)?),
+        HOME | BOARD_PAGE | THREAD => http.Outcome.Reply(fill_form(handle_cached_page(meta.route_id, req, v)?, req, v)?),
+        ADD_SLASH => http.Outcome.Reply(add_slash(v, req)?),
+        SEARCH => http.Outcome.Reply(search_page(v, req)?),
+        OWN_POSTS => http.Outcome.Reply(own_posts(v, req)?),
+        POST_ACTIONS => http.Outcome.Reply(post_actions(v, req)?),
+        EMBED => http.Outcome.Reply(embed_post(v, req)?),
+        PLAYER_PREVIEW => http.Outcome.Reply(player_preview(v, req)?),
+        COVER => http.Outcome.Reply(youtube_cover(v, req)?),
+        SUBMIT_THREAD | SUBMIT_REPLY => http.Outcome.Reply(submit(v, req)?),
+        REACT => http.Outcome.Reply(react(v, req)?),
+        VOTE_POLL => http.Outcome.Reply(vote_poll(v, req)?),
+        REPORT => http.Outcome.Reply(report(v, req)?),
+        DELETE_OWN => http.Outcome.Reply(delete_own(v, req)?),
+        LOGIN_PAGE => http.Outcome.Reply(login_page(v, mut req)?),
+        LOGIN => http.Outcome.Reply(login(v, mut req)?),
+        LOGOUT => access_changed(req, logout(v, mut req)?),
+        REPORTS => http.Outcome.Reply(reports(v, mut req)?),
+        BANS => http.Outcome.Reply(bans(v, mut req)?),
+        UNBAN => http.Outcome.Reply(unban(v, mut req)?),
+        MOD_LOG => http.Outcome.Reply(mod_log(v, mut req)?),
+        STAFF_BOARDS => http.Outcome.Reply(staff_boards(v, mut req)?),
+        CREATE_BOARD => http.Outcome.Reply(create_board(v, mut req)?),
+        STAFF_BOARD => http.Outcome.Reply(staff_board(v, mut req)?),
+        UPDATE_BOARD => access_changed(req, update_board(v, mut req)?),
+        TELEGRAM_CODE => http.Outcome.Reply(telegram_code(v, mut req)?),
+        TELEGRAM_OPTIONS => http.Outcome.Reply(telegram_options(v, mut req)?),
+        UPDATE_CHAT_THREAD => http.Outcome.Reply(update_chat_thread(v, mut req)?),
+        TELEGRAM_UNLINK => http.Outcome.Reply(telegram_unlink(v, mut req)?),
+        TELEGRAM_RETRY => http.Outcome.Reply(telegram_retry(v, mut req)?),
+        SETTINGS => http.Outcome.Reply(settings(v, mut req)?),
+        SAVE_SETTINGS => http.Outcome.Reply(save_settings(v, mut req)?),
+        SYNC_STICKERS => http.Outcome.Reply(sync_stickers(v, mut req)?),
+        ACCOUNTS => http.Outcome.Reply(accounts(v, mut req)?),
+        CREATE_ACCOUNT => http.Outcome.Reply(create_account(v, mut req)?),
+        SET_ROLE => access_changed(req, set_role(v, mut req)?),
+        DELETE_ACCOUNT => access_changed(req, delete_account(v, mut req)?),
+        MODERATE => http.Outcome.Reply(moderate(v, mut req)?),
+        DISMISS => http.Outcome.Reply(dismiss(v, mut req)?),
+        THREAD_TOPIC => http.Outcome.Reply(thread_topic(v, mut req)?),
+        THREAD_FLAGS => http.Outcome.Reply(thread_flags(v, mut req)?),
+        ROOMS => http.Outcome.Reply(rooms_page(v, req)?),
+        ACTIVE_ROOMS => http.Outcome.Reply(active_rooms(v, req)?),
+        ROOM_PANEL => http.Outcome.Reply(room_panel(v, req)?),
+        SEARCH_YOUTUBE => http.Outcome.Reply(search_youtube(v, req)?),
+        ADD_VIDEO => http.Outcome.Reply(add_video(v, req)?),
+        CLEAR_QUEUE => http.Outcome.Reply(clear_queue(v, req)?),
+        SHUFFLE_QUEUE => http.Outcome.Reply(shuffle_queue(v, req)?),
+        UP_VIDEO => http.Outcome.Reply(up_video(v, req)?),
+        MOVE_VIDEO => http.Outcome.Reply(move_video(v, req)?),
+        SKIP_VIDEO => http.Outcome.Reply(skip_video(v, req)?),
+        CONTROL_ROOM => http.Outcome.Reply(control_room(v, req)?),
+        UPDATE_ROOM => http.Outcome.Reply(update_room(v, req)?),
+        ARCHIVE_ROOM => http.Outcome.Reply(archive_room(v, req)?),
+        RELEASES_SLASH => http.Outcome.Reply(releases_slash(v, req)),
+        RELEASES => http.Outcome.Reply(releases_page(v, req)?),
+        STAFF_RELEASES => http.Outcome.Reply(staff_releases(v, req)?),
+        SAVE_RELEASE_SETTINGS => http.Outcome.Reply(save_release_settings(v, req)?),
+        SAVE_RELEASE_ARTISTS => http.Outcome.Reply(save_release_artists(v, req)?),
+        CHECK_RELEASES => http.Outcome.Reply(check_releases(v, req)),
+        YANDEX_SEARCH => http.Outcome.Reply(yandex_search(v, mut req)?),
+        SET_LANG => http.Outcome.Reply(handle_set_lang(req, cfg)),
+        HEALTH => http.Outcome.Reply(handle_health(req)?),
+        STICKERS_JSON => http.Outcome.Reply(handle_stickers_json()?),
+        CAPTCHA_FILE => http.Outcome.Reply(handle_captcha_file(req, v)?),
+        EVENTS => handle_events(meta, req, v)?,
+        THREAD_STATE => http.Outcome.Reply(handle_thread_state(req, v)?),
+        _ => http.Outcome.Reply(fail_response(req, .Some(v.clone()), board.Failure.NotFound)),
+    }
+}
+
+/// Writes the visitor's own stamp and captcha into the form of a shared page.
+priv fn fill_form(move resp: http.Response, req: http.Request, v: Visitor) -> http.Response
+    needs { Site, Admission, SettingsCache, store.Changes, sql.Db, std.sys.Clock, identity.IdentityFfi }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(slug) = req.param(0) else { return resp }
+    let html = match resp.body {
+        .Text(s) => s.clone(),
+        _ => return resp,
+    }
+    if !html.contains(pages.EMPTY_STAMP) { return resp }
+    for b in current_boards()? {
+        if b.slug == slug {
+            let id = Admission.challenge(v, b, req.route_id == BOARD_PAGE)?
+            if !id.is_empty() {
+                html = html.replace(pages.captcha_box(v.lang, ""), pages.captcha_box(v.lang, id))
+            }
+        }
+    }
+    let stamp = new_stamp(Site.config().hasher())
+    resp.body = .Text(html.replace(pages.EMPTY_STAMP, "name=\"form_ts\" value=\"$stamp\""))
+    resp
+}
+
+/// Home, board and thread pages are built once for all visitors with the same language, theme and frame.
+priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http.Response
+    needs { rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, FragmentCache, SettingsCache, Gate, std.sys.Clock, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    // Everything a page takes from the visitor is in the key, except the form, which `fill_form` completes.
+    let shared = v.staff is .None && req.query().len() == 0
+    let key = if shared { cache_key_for(req) } else { "" }
+    if key.is_empty() {
+        return run_page_route(route_id, v, req)?
+    }
+    let full_key = if v.lang is .Ru { "ru/" } else { "en/" }
+    full_key.push(v.theme)
+    full_key.push(if v.framed { "/framed/" } else { "/" })
+    full_key.push(key)
+    // The header and the home page show who watches now, which no store change announces.
+    for r in pages.watched_cards() {
+        full_key.push("/${r.id}.${r.viewers}.${r.playing_id}.${r.paused}")
+    }
+    let version = store.Changes.count()
+    if FragmentCache.get(full_key, version) is .Some(hit) {
+        let status: u16 = if hit.pages >= 100 && hit.pages <= 599 { hit.pages.to_u16() } else { 200 }
+        return http.Response.text(status, hit.html.clone()).with_content_type("text/html; charset=utf-8")
+    }
+    let deadline = now_ms() + BUILD_TIMEOUT_MS
+    loop {
+        if FragmentCache.begin_build(full_key, version) {
+            break
+        }
+        if FragmentCache.get(full_key, version) is .Some(hit) {
+            let status: u16 = if hit.pages >= 100 && hit.pages <= 599 { hit.pages.to_u16() } else { 200 }
+            return http.Response.text(status, hit.html.clone()).with_content_type("text/html; charset=utf-8")
+        }
+        if now_ms() >= deadline {
+            fail board.Failure.Busy
+        }
+        sleep_ms(5)
+    }
+    defer FragmentCache.end_build(full_key, version)
+    gate_enter()?
+    defer Gate.leave()
+    let resp = run_page_route(route_id, v, req)?
+    if resp.status == 200 {
+        let body_str = match resp.body {
+            .Text(s) => s.clone(),
+            .Bytes(bv) => std.text.from_utf8_slice(bv.view_of()) catch { _ => "" },
+            _ => "",
+        }
+        let size = body_str.len()
+        FragmentCache.put(full_key, version, Fragment {
+            html: body_str,
+            description: "",
+            image: "",
+            pages: resp.status.to_i64(),
+            size,
+        })
+    }
+    resp
+}
+
+priv fn run_page_route(route_id: u32, v: Visitor, req: http.Request) -> http.Response
+    needs { rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, std.sys.Clock, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    match route_id {
+        HOME => home_page(v, req)?,
+        BOARD_PAGE => board_page(v, req)?,
+        _ => thread_page(v, req)?,
+    }
+}
+
+priv fn cache_key_for(req: http.Request) -> str {
+    match req.route_id {
+        HOME => "home",
+        BOARD_PAGE => {
+            let slug = req.param(0) ?? return ""
+            "board/$slug"
+        },
+        THREAD => {
+            let slug = req.param(0) ?? return ""
+            let tid = req.param(1) ?? return ""
+            "thread/$slug/$tid"
+        },
+        _ => "",
+    }
+}
+
+/// Takes one costly search from the visitor's allowance and a place among the page builds. Leave the gate after it.
+pub fn enter_search(v: Visitor) needs { Limiters, Gate, std.sys.Clock } fails { board.Failure } {
+    if !Limiters.allow_search(v.actor.view_of()) { fail .TooManyRequests }
+    gate_enter()?
+}
+
+priv fn handle_add_slash(req: http.Request, v: Visitor) -> http.Response
+    needs { sql.Db, store.Changes, SettingsCache }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(slug) = req.param(0) else { fail board.Failure.NotFound }
+    if slug == "all" {
+        return http.Response.empty(301).with_header("Location", "/all/")
+    }
+    let settings = current_settings()?
+    if slug == "rooms" && settings.rooms {
+        return http.Response.empty(301).with_header("Location", "/rooms/")
+    }
+    let .Some(b) = store.board_by_slug(slug)? else { fail board.Failure.NotFound }
+    if b.staff_only && v.staff.is_none() {
+        fail board.Failure.NotFound
+    }
+    http.Response.empty(301).with_header("Location", "/$slug/")
+}
+
+priv fn handle_set_lang(req: http.Request, cfg: config.Config) -> http.Response {
+    let pairs = form(req) catch { _ => [] }
+    let raw_lang = field(pairs, "lang")
+    let lang = if raw_lang == "ru" { "ru" } else { "en" }
+    let back = field(pairs, "back")
+    let loc = local_path(back)
+    see_other(loc)
+        .with_header("Set-Cookie", format_cookie(LANG_COOKIE, lang, LANG_LIFETIME_SECS, cfg.is_https()))
+}
+
+@derive(sql.Row)
+priv struct PingRow {
+    ok: i64,
+}
+
+priv fn handle_health(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let _ = sql.query_one<PingRow>("SELECT 1::bigint AS ok", [])?
+    if req.head.method is .Head {
+        return http.Response { status: 200, content_type: "text/plain; charset=utf-8", headers: "", body: .SizedEmpty(2) }
+    }
+    http.Response.text(200, "ok").with_content_type("text/plain; charset=utf-8")
+}
+
+priv fn handle_stickers_json() -> http.Response needs { sql.Db, store.Changes, SettingsCache } fails { sql.Error } {
+    let settings = current_settings()?
+    if !settings.stickers || settings.sticker_pack.is_empty() {
+        return http.Response.text(200, "[]\n")
+            .with_content_type("application/json")
+    }
+    let list = store.stickers(settings.sticker_pack)?
+    let out = "["
+    for i in 0u64..list.len() {
+        if i > 0 { out.push(",") }
+        let s = list[i]
+        out.push("{\"id\":")
+        out.push(std.json.encode(s.id))
+        out.push(",\"pack\":")
+        out.push(std.json.encode(s.pack))
+        out.push(",\"position\":")
+        std.text.push_i64(mut out, s.position)
+        out.push(",\"emoji\":")
+        out.push(std.json.encode(s.emoji))
+        out.push(",\"telegram_file_id\":")
+        out.push(std.json.encode(s.telegram_file_id))
+        out.push(",\"width\":")
+        std.text.push_i64(mut out, s.width)
+        out.push(",\"height\":")
+        std.text.push_i64(mut out, s.height)
+        out.push("}")
+    }
+    out.push("]\n")
+    http.Response.text(200, out)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "public, max-age=60")
+        .with_header("CDN-Cache-Control", "public, max-age=60")
+}
+
+priv fn handle_captcha_file(req: http.Request, v: Visitor) -> http.Response
+    needs { Limiters, captcha.Service }
+    fails { board.Failure }
+{
+    if !Limiters.allow_captcha(v.actor.view_of()) {
+        fail board.Failure.Invalid(TOO_MANY_REQUESTS_MSG)
+    }
+    let .Some(file) = req.param(0) else { fail board.Failure.NotFound }
+    let dot = file.find(".") catch { _ => fail board.Failure.NotFound }
+    let id = file[0..dot].clone()
+    let ext = file[(dot + 1)..file.len()].clone()
+    match ext {
+        "png" => {
+            let png = captcha.Service.image_png(id)?
+            http.Response.bytes(200, move png)
+                .with_content_type("image/png")
+                .with_header("Cache-Control", "no-store")
+        },
+        "wav" => {
+            let wav = captcha.Service.audio_wav(id)?
+            let total = wav.len()
+            if req.header("range") is .Some(range_hdr) {
+                match http.parse_byte_range(range_hdr, total) {
+                    .Satisfied(br) if br.start < br.end && br.end <= total => {
+                        let slice = wav.slice(br.start, br.end)
+                        http.Response.bytes(206, move slice)
+                            .with_content_type("audio/wav")
+                            .with_header("Cache-Control", "no-store")
+                            .with_header("Accept-Ranges", "bytes")
+                            .with_header("Content-Range", "bytes ${br.start}-${br.end - 1}/$total")
+                    },
+                    .Unsatisfiable => http.Response.empty(416)
+                        .with_header("Content-Range", "bytes */$total"),
+                    _ => http.Response.bytes(200, move wav)
+                        .with_content_type("audio/wav")
+                        .with_header("Cache-Control", "no-store")
+                        .with_header("Accept-Ranges", "bytes"),
+                }
+            } else {
+                http.Response.bytes(200, move wav)
+                    .with_content_type("audio/wav")
+                    .with_header("Cache-Control", "no-store")
+                    .with_header("Accept-Ranges", "bytes")
+            }
+        },
+        _ => fail board.Failure.NotFound,
+    }
+}
+
+/// The thread in the address, unless its board is closed to this visitor.
+priv fn visible_thread(req: http.Request, v: Visitor, settings: store.Settings) -> (store.Thread, bool)
+    needs { sql.Db, store.Changes, SettingsCache }
+    fails { sql.Error, board.Failure }
+{
+    let t = store.thread_info(path_id(req, 0)?, settings.mask_mentions)? ?? fail board.Failure.NotFound
+    let b = pages.find_board_for(v.staff, current_boards()?, settings, t.board) ?? fail board.Failure.NotFound
+    (t, b.staff_only)
+}
+
+// Ends the live updates of readers who can no longer open the board or are no longer its staff.
+priv fn access_changed(req: http.Request, move resp: http.Response) -> http.Outcome needs { live.HubControl, http.SseHub } {
+    if resp.status < 400 { live.HubControl.access_changed(req.param(0) ?? "") }
+    .Reply(resp)
+}
+
+priv fn handle_events(meta: http.RequestMeta, req: http.Request, v: Visitor) -> http.Outcome
+    needs { rooms.Service, Site, sql.Db, store.Changes, SettingsCache, live.HubControl, http.SseHub }
+    fails { sql.Error, board.Failure }
+{
+    let settings = current_settings()?
+    let (t, staff_only) = visible_thread(req, v, settings)?
+    let live_on = if t.board == "rooms" { settings.rooms } else { settings.live }
+    if !live_on {
+        return .Reply(http.Response.empty(204))
+    }
+    let actor_key = bytes_key(v.actor.view_of())
+    if !live.HubControl.subscribe(meta.conn_id, t.id, actor_key, v.lang, t.board, staff_only) {
+        fail board.Failure.Invalid(TOO_MANY_REQUESTS_MSG)
+    }
+    let after_raw = match req.header("Last-Event-ID") {
+        .Some(id_hdr) if !id_hdr.is_empty() => id_hdr,
+        _ => {
+            let qa = field(query(req), "after")
+            if qa.is_empty() { "0" } else { qa }
+        },
+    }
+    let after_id = std.num.parse_i64(after_raw) catch { _ => fail board.Failure.NotFound }
+    let missed = store.posts_after(t.id, after_id, live.REPLAY_BATCH, settings, Site.config().timezone)?
+    let frames: Vec<http.SseFrame> = []
+    if settings.rooms {
+        frames.push(http.SseFrame { event: "active-rooms", id: "", data: "${rooms.active_viewers(rooms.Service.all())}" })
+    }
+    for p in missed {
+        let data = std.json.encode(live.render_post_snippet(v.lang, p, Site.config().origin))
+        frames.push(http.SseFrame { event: "post", id: "${p.id}", data })
+    }
+    if missed.len() == live.REPLAY_BATCH.to_u64() {
+        // The browser reconnects with the last number it got and takes the next batch.
+        live.HubControl.unsubscribe_conn(meta.conn_id)
+        let body = std.bytes.Bytes.new()
+        for f in frames { http.sse_event(mut body, f.event, f.id, f.data) }
+        return .Reply(http.Response.bytes(200, body.into_vec()).with_content_type("text/event-stream").with_header("Cache-Control", "no-store"))
+    }
+    live.HubControl.replay(meta.conn_id, frames)
+    let head = http.ResponseHead.sse()
+    .Sse { head, config: http.SseConfig { max_queue_bytes: live.MAX_QUEUE_BYTES, heartbeat_ms: live.HEARTBEAT_MS } }
+}
+
+priv fn handle_thread_state(req: http.Request, v: Visitor) -> http.Response
+    needs { Site, sql.Db, store.Changes, SettingsCache }
+    fails { sql.Error, board.Failure }
+{
+    let settings = current_settings()?
+    let (t, _) = visible_thread(req, v, settings)?
+    let live_on = if t.board == "rooms" { settings.rooms } else { settings.live }
+    if !live_on { fail board.Failure.NotFound }
+    let ids_str = field(query(req), "ids")
+    if ids_str.is_empty() { fail board.Failure.NotFound }
+    let parts = ids_str.split(",")
+    if parts.len() > live.REPLAY_BATCH.to_u64() { fail board.Failure.NotFound }
+    let out = "{"
+    let first = true
+    for part in parts {
+        let pid = std.num.parse_i64(part) catch { _ => fail board.Failure.NotFound }
+        if pid <= 0 { fail board.Failure.NotFound }
+        let p_opt = store.post(pid, settings, Site.config().timezone)?
+        if p_opt is .Some(p) {
+            if p.thread_id == t.id {
+                if !first { out.push(",") }
+                first = false
+                out.push("\"")
+                std.text.push_i64(mut out, pid)
+                out.push("\":{\"counts\":[")
+                for i in 0u64..p.reactions.len() {
+                    if i > 0 { out.push(",") }
+                    let r = p.reactions[i]
+                    out.push("{\"emoji\":")
+                    out.push(std.json.encode(r.emoji))
+                    out.push(",\"total\":")
+                    std.text.push_i64(mut out, r.total)
+                    out.push(",\"telegram\":")
+                    std.text.push_i64(mut out, r.telegram)
+                    out.push("}")
+                }
+                out.push("]")
+                if p.poll.id > 0 {
+                    out.push(",\"poll\":")
+                    out.push(live.encode_poll_json(p.poll))
+                }
+                out.push("}")
+            }
+        }
+    }
+    out.push("}")
+    http.Response.text(200, out)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "no-store")
+}
+
+/// Maps `board.Failure` to the HTTP status and the message in the visitor's language.
+pub fn explain(lang: markup.Lang, f: board.Failure) -> (u16, str) {
+    match f {
+        .Invalid(msg) => (if msg == TOO_MANY_REQUESTS_MSG { 429 } else { 422 }, pages.translate(lang, msg)),
+        .Limit { format, values } => (422, fill_numbers(pages.translate(lang, format), values.view_of())),
+        .TooFast { seconds } => (429, fill_numbers(pages.translate(lang, "Too fast. Wait %d s."), [seconds])),
+        .Banned { until_ms, reason } => (403, pages.translate(lang, "You are banned until ${utc_minute(until_ms)} UTC. Reason: $reason")),
+        .NotFound => (404, pages.translate(lang, "This page does not exist. The thread may have been deleted.")),
+        .Forbidden => (403, pages.translate(lang, "You do not have access.")),
+        .CaptchaNeeded => (422, pages.translate(lang, "Solve the captcha.")),
+        .TooManyRequests => (429, pages.translate(lang, TOO_MANY_REQUESTS_MSG)),
+        .Busy => (503, pages.translate(lang, "The server is busy. Try again in a minute.")),
+        .Duplicate => (409, pages.translate(lang, "Duplicate submission.")),
+        .Internal(_) => (500, pages.translate(lang, "Server error. Try again.")),
+    }
+}
+
+priv fn fill_numbers(format: str, values: [i64]) -> str {
+    let out = ""
+    let rest = format.clone()
+    for n in values {
+        let at = rest.find("%d") catch { _ => break }
+        out.push(rest[0..at])
+        std.text.push_i64(mut out, n)
+        rest = rest[(at + 2)..rest.len()].clone()
+    }
+    out.push(rest)
+    out
+}
+
+priv fn two_digits(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn utc_minute(unix_ms: i64) -> str {
+    let minutes = unix_ms / 60_000
+    let (y, m, d) = releases.civil_from_days(minutes / 1440)
+    "${two_digits(d)}.${two_digits(m)}.$y ${two_digits(minutes / 60 % 24)}:${two_digits(minutes % 60)}"
+}
+
+priv fn fail_response(req: http.Request, v: Option<Visitor>, f: board.Failure) -> http.Response
+    needs { rooms.Service, Site, sql.Db, store.Changes, SettingsCache, std.sys.Fs }
+{
+    let lang: markup.Lang = match v {
+        .Some(vis) => vis.lang,
+        .None => .En,
+    }
+    let resp = if v is .Some(vis) && !wants_json(req) {
+        let (status, text) = explain(lang, f)
+        let heading = if status == 404 { "Not found" } else { "Something went wrong" }
+        let cfg = Site.config()
+        let site = pages.make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+        let settings = current_settings() catch { _ => store.Settings {} }
+        let boards = current_boards() catch { _ => [] }
+        let p = pages.build_page(vis, pages.tr(lang, heading), site, settings, move boards, pages.watched_cards())
+        pages.render_message_page(status, p, heading, text)
+    } else {
+        plain_failure(req, lang, f)
+    }
+    if req.route_id == CAPTCHA_FILE {
+        resp = resp.with_header("Cache-Control", "no-store")
+    }
+    if resp.status == 503 {
+        resp = resp.with_header("Retry-After", "60")
+    }
+    resp
+}
+
+/// The answer without a page around it.
+priv fn plain_failure(req: http.Request, lang: markup.Lang, f: board.Failure) -> http.Response {
+    let (status, text) = explain(lang, f)
+    if wants_json(req) {
+        return http.Response.text(status, "{\"error\":${std.json.encode(text)}}\n").with_content_type("application/json")
+    }
+    http.Response.text(status, text).with_content_type("text/plain; charset=utf-8")
+}
+
+/// Logs unexpected errors as JSON lines to stderr without visitor addresses or tokens.
+pub fn log_error(req: http.Request, msg: str) needs { std.sys.Stdio } {
+    let method = match req.head.method {
+        .Get => "GET",
+        .Post => "POST",
+        .Head => "HEAD",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Patch => "PATCH",
+        .Options => "OPTIONS",
+        _ => "OTHER",
+    }
+    let path = std.text.from_utf8_slice(req.path()) catch { _ => "/" }
+    let line = "{\"level\":\"ERROR\",\"msg\":${std.json.encode(msg)},\"method\":${std.json.encode(method)},\"path\":${std.json.encode(path)}}"
+    std.sys.Stdio.eprintln(line)
+}
+
+priv fn maybe_gzip(req: http.Request, move resp: http.Response) -> http.Response {
+    if req.head.method is .Head {
+        return resp
+    }
+    let ct = resp.content_type
+    if !is_compressible(ct) {
+        return resp
+    }
+    let raw_len = resp.body.len()
+    if raw_len < GZIP_MIN_BYTES {
+        return resp
+    }
+    let ae = req.header("Accept-Encoding") ?? return resp
+    if !ae.contains("gzip") {
+        return resp
+    }
+    let compressed = std.compress.gzip.compress(resp.body.as_bytes())
+    let http.Response { status, content_type, headers, .. } = move resp
+    http.Response { status, content_type, headers, body: .Bytes(move compressed) }
+        .with_header("Content-Encoding", "gzip")
+        .with_header("Vary", "Accept-Encoding")
+}
+
+priv fn is_compressible(ct: str) -> bool {
+    ct.starts_with("text/html")
+        || ct.starts_with("text/css")
+        || ct.starts_with("text/javascript")
+        || ct.starts_with("image/svg+xml")
+        || ct.starts_with("application/json")
+}
+
+/// The headers every answer carries unless its handler chose another value.
+priv const HEADERS: [(str, str); 7] = [
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self' https://lens.google.com https://www.google.com; base-uri 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'; trusted-types board"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "same-origin"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Cache-Control", "private, no-cache"),
+]
+
+priv fn secure(mut head: http.ResponseHead) {
+    for (name, value) in HEADERS {
+        if head.header(name) is .None {
+            if (try head.clone().with_header(name, value)) is .Ok(next) { head = next }
+        }
+    }
+}

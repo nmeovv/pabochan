@@ -1,0 +1,258 @@
+/// Staff accounts, roles, sessions, and password checks.
+namespace store
+
+/// How long a staff login lasts, in seconds (14 days).
+pub const SESSION_LIFETIME_SECS: i64 = 14 * 24 * 3600
+
+const MIN_PASSWORD: u64 = 12
+const MAX_PASSWORD: u64 = 200
+
+@derive(sql.Row)
+priv struct StaffAccountRow {
+    id: i64,
+    name: str,
+    is_admin: bool,
+}
+
+@derive(sql.Row)
+priv struct StaffAccountAuthRow {
+    id: i64,
+    password_hash: str,
+}
+
+@derive(sql.Row)
+priv struct StaffRoleRow {
+    account_id: i64,
+    board: str,
+    role: i64,
+}
+
+@derive(sql.Row)
+priv struct StaffAccountIdRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct StaffNameRow {
+    name: str,
+}
+
+priv fn is_account_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn valid_account_name(name: str) -> bool {
+    if name.len() < 2 || name.len() > 20 {
+        return false
+    }
+    for i in 0..name.len() {
+        if !is_account_char(name.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() {
+        n += 1
+    }
+    n
+}
+
+priv fn check_password_rule(password: str) fails { board.Failure } {
+    let n = char_count(password)
+    if n < MIN_PASSWORD || n > MAX_PASSWORD {
+        fail .Invalid("The password must have 12 to 200 characters.")
+    }
+}
+
+priv fn identity_err(e: identity.Error) -> board.Failure {
+    .Internal("identity: $e")
+}
+
+priv fn console_staff() -> board.Staff {
+    board.Staff { id: 0, name: "console", is_admin: true, roles: [] }
+}
+
+/// Adds a staff member. `by` is `.None` when called from the command line.
+pub fn create_account(by: Option<board.Staff>, name: str, password: str, admin: bool) needs { sql.Db, Changes, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    if !valid_account_name(name) {
+        fail .Invalid("The name must have 2 to 20 characters: a-z, 0-9 and _.")
+    }
+    check_password_rule(password)?
+    let hash = identity.hash_password(password) catch { e => fail identity_err(e) }
+    let actor = match by {
+        .Some(s) => s,
+        .None => console_staff(),
+    }
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec(
+                "INSERT INTO accounts (name, password_hash, is_admin) VALUES ($1, $2, $3)",
+                [sql.Val.Text(name.clone()), sql.Val.Text(hash.clone()), sql.Val.Bool(admin)],
+            ) catch {
+                sql.Error.UniqueViolation => fail board.Failure.Invalid("This name is already taken."),
+                e => fail e,
+            }
+            log_action(actor, "New account", .None, .None, name)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Changes an account password and ends every session of the account.
+pub fn set_password(name: str, password: str) needs { sql.Db, Changes, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    check_password_rule(password)?
+    let hash = identity.hash_password(password) catch { e => fail identity_err(e) }
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let row = sql.returning_opt<StaffAccountIdRow>(
+                "UPDATE accounts SET password_hash = $2 WHERE name = $1 RETURNING id",
+                [sql.Val.Text(name.clone()), sql.Val.Text(hash.clone())],
+            )? ?? fail board.Failure.NotFound
+            let _ = sql.exec(
+                "DELETE FROM sessions WHERE account_id = $1",
+                [sql.Val.Int(row.id)],
+            )?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Returns a session token, or `.Forbidden` for a wrong name or password.
+/// Always runs Argon2id with the dummy hash when the name is missing to equalize timing.
+pub fn login(name: str, password: str) -> str needs { sql.Db, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let rows = sql.query_as<StaffAccountAuthRow>(
+        "SELECT id, password_hash FROM accounts WHERE name = $1",
+        [sql.Val.Text(name.clone())],
+    )?
+    let account_id: i64 = 0
+    let hash = ""
+    if rows.len() == 1 {
+        account_id = rows[0].id
+        hash = rows[0].password_hash.clone()
+    }
+    let ok = identity.check_password(hash, password) catch { e => fail identity_err(e) }
+    if !ok {
+        fail .Forbidden
+    }
+    let token = identity.new_token() catch { e => fail identity_err(e) }
+    let thash = identity.token_hash(token) catch { e => fail identity_err(e) }
+    let _ = sql.exec(
+        "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3::double precision))",
+        [sql.Val.Bytes(thash), sql.Val.Int(account_id), sql.Val.Int(SESSION_LIFETIME_SECS)],
+    )?
+    token
+}
+
+pub fn logout(token: str) needs { sql.Db, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let thash = identity.token_hash(token) catch { e => fail identity_err(e) }
+    let _ = sql.exec("DELETE FROM sessions WHERE token_hash = $1", [sql.Val.Bytes(thash)])?
+}
+
+/// Looks up the active staff member for a session token.
+pub fn staff_by_token(token: str) -> Option<board.Staff> needs { sql.Db, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    if token.is_empty() {
+        return .None
+    }
+    let thash = identity.token_hash(token) catch { e => fail identity_err(e) }
+    let row = sql.query_opt<StaffAccountRow>(
+        "SELECT a.id, a.name, a.is_admin FROM accounts a JOIN sessions s ON s.account_id = a.id WHERE s.token_hash = $1 AND s.expires_at > now()",
+        [sql.Val.Bytes(thash)],
+    )?
+    let .Some(acc) = row else { return .None }
+    let role_rows = sql.query_as<StaffRoleRow>(
+        "SELECT account_id, board, role::bigint AS role FROM staff_roles WHERE account_id = $1 ORDER BY board",
+        [sql.Val.Int(acc.id)],
+    )?
+    let roles: Vec<board.BoardRole> = []
+    for r in role_rows {
+        if board.role_from_i64(r.role) is .Some(role) {
+            roles.push(board.BoardRole { board: r.board.clone(), role })
+        }
+    }
+    .Some(board.Staff { id: acc.id, name: acc.name, is_admin: acc.is_admin, roles })
+}
+
+/// Lists every staff account ordered by name with its board roles.
+pub fn all_staff() -> Vec<board.Staff> needs { sql.Db } fails { sql.Error } {
+    let accounts = sql.query_as<StaffAccountRow>(
+        "SELECT id, name, is_admin FROM accounts ORDER BY name",
+        [],
+    )?
+    let role_rows = sql.query_as<StaffRoleRow>(
+        "SELECT account_id, board, role::bigint AS role FROM staff_roles ORDER BY account_id, board",
+        [],
+    )?
+    let out: Vec<board.Staff> = []
+    for acc in accounts {
+        let roles: Vec<board.BoardRole> = []
+        for r in role_rows {
+            if r.account_id == acc.id {
+                if board.role_from_i64(r.role) is .Some(role) {
+                    roles.push(board.BoardRole { board: r.board.clone(), role })
+                }
+            }
+        }
+        out.push(board.Staff { id: acc.id, name: acc.name.clone(), is_admin: acc.is_admin, roles })
+    }
+    out
+}
+
+/// Changes a board role. `.Visitor` takes it away.
+pub fn set_role(by: board.Staff, account_id: i64, slug: str, role: posts.Role) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let rank = posts.role_rank(role)
+    if rank < 0 || rank > 3 {
+        fail .Invalid("Unknown role.")
+    }
+    let _ = get_board(slug)?
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let acc = sql.query_opt<StaffNameRow>(
+                "SELECT name FROM accounts WHERE id = $1",
+                [sql.Val.Int(account_id)],
+            )? ?? fail board.Failure.NotFound
+            if rank == 0 {
+                let _ = sql.exec(
+                    "DELETE FROM staff_roles WHERE account_id = $1 AND board = $2",
+                    [sql.Val.Int(account_id), sql.Val.Text(slug.clone())],
+                )?
+            } else {
+                let _ = sql.exec(
+                    "INSERT INTO staff_roles (account_id, board, role) VALUES ($1, $2, $3::smallint) ON CONFLICT (account_id, board) DO UPDATE SET role = excluded.role",
+                    [sql.Val.Int(account_id), sql.Val.Text(slug.clone()), sql.Val.Int(rank)],
+                )?
+            }
+            let detail = if rank == 0 {
+                "${acc.name}: removed"
+            } else {
+                let rn = board.role_name(role)
+                "${acc.name}: $rn"
+            }
+            log_action(by, "Role", .Some(slug.clone()), .None, detail)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+pub fn delete_account(by: board.Staff, account_id: i64) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    if by.id == account_id {
+        fail .Invalid("You cannot delete your own account.")
+    }
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let row = sql.returning_opt<StaffNameRow>(
+                "DELETE FROM accounts WHERE id = $1 RETURNING name",
+                [sql.Val.Int(account_id)],
+            )? ?? fail board.Failure.NotFound
+            log_action(by, "Account deleted", .None, .None, row.name)?
+        }
+    }?
+    Changes.raise()
+    out
+}

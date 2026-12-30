@@ -1,0 +1,329 @@
+/// WordPress REST client for the K-pop release calendar source.
+namespace releases
+
+pub const SOURCE_URL: str = "https://kpopofficial.com"
+pub const USER_AGENT: str = "pabochan-releases/1.0"
+pub const INDEX_PAGE: u64 = 100
+pub const DETAIL_PAGE: u64 = 20
+pub const MAX_INDEX_PAGES: u64 = 200
+pub const MAX_ANSWER_BYTES: u64 = 33_554_432
+pub const MAX_COVER_BYTES: u64 = 8_388_608
+pub const HTTP_TIMEOUT_MS: u64 = 60_000
+pub const DEFAULT_PAUSE_MS: u64 = 2_000
+
+pub struct SourceConfig {
+    pub base_url: str,
+    pub pause_ms: u64,
+}
+
+pub fn default_source() -> SourceConfig {
+    SourceConfig { base_url: SOURCE_URL, pause_ms: DEFAULT_PAUSE_MS }
+}
+
+pub fn source_with_base(base_url: str, pause_ms: u64) -> SourceConfig {
+    let b = if base_url.ends_with("/") { base_url[0..base_url.len() - 1].clone() } else { base_url.clone() }
+    SourceConfig { base_url: b, pause_ms }
+}
+
+pub struct SourceEntry {
+    pub id: i64,
+    pub modified_gmt: str,
+    pub groups: Vec<i64>,
+    pub soloists: Vec<i64>,
+}
+
+pub struct SourceDetail {
+    pub id: i64,
+    pub link: str,
+    pub title: str,
+    pub content: str,
+    pub excerpt: str,
+    pub cover_url: str,
+}
+
+pub fn source_link(cfg: SourceConfig, address: str) -> str {
+    let prefix = "${cfg.base_url}/"
+    if !address.starts_with(prefix) {
+        return cfg.base_url.clone()
+    }
+    address.clone()
+}
+
+@derive(Show)
+pub struct SourceError {
+    pub msg: str,
+}
+
+pub fn source_cover(cfg: SourceConfig, address: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { SourceError } {
+    let prefix = "${cfg.base_url}/"
+    if !address.starts_with(prefix) {
+        fail SourceError { msg: "cover on another site" }
+    }
+    let (_headers, body) = source_get(cfg, address, MAX_COVER_BYTES)?
+    body
+}
+
+pub fn source_index(cfg: SourceConfig) -> Vec<SourceEntry> needs { http.Client, std.sys.Clock } fails { SourceError } {
+    let out: Vec<SourceEntry> = []
+    for page in 1u64..=MAX_INDEX_PAGES {
+        let q = "per_page="
+        std.text.push_u64(mut q, INDEX_PAGE)
+        q.push("&page=")
+        std.text.push_u64(mut q, page)
+        q.push("&orderby=id&_fields=id%2Cmodified_gmt%2Cgroup%2Cartist_solo")
+        let (headers, body) = source_api(cfg, "album", q) catch { e => fail SourceError { msg: "album: ${e.msg}" } }
+        let part = parse_index_json(body) catch { e => fail SourceError { msg: "album: ${e.msg}" } }
+        for e in part {
+            out.push(e.clone())
+        }
+        let total_pages = header_i64(headers, "x-wp-totalpages")
+        if page.to_i64() < total_pages {
+            continue
+        }
+        let total = header_i64(headers, "x-wp-total")
+        if total != out.len().to_i64() || total == 0 {
+            fail SourceError { msg: "the source lists $total posts, got ${out.len()}" }
+        }
+        return out
+    }
+    fail SourceError { msg: "the index is longer than $MAX_INDEX_PAGES pages" }
+}
+
+pub fn source_details(cfg: SourceConfig, ids: [i64]) -> Vec<SourceDetail> needs { http.Client, std.sys.Clock } fails { SourceError } {
+    let q = "include="
+    q.push(rooms.url_encode(store.ids_csv(ids)))
+    q.push("&per_page=")
+    std.text.push_u64(mut q, ids.len())
+    q.push("&_embed=wp%3Afeaturedmedia&_fields=id%2Clink%2Ctitle%2Ccontent%2Cexcerpt%2C_links.wp%3Afeaturedmedia%2C_embedded.wp%3Afeaturedmedia")
+    let (_headers, body) = source_api(cfg, "album", q) catch { e => fail SourceError { msg: "album: ${e.msg}" } }
+    parse_details_json(body) catch { e => fail SourceError { msg: "album: ${e.msg}" } }
+}
+
+pub fn source_artists(cfg: SourceConfig, list_name: str, ids: [i64]) -> Vec<ReleaseArtist> needs { http.Client, std.sys.Clock } fails { SourceError } {
+    let out: Vec<ReleaseArtist> = []
+    let i: u64 = 0
+    while i < ids.len() {
+        let end = if i + INDEX_PAGE < ids.len() { i + INDEX_PAGE } else { ids.len() }
+        let chunk: Vec<i64> = []
+        for j in i..end { chunk.push(ids[j]) }
+        let q = "include="
+        q.push(rooms.url_encode(store.ids_csv(chunk)))
+        q.push("&per_page=")
+        std.text.push_u64(mut q, chunk.len())
+        q.push("&_fields=id%2Cname")
+        let (_headers, body) = source_api(cfg, list_name, q) catch { e => fail SourceError { msg: "$list_name: ${e.msg}" } }
+        let terms = parse_artists_json(body) catch { e => fail SourceError { msg: "$list_name: ${e.msg}" } }
+        for t in terms {
+            out.push(t.clone())
+        }
+        i = end
+    }
+    out
+}
+
+priv fn source_api(cfg: SourceConfig, list_name: str, query: str) -> (http.ClientHeaders, Vec<u8>) needs { http.Client, std.sys.Clock } fails { SourceError } {
+    // Cache-busting timestamp, so edge caches do not serve stale copies.
+    let ms = std.sys.Clock.wall().ns / 1_000_000
+    let url = "${cfg.base_url}/wp-json/wp/v2/$list_name?$query&_=$ms"
+    source_get(cfg, url, MAX_ANSWER_BYTES)?
+}
+
+priv fn source_get(cfg: SourceConfig, url: str, limit: u64) -> (http.ClientHeaders, Vec<u8>) needs { http.Client, std.sys.Clock } fails { SourceError } {
+    if cfg.pause_ms > 0 {
+        std.sys.Clock.sleep(std.time.Duration { ns: cfg.pause_ms.to_i64() * 1_000_000 })
+    }
+    let req = http.ClientRequest.get(url)
+        .with_header("User-Agent", USER_AGENT) catch { e => fail SourceError { msg: "$e" } }
+    let req2 = req
+        .with_max_response_bytes(limit)
+        .with_timeout(http.ClientTimeout { connect_ms: HTTP_TIMEOUT_MS, idle_ms: HTTP_TIMEOUT_MS, total_ms: HTTP_TIMEOUT_MS })
+    let resp = http.Client.execute(req2) catch { e => fail SourceError { msg: "$e" } }
+    if resp.status != 200 {
+        fail SourceError { msg: "status ${resp.status}" }
+    }
+    (resp.headers, resp.body)
+}
+
+priv fn header_i64(headers: http.ClientHeaders, name: str) -> i64 {
+    match headers.get(name) {
+        .Some(v) => std.num.parse_i64(v.trim()) catch { _ => 0 },
+        .None => 0,
+    }
+}
+
+priv fn parse_index_json(data: [u8]) -> Vec<SourceEntry> fails { SourceError } {
+    let c = std.json.Cursor.new(data)
+    let out: Vec<SourceEntry> = []
+    if !((c.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Array) {
+        fail SourceError { msg: "expected array" }
+    }
+    while (c.next_elem() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(elem) {
+        let ec = elem
+        let id: i64 = 0
+        let mod_gmt = ""
+        let groups: Vec<i64> = []
+        let soloists: Vec<i64> = []
+        if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
+            while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
+                if f.key_eq("id") {
+                    id = (f.value.as_i64() catch { _ => 0 })
+                } else if f.key_eq("modified_gmt") {
+                    mod_gmt = (f.value.as_str() catch { _ => "" })
+                } else if f.key_eq("group") {
+                    let gc = f.value
+                    groups = read_i64_array(mut gc)
+                } else if f.key_eq("artist_solo") {
+                    let sc = f.value
+                    soloists = read_i64_array(mut sc)
+                } else {
+                    let skip = f.value
+                    let _ = try skip.skip_value()
+                }
+            }
+        }
+        if mod_gmt.is_empty() {
+            fail SourceError { msg: "post $id: missing modified_gmt" }
+        }
+        out.push(SourceEntry { id, modified_gmt: mod_gmt, groups, soloists })
+    }
+    out
+}
+
+priv fn read_i64_array(mut c: std.json.Cursor) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if !((c.kind() catch { _ => return out }) is .Array) {
+        let _ = try c.skip_value()
+        return out
+    }
+    while (c.next_elem() catch { _ => return out }) is .Some(elem) {
+        let ec = elem
+        if (try ec.as_i64()) is .Ok(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+priv fn parse_details_json(data: [u8]) -> Vec<SourceDetail> fails { SourceError } {
+    let c = std.json.Cursor.new(data)
+    let out: Vec<SourceDetail> = []
+    if !((c.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Array) {
+        fail SourceError { msg: "expected array" }
+    }
+    while (c.next_elem() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(elem) {
+        let ec = elem
+        let id: i64 = 0
+        let link = ""
+        let title = ""
+        let content = ""
+        let excerpt = ""
+        let cover_url = ""
+        if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
+            while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
+                if f.key_eq("id") {
+                    id = f.value.as_i64() catch { _ => 0 }
+                } else if f.key_eq("link") {
+                    link = f.value.as_str() catch { _ => "" }
+                } else if f.key_eq("title") {
+                    let tc = f.value
+                    title = read_rendered(mut tc)
+                } else if f.key_eq("content") {
+                    let cc = f.value
+                    content = read_rendered(mut cc)
+                } else if f.key_eq("excerpt") {
+                    let exc = f.value
+                    excerpt = read_rendered(mut exc)
+                } else if f.key_eq("_embedded") {
+                    let emb = f.value
+                    cover_url = read_embedded_cover(mut emb)
+                } else {
+                    let skip = f.value
+                    let _ = try skip.skip_value()
+                }
+            }
+        }
+        out.push(SourceDetail { id, link, title, content, excerpt, cover_url })
+    }
+    out
+}
+
+priv fn read_rendered(mut c: std.json.Cursor) -> str {
+    if !((c.kind() catch { _ => return "" }) is .Object) {
+        let _ = try c.skip_value()
+        return ""
+    }
+    let out = ""
+    while (c.next_field() catch { _ => return out }) is .Some(f) {
+        if f.key_eq("rendered") {
+            out = f.value.as_str() catch { _ => "" }
+        } else {
+            let skip = f.value
+            let _ = try skip.skip_value()
+        }
+    }
+    out
+}
+
+priv fn read_embedded_cover(mut c: std.json.Cursor) -> str {
+    if !((c.kind() catch { _ => return "" }) is .Object) {
+        let _ = try c.skip_value()
+        return ""
+    }
+    let out = ""
+    while (c.next_field() catch { _ => return out }) is .Some(f) {
+        if f.key_eq("wp:featuredmedia") {
+            let ac = f.value
+            if (ac.kind() catch { _ => return out }) is .Array {
+                if (ac.next_elem() catch { _ => return out }) is .Some(item) {
+                    let ic = item
+                    if (ic.kind() catch { _ => return out }) is .Object {
+                        while (ic.next_field() catch { _ => return out }) is .Some(mf) {
+                            if mf.key_eq("source_url") {
+                                out = mf.value.as_str() catch { _ => "" }
+                            } else {
+                                let skip = mf.value
+                                let _ = try skip.skip_value()
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let skip = f.value
+            let _ = try skip.skip_value()
+        }
+    }
+    out
+}
+
+priv fn parse_artists_json(data: [u8]) -> Vec<ReleaseArtist> fails { SourceError } {
+    let c = std.json.Cursor.new(data)
+    let out: Vec<ReleaseArtist> = []
+    if !((c.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Array) {
+        fail SourceError { msg: "expected array" }
+    }
+    while (c.next_elem() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(elem) {
+        let ec = elem
+        let id: i64 = 0
+        let name = ""
+        if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
+            while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
+                if f.key_eq("id") {
+                    id = f.value.as_i64() catch { _ => 0 }
+                } else if f.key_eq("name") {
+                    name = f.value.as_str() catch { _ => "" }
+                } else {
+                    let skip = f.value
+                    let _ = try skip.skip_value()
+                }
+            }
+        }
+        out.push(ReleaseArtist {
+            id,
+            name: clean_name(rooms.unescape_html(name)),
+            enabled: false,
+            posts: 0,
+        })
+    }
+    out
+}

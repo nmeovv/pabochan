@@ -1,0 +1,285 @@
+/// Post mutations shared between the site and Telegram.
+namespace posting
+
+/// A video link, a file on disk, or the bytes from `start` to `end` of the request body, which are too large to copy.
+pub struct Upload {
+    pub name: str,
+    pub spoiler: bool = false,
+    pub url: str = "",
+    pub rotate: i64 = 0,
+    pub path: str = "",
+    pub start: u64 = 0,
+    pub end: u64 = 0,
+}
+
+priv fn to_post_uploads(uploads: [Upload]) -> Vec<posts.Upload> {
+    let out: Vec<posts.Upload> = Vec.with_capacity(uploads.len())
+    for u in uploads {
+        out.push(posts.Upload { name: u.name.clone(), url: u.url.clone(), rotate: u.rotate })
+    }
+    out
+}
+
+priv fn count_media(n: store.NewPost, upload_count: u64) -> i64 {
+    posts.count_media(n.sticker_id, upload_count)
+}
+
+priv fn prepare(n: store.NewPost, uploads: [Upload]) -> store.NewPost needs { sql.Db } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    let sticker_active = false
+    if !n.sticker_id.is_empty() {
+        let s = store.sticker(n.sticker_id)?
+        sticker_active = s.is_some()
+    }
+    let board_max_files: Option<i64> = .None
+    if uploads.len() > 0 {
+        let b = store.board_by_slug(n.board)?
+        if b is .Some(brd) {
+            board_max_files = .Some(brd.max_files)
+        }
+    }
+    let input = posts.PostInput {
+        board: n.board.clone()
+        thread_id: n.thread_id
+        subject: n.subject.clone()
+        body: n.body.clone()
+        icon: n.icon.clone()
+        sticker_id: n.sticker_id.clone()
+        sticker_active: sticker_active
+        from_telegram: n.telegram.is_some()
+        staff_role: board.role_on(n.staff, n.board)
+        uploads: to_post_uploads(uploads)
+    }
+    let prepared = posts.check_post(input, board_max_files, settings)?
+    store.NewPost {
+        board: n.board.clone()
+        thread_id: n.thread_id
+        subject: prepared.subject
+        body: prepared.body
+        sage: n.sage
+        sticky: n.sticky
+        capcode: n.capcode
+        author: n.author.clone()
+        tripcode: n.tripcode.clone()
+        icon: n.icon.clone()
+        sticker_id: n.sticker_id.clone()
+        files: n.files.clone()
+        actor: n.actor.clone()
+        poster: n.poster.clone()
+        staff: n.staff.clone()
+        telegram: n.telegram.clone()
+        poll: prepared.poll
+        pass_optional: n.pass_optional
+    }
+}
+
+/// Apply the rules that need no file work so visitors hear about them before spending a captcha.
+pub fn check(n: store.NewPost, uploads: [Upload]) -> store.NewPost needs { sql.Db } fails { sql.Error, board.Failure } {
+    prepare(n, uploads)?
+}
+
+/// Create a post from the site; refuses the whole post if any attachment fails.
+pub fn create(n: store.NewPost, uploads: [Upload], body: [u8]) -> markup.PostLink needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Random } fails { sql.Error, board.Failure } {
+    let checked = prepare(n, uploads)?
+    let files: Vec<store.Attachment> = checked.files.clone()
+    let until = media.Library.deadline()
+    for u in uploads {
+        let (id, name) = save_file(u, body, false, until)?
+        files.push(store.Attachment { file_id: id, name: name, spoiler: u.spoiler })
+    }
+    checked.files = files
+    let id = store.create_post(checked)?
+    let tid = if checked.thread_id == 0 { id } else { checked.thread_id }
+    if live.Hub.has_subscribers(tid) {
+        live.Hub.posted(id, tid)
+    }
+    markup.PostLink { post_id: id, thread_id: tid, board: checked.board }
+}
+
+/// Create a post from Telegram, allowing permanent upload refusals to become body notes.
+pub fn create_from_chat(n: store.NewPost, uploads: [Upload], note: |str, board.Failure| -> Option<str>) -> markup.PostLink needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Random } fails { sql.Error, board.Failure } {
+    let checked = prepare(n, uploads)?
+    let media_count = count_media(checked, uploads.len())
+    let files: Vec<store.Attachment> = checked.files.clone()
+    let notes: Vec<str> = []
+    for u in uploads {
+        let err_opt: Option<board.Failure> = .None
+        let res: (i64, str) = save_file(u, [], true, 0) catch {
+            sql.Error.Connection => fail sql.Error.Connection,
+            sql.Error.Busy => fail sql.Error.Busy,
+            sql.Error.Timeout => fail sql.Error.Timeout,
+            sql.Error.UniqueViolation => fail sql.Error.UniqueViolation,
+            sql.Error.ForeignKeyViolation => fail sql.Error.ForeignKeyViolation,
+            sql.Error.Constraint => fail sql.Error.Constraint,
+            sql.Error.Syntax { at } => fail sql.Error.Syntax { at: at },
+            sql.Error.NotFound => fail sql.Error.NotFound,
+            sql.Error.Decode => fail sql.Error.Decode,
+            sql.Error.Transaction => fail sql.Error.Transaction,
+            sql.Error.MigrationMismatch { version } => fail sql.Error.MigrationMismatch { version: version },
+            sql.Error.Usage => fail sql.Error.Usage,
+            sql.Error.Internal => fail sql.Error.Internal,
+            board.Failure.Busy => fail board.Failure.Busy,
+            board.Failure.Invalid(m) => { err_opt = .Some(board.Failure.Invalid(m)); (0, "") },
+            board.Failure.Limit { format, values } => { err_opt = .Some(board.Failure.Limit { format: format, values: values }); (0, "") },
+            board.Failure.TooFast { seconds } => { err_opt = .Some(board.Failure.TooFast { seconds: seconds }); (0, "") },
+            board.Failure.Banned { until_ms, reason } => { err_opt = .Some(board.Failure.Banned { until_ms: until_ms, reason: reason }); (0, "") },
+            board.Failure.NotFound => { err_opt = .Some(board.Failure.NotFound); (0, "") },
+            board.Failure.Forbidden => { err_opt = .Some(board.Failure.Forbidden); (0, "") },
+            board.Failure.CaptchaNeeded => { err_opt = .Some(board.Failure.CaptchaNeeded); (0, "") },
+            board.Failure.TooManyRequests => { err_opt = .Some(board.Failure.TooManyRequests); (0, "") },
+            board.Failure.Duplicate => { err_opt = .Some(board.Failure.Duplicate); (0, "") },
+            board.Failure.Internal(m) => { err_opt = .Some(board.Failure.Internal(m)); (0, "") },
+        }
+        if err_opt is .Some(err) {
+            match note(u.name, err) {
+                .Some(line) => {
+                    notes.push(posts.normalize_line(line))
+                    media_count -= 1
+                },
+                .None => fail err,
+            }
+        } else {
+            let (id, name) = res
+            files.push(store.Attachment { file_id: id, name: name, spoiler: u.spoiler })
+        }
+    }
+    checked.files = files
+    if !notes.is_empty() {
+        checked.body = posts.fit_body(checked.body, notes.view_of())
+    }
+    let content_count = media_count
+    if checked.poll.is_some() {
+        content_count += 1
+    }
+    posts.check_text(checked.thread_id == 0, checked.subject, checked.body, content_count)?
+    let id = store.create_post(checked)?
+    let tid = if checked.thread_id == 0 { id } else { checked.thread_id }
+    if live.Hub.has_subscribers(tid) {
+        live.Hub.posted(id, tid)
+    }
+    markup.PostLink { post_id: id, thread_id: tid, board: checked.board }
+}
+
+pub fn react(post: markup.PostLink, poster: [u8], emoji: str) -> Vec<store.Reaction> needs { sql.Db, store.Changes, live.Hub } fails { sql.Error, board.Failure } {
+    store.react(post.post_id, poster, emoji)?
+    let counts = store.reactions(post.post_id)?
+    live.Hub.reacted(post.thread_id, post.post_id)
+    counts
+}
+
+pub fn vote_poll(post: markup.PostLink, option_id: i64, actor: [u8]) -> Option<store.Poll> needs { sql.Db, store.Changes, live.Hub } fails { sql.Error, board.Failure } {
+    store.vote_poll(post.post_id, option_id, actor)?
+    let settings = store.load_settings()?
+    let poll = store.poll(post.post_id, settings.mask_mentions)?
+    live.Hub.poll_voted(post.thread_id, post.post_id)
+    poll
+}
+
+pub fn chat_reactions(chat_id: i64, message_id: i64, actor: [u8], counts: [(str, i64)]) needs { sql.Db, store.Changes, live.Hub } fails { sql.Error } {
+    let post = store.chat_reactions(chat_id, message_id, actor, counts)?
+    if post is .Some(p) {
+        if live.Hub.has_subscribers(p.thread_id) {
+            live.Hub.reacted(p.thread_id, p.post_id)
+        }
+    }
+}
+
+pub fn delete_own(post_id: i64, poster: [u8]) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+    let removed = store.delete_own(post_id, poster)?
+    announce(removed.view_of())
+    removed
+}
+
+pub fn moderate(by: Option<board.Staff>, post_id: i64, v: store.Verdict) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+    let removed = store.moderate(by, post_id, v)?
+    announce(removed.view_of())
+    removed
+}
+
+pub fn update_thread_op(by: Option<board.Staff>, slug: str, thread_id: i64, raw_subject: str, raw_body: str, upload: Option<Upload>, body_bytes: [u8], remove_files: bool) needs { sql.Db, store.Changes, media.Library, std.sys.Random } fails { sql.Error, board.Failure } {
+    let subject = posts.normalize_line(raw_subject)
+    let body = posts.normalize_body(raw_body)
+    let att: Option<store.Attachment> = .None
+    let had_upload = upload.is_some()
+    if upload is .Some(u) {
+        let (id, name) = save_file(u, body_bytes, false, media.Library.deadline())?
+        att = .Some(store.Attachment { file_id: id, name: name, spoiler: false })
+    }
+    store.update_thread_op(by, slug, thread_id, subject, body, att, remove_files)?
+    if had_upload || remove_files {
+        store.drop_unused_files() catch { _ => () }
+    }
+}
+
+/// Nobody waits for a chat message, so its files have no deadline.
+priv fn save_file(u: Upload, body: [u8], from_telegram: bool, until: u64) -> (i64, str) needs { sql.Db, store.Changes, media.Library } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    if !settings.uploads {
+        fail .Invalid("File uploads are disabled.")
+    }
+    if from_telegram && settings.telegram_max_file_mb > 0 {
+        settings.max_file_mb = settings.telegram_max_file_mb
+    }
+    let result = if !u.url.is_empty() {
+        try media.Library.stage_url(u.url, u.rotate, settings, until)
+    } else if !u.path.is_empty() {
+        try media.Library.stage_file(u.name, u.path, settings, until)
+    } else {
+        try media.Library.stage(u.name, body[u.start..u.end], settings, until)
+    }
+    let staged = match result {
+        .Ok(s) => s,
+        .Err(board.Failure.Busy) if !from_telegram => fail .Invalid("File processing is busy. Try again later."),
+        .Err(e) => fail e,
+    }
+    let kept: Option<(i64, str)> = .None
+    let save_err: Option<board.Failure> = .None
+    let sql_err: Option<sql.Error> = .None
+    let id: i64 = store.save_file(staged, settings.similar_bans) catch {
+        sql.Error.Connection => { sql_err = .Some(sql.Error.Connection); 0 },
+        sql.Error.Busy => { sql_err = .Some(sql.Error.Busy); 0 },
+        sql.Error.Timeout => { sql_err = .Some(sql.Error.Timeout); 0 },
+        sql.Error.UniqueViolation => { sql_err = .Some(sql.Error.UniqueViolation); 0 },
+        sql.Error.ForeignKeyViolation => { sql_err = .Some(sql.Error.ForeignKeyViolation); 0 },
+        sql.Error.Constraint => { sql_err = .Some(sql.Error.Constraint); 0 },
+        sql.Error.Syntax { at } => { sql_err = .Some(sql.Error.Syntax { at: at }); 0 },
+        sql.Error.NotFound => { sql_err = .Some(sql.Error.NotFound); 0 },
+        sql.Error.Decode => { sql_err = .Some(sql.Error.Decode); 0 },
+        sql.Error.Transaction => { sql_err = .Some(sql.Error.Transaction); 0 },
+        sql.Error.MigrationMismatch { version } => { sql_err = .Some(sql.Error.MigrationMismatch { version: version }); 0 },
+        sql.Error.Usage => { sql_err = .Some(sql.Error.Usage); 0 },
+        sql.Error.Internal => { sql_err = .Some(sql.Error.Internal); 0 },
+        board.Failure.Invalid(m) => { save_err = .Some(board.Failure.Invalid(m)); 0 },
+        board.Failure.Limit { format, values } => { save_err = .Some(board.Failure.Limit { format: format, values: values }); 0 },
+        board.Failure.TooFast { seconds } => { save_err = .Some(board.Failure.TooFast { seconds: seconds }); 0 },
+        board.Failure.Banned { until_ms, reason } => { save_err = .Some(board.Failure.Banned { until_ms: until_ms, reason: reason }); 0 },
+        board.Failure.NotFound => { save_err = .Some(board.Failure.NotFound); 0 },
+        board.Failure.Forbidden => { save_err = .Some(board.Failure.Forbidden); 0 },
+        board.Failure.CaptchaNeeded => { save_err = .Some(board.Failure.CaptchaNeeded); 0 },
+        board.Failure.TooManyRequests => { save_err = .Some(board.Failure.TooManyRequests); 0 },
+        board.Failure.Busy => { save_err = .Some(board.Failure.Busy); 0 },
+        board.Failure.Duplicate => { save_err = .Some(board.Failure.Duplicate); 0 },
+        board.Failure.Internal(m) => { save_err = .Some(board.Failure.Internal(m)); 0 },
+    }
+    if sql_err.is_none() && save_err.is_none() {
+        kept = .Some((id, staged.file.name.clone()))
+    }
+    media.Library.discard(staged)
+    if sql_err is .Some(se) {
+        fail se
+    }
+    if save_err is .Some(bf) {
+        fail bf
+    }
+    match kept {
+        .Some(pair) => pair,
+        .None => fail board.Failure.Internal("failed to save file"),
+    }
+}
+
+priv fn announce(removed: [store.Removed]) needs { sql.Db, live.Hub, media.Library } {
+    for r in removed {
+        live.Hub.removed(r.thread_id, r.post_id)
+    }
+    store.drop_unused_files() catch { _ => () }
+}

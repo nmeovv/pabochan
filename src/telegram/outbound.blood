@@ -1,0 +1,462 @@
+/// Board posts, deletions, reactions and topic events go to the chat.
+namespace telegram
+
+// Limits of the Bot API.
+const MAX_TEXT: i64 = 4096
+const MAX_CAPTION: i64 = 1024
+const MAX_PHOTO: i64 = 10_485_760
+const MAX_PHOTO_SIDES: i64 = 10_000
+const MAX_RATIO: i64 = 20
+const MAX_UPLOAD: i64 = 51_380_224
+const MAX_ALBUM: u64 = 10
+const MAX_THUMB_SIDE: i64 = 320
+
+priv struct PostFile {
+    file: store.File,
+    /// Names the file in the list of delivered pieces. One post may carry a file twice.
+    key: str,
+}
+
+/// One request to Telegram.
+priv struct Part {
+    /// Send the file as a document, after Telegram refused it as a picture or an album.
+    document: bool,
+    text: Option<Rich>,
+    files: Vec<PostFile>,
+    sticker: str,
+}
+
+/// What all parts of one post share.
+priv struct Route {
+    cfg: config.Config,
+    chat_id: i64,
+    topic_id: i64,
+    reply_to: i64,
+    /// Send pictures as documents, so Telegram does not compress them.
+    originals: bool,
+    previews: bool,
+}
+
+@derive(std.Json)
+priv struct SentMessage {
+    message_id: i64 = 0,
+}
+
+/// Skips the parts that the chat already has.
+priv fn deliver(cfg: config.Config, d: store.Delivery)
+    needs { Api, sql.Db, media.Library, std.sys.Fs, std.sys.Stdio }
+    fails { Error, sql.Error, board.Failure }
+{
+    if !d.topic_action.is_empty() { return send_topic_event(d)? }
+    if d.reaction is .Some(emoji) { return send_reaction(d, emoji)? }
+    if d.delete_message is .Some(id) {
+        let p = Params.new()
+        p.int("chat_id", d.chat_id)
+        p.int("message_id", id)
+        let _ = Api.call("deleteMessage", p) catch { e => {
+            if !refused(e) { fail e }
+            log("WARN", "delete a copy", error_text(e))
+            return
+        } }
+        return
+    }
+    let .Some(post_id) = d.post_id else { return }
+    let settings = store.load_settings()?
+    let .Some(p) = store.post(post_id, settings, cfg.timezone)? else { return }
+    let .Some(thread_only) = store.delivery_place(d, p.thread_id)? else { return }
+    let (route, parts) = compose(cfg, d, p, thread_only, settings)?
+    send_parts(route, d, move parts)?
+}
+
+priv fn send_topic_event(d: store.Delivery) needs { Api } fails { Error, board.Failure } {
+    let method = match d.topic_action {
+        "close" => "closeForumTopic",
+        "reopen" => "reopenForumTopic",
+        _ => fail board.Failure.Internal("unknown topic action"),
+    }
+    let _ = Api.call(method, address(d.chat_id, d.topic_id, 0)) catch { e => {
+        if e is .Refused { text, .. } { if text.contains("TOPIC_NOT_MODIFIED") { return } }
+        fail e
+    } }
+}
+
+priv fn send_reaction(d: store.Delivery, emoji: str) needs { Api, sql.Db, std.sys.Stdio } fails { Error, sql.Error } {
+    let .Some(message_id) = store.reaction_target(d.id)? else { return }
+    let p = Params.new()
+    p.int("chat_id", d.chat_id)
+    p.int("message_id", message_id)
+    p.json("reaction", if emoji.is_empty() { "[]" } else { "[{\"type\":\"emoji\",\"emoji\":${std.json.encode(emoji)}}]" })
+    let _ = Api.call("setMessageReaction", p) catch { e => {
+        if !refused(e) { fail e }
+        log("WARN", "set a reaction", error_text(e))
+        return
+    } }
+    store.record_bot_reaction(d.chat_id, message_id, emoji)?
+}
+
+/// Splits a post into requests. `thread_only` means the place shows nothing but this thread.
+priv fn compose(cfg: config.Config, d: store.Delivery, p: store.Post, thread_only: bool, settings: store.Settings) -> (Route, Vec<Part>)
+    needs { sql.Db }
+    fails { sql.Error, board.Failure }
+{
+    let thread = store.thread_info(p.thread_id, settings.mask_mentions)? ?? fail board.Failure.NotFound
+    let nodes = markup.parse(p.body)
+    let wanted = markup.refs(nodes)
+    wanted.push(p.thread_id)
+    let linker = Linker { origin: cfg.origin.clone(), chat_id: d.chat_id, in_chat: store.chat_messages(d.chat_id, d.topic_id, wanted)? }
+    let is_op = p.id == p.thread_id
+    let plain = !is_op && thread_only
+    let sections = split_sections(nodes, p.links)
+
+    // Only a single opening reference becomes a reply. Other answers stay as links.
+    let reply_to: i64 = 0
+    if sections.len() == 1 && sections[0].to.len() == 1 {
+        if linker.in_chat.lookup(sections[0].to[0]) is .Some(message_id) {
+            reply_to = message_id
+            sections = [Section { to: [], nodes: sections[0].nodes.clone() }]
+        }
+    }
+    if reply_to == 0 && !is_op && !plain { reply_to = linker.in_chat.lookup(p.thread_id) ?? 0 }
+    let subject = if reply_to == 0 && !plain { thread.subject.clone() } else { "" }
+
+    let files: Vec<store.File> = []
+    let skipped: Vec<store.File> = []
+    for f in p.files {
+        if skips(d.media, f.kind == "image") { skipped.push(f.clone()) } else { files.push(f.clone()) }
+    }
+    let route = Route {
+        cfg: cfg.clone(),
+        chat_id: d.chat_id,
+        topic_id: d.topic_id,
+        reply_to,
+        originals: d.originals,
+        previews: settings.telegram_previews,
+    }
+    let sticker = ""
+    if !p.sticker_id.is_empty() && !skips(d.media, true) {
+        if store.sticker(p.sticker_id)? is .Some(st) { sticker = st.telegram_file_id.clone() }
+    }
+    if !sticker.is_empty() && p.body.is_empty() && p.files.is_empty() && subject.is_empty() {
+        return (route, [Part { document: false, text: .None, files: [], sticker }])
+    }
+
+    let url = "${cfg.origin}${markup.PostLink { post_id: p.id, thread_id: p.thread_id, board: p.board.clone() }.path()}"
+    let text = header(cfg, p, url, subject, skipped)
+    if !p.sticker_id.is_empty() && skips(d.media, true) {
+        text.write("\n")
+        text.span("text_link", "${cfg.origin}/sticker/${p.sticker_id}.webp", "Sticker")
+    }
+    text.sections(p, sections, linker)
+    let groups = group(files, d.originals)
+    let parts: Vec<Part> = []
+    let with_files = !groups.is_empty() && text.size <= MAX_CAPTION && (!settings.telegram_previews || text.preview_url().is_empty())
+    if !with_files {
+        text.cut(MAX_TEXT, url)
+        parts.push(Part { document: false, text: .Some(text.clone()), files: [], sticker: "" })
+    }
+    for i in 0..groups.len() {
+        parts.push(Part {
+            document: false,
+            text: if with_files && i == 0 { .Some(text.clone()) } else { .None },
+            files: groups[i].clone(),
+            sticker: "",
+        })
+    }
+    if !sticker.is_empty() { parts.push(Part { document: false, text: .None, files: [], sticker }) }
+    (route, parts)
+}
+
+/// Names the post and links to the skipped files. An empty subject is left out.
+priv fn header(cfg: config.Config, p: store.Post, url: str, subject: str, skipped: [store.File]) -> Rich {
+    let r = Rich.new()
+    if !subject.is_empty() {
+        r.span("bold", "", subject)
+        r.write("\n")
+    }
+    if p.id == p.thread_id && p.board == posts.ROOMS_SLUG {
+        r.span("text_link", "${cfg.origin}/rooms/${p.id}", "Watch together")
+    } else {
+        r.span("text_link", url, "Post #${p.id}")
+    }
+    r.write(" · ")
+    if find_icon(p.icon) is .Some(icon) {
+        r.custom_emoji(icon.emoji_id, ICON_FALLBACK)
+        r.write(" ")
+    }
+    if p.author.is_empty() { r.write("Anonymous") } else { r.span("bold", "", p.author) }
+    if !p.tripcode.is_empty() {
+        r.write(" ")
+        r.span("code", "", p.tripcode)
+    }
+    if !p.capcode.is_empty() { r.write(" · ${p.capcode}") }
+    for f in skipped {
+        r.write("\n")
+        r.file_link(cfg.origin, f)
+    }
+    r
+}
+
+priv fn Rich.file_link(mut r: Rich, origin: str, f: store.File) {
+    r.span("text_link", "$origin/media/${store.file_source_name(f)}", "File ${f.name}")
+}
+
+priv fn is_photo(f: store.File) -> bool {
+    let (long, short) = if f.width > f.height { (f.width, f.height) } else { (f.height, f.width) }
+    f.kind == "image" && f.ext != "gif" && f.size <= MAX_PHOTO && f.width + f.height <= MAX_PHOTO_SIDES && long <= short * MAX_RATIO
+}
+
+/// Picks pictures to send as documents. A document cannot hide its preview, so spoilers stay photos.
+priv fn is_original(f: store.File) -> bool {
+    f.kind == "image" && f.ext != "gif" && !f.spoiler
+}
+
+/// Names the album a file can join. Telegram does not mix documents with photos and videos.
+priv fn album_of(f: store.File, originals: bool) -> str {
+    if f.size > MAX_UPLOAD {
+        ""
+    } else if originals && is_original(f) {
+        "documents"
+    } else if is_photo(f) || f.ext == "mp4" {
+        "visual"
+    } else {
+        ""
+    }
+}
+
+/// Puts neighbouring files into albums where Telegram allows it.
+priv fn group(files: [store.File], originals: bool) -> Vec<Vec<PostFile>> {
+    let out: Vec<Vec<PostFile>> = []
+    let current: Vec<PostFile> = []
+    let size: i64 = 0
+    let open = ""
+    let seen: Map<i64, i64> = Map.new()
+    for f in files {
+        let album = album_of(f, originals)
+        let fits = !album.is_empty() && album == open && current.len() < MAX_ALBUM && size + f.size <= MAX_UPLOAD
+        if !fits && !current.is_empty() {
+            out.push(current)
+            current = []
+            size = 0
+        }
+        let n = (seen.lookup(f.id) ?? 0) + 1
+        seen.insert(f.id, n)
+        current.push(PostFile { file: f.clone(), key: "file/${f.id}/$n" })
+        size += f.size
+        open = album
+    }
+    if !current.is_empty() { out.push(current) }
+    out
+}
+
+/// Records every part before the next one goes out, so a restart goes on from the first missing piece.
+priv fn send_parts(route: Route, d: store.Delivery, move parts: Vec<Part>)
+    needs { Api, sql.Db, media.Library, std.sys.Fs, std.sys.Stdio }
+    fails { Error, sql.Error, board.Failure }
+{
+    let done: Vec<str> = []
+    if !d.sent_keys.is_empty() {
+        for key in d.sent_keys.split(",") { done.push(key.clone()) }
+    } else {
+        // Rows from before the keys have only a number of parts.
+        for i in 0..parts.len() {
+            if i.to_i64() < d.parts_sent { parts[i].add_keys(mut done) }
+        }
+    }
+    let queue = remaining(parts, done)
+    let at: u64 = 0
+    while at < queue.len() {
+        let part = queue[at].clone()
+        at += 1
+        let sent = send_part(route, part) catch {
+            Error.Refused { code, text, retry_after, migrate_to } => {
+                let e = Error.Refused { code, text, retry_after, migrate_to }
+                if !refused(e) || part.files.is_empty() || part.document { fail e }
+                let rest = part.documents()
+                for later in queue.slice(at, queue.len()) { rest.push(later.clone()) }
+                queue = rest
+                at = 0
+                continue
+            },
+            _ => ?,
+        }
+        part.add_keys(mut done)
+        if store.part_sent(d, std.text.join(done, ","), sent)? { return }
+    }
+}
+
+priv fn remaining(parts: [Part], done: Vec<str>) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for p in parts {
+        let left = p.clone()
+        if done.contains("text") { left.text = .None }
+        if done.contains("sticker") { left.sticker = "" }
+        left.files = p.files.filter { f => !done.contains(f.key) }
+        if left.text.is_some() || !left.sticker.is_empty() || !left.files.is_empty() { out.push(left) }
+    }
+    out
+}
+
+priv fn Part.add_keys(p: Part, mut done: Vec<str>) {
+    if p.text.is_some() { done.push("text") }
+    if !p.sticker.is_empty() { done.push("sticker") }
+    for f in p.files { done.push(f.key.clone()) }
+}
+
+/// One document for each file of a refused part.
+priv fn Part.documents(p: Part) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for i in 0..p.files.len() {
+        out.push(Part {
+            document: true,
+            text: if i == 0 { p.text.clone() } else { .None },
+            files: [p.files[i].clone()],
+            sticker: "",
+        })
+    }
+    out
+}
+
+/// Returns the ids of the new messages. A document that Telegram refuses becomes a link.
+priv fn send_part(route: Route, p: Part) -> Vec<i64>
+    needs { Api, media.Library, std.sys.Fs, std.sys.Stdio }
+    fails { Error, board.Failure }
+{
+    if !p.sticker.is_empty() {
+        let params = route.params()
+        params.text("sticker", p.sticker)
+        return one_id(Api.call("sendSticker", params)?)?
+    }
+    if p.files.is_empty() { return send_text(route, p.text ?? Rich.new())? }
+    if p.files.len() > 1 { return send_album(route, p)? }
+    let f = p.files[0].file.clone()
+    if f.size > MAX_UPLOAD { return send_link(route, p)? }
+    if !p.document { return send_file(route, p, describe(f, route.originals))? }
+    send_file(route, p, Look { method: "sendDocument", kind: "document", fields: Params.new(), hidden: false }) catch {
+        Error.Refused { code, text, retry_after, migrate_to } => {
+            let e = Error.Refused { code, text, retry_after, migrate_to }
+            if !refused(e) { fail e }
+            send_link(route, p)?
+        },
+        _ => ?,
+    }
+}
+
+priv fn Route.params(r: Route) -> Params {
+    address(r.chat_id, r.topic_id, r.reply_to)
+}
+
+priv fn one_id(raw: str) -> Vec<i64> fails { Error } {
+    [decode<SentMessage>(raw)?.message_id]
+}
+
+priv fn send_text(route: Route, text: Rich) -> Vec<i64> needs { Api } fails { Error } {
+    let target = if route.previews { text.preview_url() } else { "" }
+    let p = route.params()
+    p.text("text", text.text)
+    p.json("entities", text.entities_json())
+    p.json("link_preview_options", if target.is_empty() { "{\"is_disabled\":true}" } else { "{\"url\":${std.json.encode(target)}}" })
+    one_id(Api.call("sendMessage", p)?)?
+}
+
+/// The last resort for a file that Telegram does not take.
+priv fn send_link(route: Route, p: Part) -> Vec<i64> needs { Api } fails { Error } {
+    let text = Rich.new()
+    if p.text is .Some(t) {
+        text = t.clone()
+        text.write("\n")
+    }
+    text.file_link(route.cfg.origin, p.files[0].file)
+    send_text(route, text)?
+}
+
+/// How Telegram shows a file.
+priv struct Look {
+    method: str,
+    kind: str,
+    fields: Params,
+    /// The preview is blurred.
+    hidden: bool,
+}
+
+priv fn describe(f: store.File, originals: bool) -> Look {
+    let p = Params.new()
+    let seconds = f.duration_ms / 1000
+    let (method, kind) = if originals && is_original(f) {
+        ("sendDocument", "document")
+    } else if is_photo(f) {
+        ("sendPhoto", "photo")
+    } else if f.ext == "gif" {
+        ("sendAnimation", "animation")
+    } else if f.ext == "mp4" {
+        p.int("width", f.width)
+        p.int("height", f.height)
+        p.int("duration", seconds)
+        p.flag("supports_streaming", true)
+        ("sendVideo", "video")
+    } else if f.ext == "mp3" {
+        p.int("duration", seconds)
+        ("sendAudio", "audio")
+    } else if f.ext == "ogg" {
+        p.int("duration", seconds)
+        ("sendVoice", "voice")
+    } else {
+        ("sendDocument", "document")
+    }
+    let hidden = f.spoiler && (kind == "photo" || kind == "video" || kind == "animation")
+    if hidden { p.flag("has_spoiler", true) }
+    Look { method: method.clone(), kind: kind.clone(), fields: p, hidden }
+}
+
+priv fn Params.caption(mut p: Params, text: Option<Rich>) {
+    let .Some(t) = text else { return }
+    p.text("caption", t.text)
+    p.json("caption_entities", t.entities_json())
+}
+
+priv fn send_album(route: Route, p: Part) -> Vec<i64> needs { Api, media.Library, std.sys.Fs, std.sys.Stdio } fails { Error, board.Failure } {
+    let items: Vec<str> = []
+    let inputs: Vec<InputFile> = []
+    for i in 0..p.files.len() {
+        let f = p.files[i].file.clone()
+        let look = describe(f, route.originals)
+        let item = look.fields
+        item.text("type", look.kind)
+        item.text("media", "attach://file$i")
+        if i == 0 { item.caption(p.text) }
+        attach(route.cfg, mut item, mut inputs, "file$i", f, look.hidden)?
+        items.push(item.to_json())
+    }
+    let params = route.params()
+    params.json("media", "[${std.text.join(items, ",")}]")
+    let out: Vec<i64> = []
+    for m in decode<Vec<SentMessage>>(Api.upload("sendMediaGroup", params, inputs)?)? { out.push(m.message_id) }
+    out
+}
+
+priv fn send_file(route: Route, p: Part, look: Look) -> Vec<i64> needs { Api, media.Library, std.sys.Fs, std.sys.Stdio } fails { Error, board.Failure } {
+    let params = route.params()
+    for it in look.fields.items { params.items.push(it.clone()) }
+    params.caption(p.text)
+    let inputs: Vec<InputFile> = []
+    attach(route.cfg, mut params, mut inputs, look.kind, p.files[0].file, look.hidden)?
+    one_id(Api.upload(look.method, params, inputs)?)?
+}
+
+/// Adds a file under `field`. Telegram leaves some videos without a preview, so each video brings its own.
+priv fn attach(cfg: config.Config, mut params: Params, mut inputs: Vec<InputFile>, field: str, f: store.File, hidden: bool)
+    needs { media.Library, std.sys.Fs, std.sys.Stdio }
+    fails { board.Failure }
+{
+    let path = media.shard_path(cfg.data_dir, "media", store.file_source_name(f))
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { fail .Internal("the file of a post is not on disk") }
+    let base = std.path.file_name(f.name) catch { _ => "file" }
+    inputs.push(InputFile { field: field.clone(), name: base, path })
+    // Telegram cannot blur the preview of a document.
+    if f.kind != "video" || f.thumb_ext.is_empty() || (f.spoiler && !hidden) { return }
+    let thumb = media.Library.thumb_jpeg(store.file_thumb_name(f), MAX_THUMB_SIDE) catch { e => {
+        log("WARN", "video thumbnail", failure_text(e))
+        return
+    } }
+    params.text("thumbnail", "attach://${field}_thumb")
+    inputs.push(InputFile { field: "${field}_thumb", name: "thumb.jpg", data: thumb })
+}

@@ -1,0 +1,224 @@
+/// Staff panel queries for thread flags, reports, bans, and the moderation log.
+namespace store
+
+const MOD_LOG_PAGE_SIZE: i64 = 200
+const REPORTS_PAGE_SIZE: i64 = 100
+
+@derive(sql.Row)
+priv struct ModSlugRow {
+    board: str,
+}
+
+@derive(sql.Row)
+priv struct ModStickyRow {
+    sticky: bool,
+}
+
+@derive(sql.Row)
+priv struct ModBanRow {
+    id: i64,
+    board: Option<str>,
+    reason: str,
+    created_by: str,
+    created_iso: str,
+    created_label: str,
+    expires_iso: str,
+    expires_label: str,
+    post_id: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct ModReportRow {
+    post_id: i64,
+    thread_id: i64,
+    board: str,
+    body: str,
+    reasons_json: str,
+    created_iso: str,
+    created_label: str,
+}
+
+@derive(sql.Row)
+priv struct ModLogEntryRow {
+    staff: str,
+    action: str,
+    board: Option<str>,
+    post_id: Option<i64>,
+    detail: str,
+    created_iso: str,
+    created_label: str,
+}
+
+@derive(sql.Row)
+pub struct PostTargetRow {
+    pub post_id: i64,
+    pub thread_id: i64,
+    pub board: str,
+}
+
+priv fn yes_no(v: bool) -> str {
+    if v { "yes" } else { "no" }
+}
+
+priv fn opt_text(v: Option<str>) -> sql.Val {
+    match v {
+        .Some(s) => sql.Val.Text(s.clone()),
+        .None => sql.Val.Null,
+    }
+}
+
+priv fn opt_int(v: Option<i64>) -> sql.Val {
+    match v {
+        .Some(n) => sql.Val.Int(n),
+        .None => sql.Val.Null,
+    }
+}
+
+priv fn boards_filter_param(boards: Option<Vec<str>>) -> sql.Val {
+    match boards {
+        .None => sql.Val.Null,
+        .Some(list) => sql.Val.Text(std.json.encode(list)),
+    }
+}
+
+priv fn encode_stamp(iso: str, label: str) -> str {
+    "$iso|$label"
+}
+
+/// Pins or locks a thread.
+pub fn set_thread_flags(by: board.Staff, thread_id: i64, sticky: bool, locked: bool) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let row = sql.query_opt<ModSlugRow>(
+                "SELECT board FROM threads WHERE id = $1 FOR UPDATE",
+                [sql.Val.Int(thread_id)],
+            )? ?? fail board.Failure.NotFound
+            if posts.role_rank(board.role_on(.Some(by.clone()), row.board)) < posts.role_rank(.Moderator) {
+                fail board.Failure.Forbidden
+            }
+            let updated = sql.returning_one<ModStickyRow>(
+                "UPDATE threads SET sticky = CASE WHEN board = 'rooms' THEN sticky ELSE $2 END, locked = $3 WHERE id = $1 RETURNING sticky",
+                [sql.Val.Int(thread_id), sql.Val.Bool(sticky), sql.Val.Bool(locked)],
+            )?
+            let detail = "sticky: ${yes_no(updated.sticky)}, locked: ${yes_no(locked)}"
+            log_action(by, "Thread settings", .Some(row.board), .Some(thread_id), detail)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Looks up a post's board and thread for staff actions.
+pub fn post_target(post_id: i64) -> Option<PostTargetRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<PostTargetRow>(
+        "SELECT p.id AS post_id, p.thread_id, t.board FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1",
+        [sql.Val.Int(post_id)],
+    )?
+}
+
+/// Lists reports grouped by post, most reported first. `.None` means all boards (admin).
+pub fn reports(boards: Option<Vec<str>>, mask_mentions: bool, timezone: str) -> Vec<board.Report> needs { sql.Db } fails { sql.Error } {
+    let body_sql = if mask_mentions {
+        "CASE WHEN strpos(p.body, '@') > 0 THEN mask_mentions(p.body) ELSE p.body END"
+    } else {
+        "p.body"
+    }
+    let query = "SELECT p.id AS post_id, p.thread_id, t.board, $body_sql AS body, coalesce(jsonb_agg(r.reason ORDER BY r.created_at)::text, '[]') AS reasons_json, to_char(min(r.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, to_char(min(r.created_at) AT TIME ZONE $3, 'DD/MM/YY Dy HH24:MI') AS created_label FROM reports r JOIN posts p ON p.id = r.post_id JOIN threads t ON t.id = p.thread_id WHERE ($1::text IS NULL OR t.board = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)))) GROUP BY p.id, t.board ORDER BY count(*) DESC, min(r.created_at) LIMIT $2"
+    let rows = sql.query_as<ModReportRow>(
+        query,
+        [boards_filter_param(boards), sql.Val.Int(REPORTS_PAGE_SIZE), sql.Val.Text(timezone.clone())],
+    )?
+    let out: Vec<board.Report> = []
+    for r in rows {
+        let reasons: Vec<str> = std.json.decode<Vec<str>>(r.reasons_json) catch { _ => [] }
+        out.push(board.Report {
+            post_id: r.post_id,
+            thread_id: r.thread_id,
+            board: r.board.clone(),
+            body: r.body.clone(),
+            reasons,
+            created_at: encode_stamp(r.created_iso, r.created_label),
+        })
+    }
+    out
+}
+
+pub fn dismiss_reports(by: board.Staff, post_id: i64) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let row = sql.query_opt<ModSlugRow>(
+                "SELECT t.board FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1",
+                [sql.Val.Int(post_id)],
+            )? ?? fail board.Failure.NotFound
+            if posts.role_rank(board.role_on(.Some(by.clone()), row.board)) < posts.role_rank(.Janitor) {
+                fail board.Failure.Forbidden
+            }
+            let _ = sql.exec("DELETE FROM reports WHERE post_id = $1", [sql.Val.Int(post_id)])?
+            log_action(by, "Reports dismissed", .Some(row.board), .Some(post_id), "")?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Lists active bans. Site-wide bans (NULL board) are visible to admins only.
+pub fn bans(boards: Option<Vec<str>>, timezone: str) -> Vec<board.Ban> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<ModBanRow>(
+        "SELECT id, board, reason, created_by, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, to_char(created_at AT TIME ZONE $3, 'DD/MM/YY Dy HH24:MI') AS created_label, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_iso, to_char(expires_at AT TIME ZONE $3, 'DD/MM/YY Dy HH24:MI') AS expires_label, post_id FROM bans WHERE expires_at > now() AND ($1::text IS NULL OR board = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)))) ORDER BY id DESC LIMIT $2",
+        [boards_filter_param(boards), sql.Val.Int(MOD_LOG_PAGE_SIZE), sql.Val.Text(timezone.clone())],
+    )?
+    let out: Vec<board.Ban> = []
+    for r in rows {
+        out.push(board.Ban {
+            id: r.id,
+            board: r.board.clone(),
+            reason: r.reason.clone(),
+            created_by: r.created_by.clone(),
+            created_at: encode_stamp(r.created_iso, r.created_label),
+            expires_at: encode_stamp(r.expires_iso, r.expires_label),
+            post_id: r.post_id,
+        })
+    }
+    out
+}
+
+pub fn unban(by: board.Staff, id: i64) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let b = sql.returning_opt<ModBanRow>(
+                "DELETE FROM bans WHERE id = $1 RETURNING id, board, reason, created_by, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, '' AS created_label, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_iso, '' AS expires_label, post_id",
+                [sql.Val.Int(id)],
+            )? ?? fail board.Failure.NotFound
+            let allowed = match b.board.clone() {
+                .None => board.role_on(.Some(by.clone()), "") is .Admin,
+                .Some(slug) => posts.role_rank(board.role_on(.Some(by.clone()), slug)) >= posts.role_rank(.Moderator),
+            }
+            if !allowed {
+                fail board.Failure.Forbidden
+            }
+            log_action(by, "Ban lifted", b.board, b.post_id, b.reason)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Lists moderation log entries. `.None` means all boards (admin).
+pub fn mod_log(boards: Option<Vec<str>>, timezone: str) -> Vec<board.LogEntry> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<ModLogEntryRow>(
+        "SELECT staff, action, board, post_id, detail, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, to_char(created_at AT TIME ZONE $3, 'DD/MM/YY Dy HH24:MI') AS created_label FROM mod_log WHERE ($1::text IS NULL OR board = ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb)))) ORDER BY id DESC LIMIT $2",
+        [boards_filter_param(boards), sql.Val.Int(MOD_LOG_PAGE_SIZE), sql.Val.Text(timezone.clone())],
+    )?
+    let out: Vec<board.LogEntry> = []
+    for r in rows {
+        out.push(board.LogEntry {
+            staff: r.staff.clone(),
+            action: r.action.clone(),
+            board: r.board.clone(),
+            post_id: r.post_id,
+            detail: r.detail.clone(),
+            created_at: encode_stamp(r.created_iso, r.created_label),
+        })
+    }
+    out
+}

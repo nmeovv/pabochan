@@ -1,0 +1,564 @@
+/// The loops of the bot: they collect updates, serve both queues and keep the pinned room message current.
+namespace telegram
+
+/// shortcut: a stop signal waits for the running request, use the 50 s of the Bot API once the HTTP client can be cancelled.
+const POLL_SECONDS: i64 = 5
+const MAX_ATTEMPTS: i64 = 10
+const MAX_BACKOFF_MS: i64 = 300_000
+const MAX_RETRY_AFTER: i64 = 86_400
+const CHATS_AT_ONCE: u64 = 4
+const TICK_MS: i64 = 500
+const NAP_MS: i64 = 50
+/// Telegram limits how often a bot writes to a group.
+const WIDGET_MS: i64 = 5000
+
+/// Why a job failed.
+@derive(Show)
+priv enum Trouble {
+    Api(Error),
+    Rule(board.Failure),
+    Db(sql.Error),
+}
+
+priv fn Trouble.text(t: Trouble) -> str {
+    match t {
+        .Api(e) => error_text(e),
+        .Rule(e) => failure_text(e),
+        .Db(e) => "database: $e",
+    }
+}
+
+priv fn log(level: str, what: str, detail: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"$level\",\"msg\":${std.json.encode("telegram: $what")},\"err\":${std.json.encode(detail)}}")
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() / 1_000_000).to_i64()
+}
+
+/// A stop signal ends the pause at once.
+priv fn rest(stop: std.tasks.CancelToken, ms: i64) needs { std.tasks.Tasks } {
+    let _ = stop.wait_timeout((ms * 1_000_000).cast_unsigned())
+}
+
+/// Follows Telegram when it names a time and doubles from two seconds otherwise.
+priv fn retry_ms(t: Trouble, attempts: i64) -> i64 {
+    if t is .Api(.Refused { retry_after, .. }) {
+        if retry_after > 0 { return clamp_i64(retry_after, 1, MAX_RETRY_AFTER) * 1000 }
+    }
+    let ms: i64 = 2000
+    for _ in 0..clamp_i64(attempts, 0, 10) { ms *= 2 }
+    clamp_i64(ms, 2000, MAX_BACKOFF_MS)
+}
+
+/// Decides when a failed row is tried again.
+priv fn plan(t: Trouble, attempts: i64) -> store.Delay {
+    let free = false
+    let give_up = attempts + 1 >= MAX_ATTEMPTS
+    match t {
+        .Api(.Refused { code, retry_after, migrate_to, .. }) => {
+            free = retry_after > 0 || migrate_to != 0
+            give_up = !free && (code == 403 || give_up)
+        },
+        .Rule(.Busy) => {
+            free = true
+            give_up = false
+        },
+        _ => {},
+    }
+    store.Delay { cause: t.text(), ms: retry_ms(t, attempts), free, give_up }
+}
+
+/// Works until `stop`. Without a token there is no bot.
+pub fn run(cfg: config.Config, pool: sql.pg.Pool, stop: std.tasks.CancelToken)
+    needs {
+        Api, store.Changes, live.Hub, live.HubControl, media.Library, identity.IdentityFfi, curl.CurlFfi, std.tasks.Tasks,
+        std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Clock,
+        std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots,
+    }
+{
+    if cfg.telegram_token.is_empty() { return }
+    provide { sql.pg.Pooled(pool) } {
+        // Updates are saved during a pause too, so a long pause loses nothing.
+        while !stop.is_cancelled() && mode() == board.TELEGRAM_OFF { rest(stop, TICK_MS) }
+    }
+    let attempt: i64 = 0
+    while !stop.is_cancelled() {
+        connect() catch { e => {
+            log("ERROR", "connect", error_text(e))
+            rest(stop, retry_ms(.Api(e), attempt))
+            attempt += 1
+            continue
+        } }
+        break
+    }
+    if stop.is_cancelled() { return }
+    let inbox = std.sync.Shared.new_mutex(Lanes { busy: [], next_look: 0 })
+    defer std.sync.Shared.release_mutex(move inbox)
+    let outbox = std.sync.Shared.new_mutex(Lanes { busy: [], next_look: 0 })
+    defer std.sync.Shared.release_mutex(move outbox)
+    scope {
+        let polling = fork { provide { sql.pg.Pooled(pool) } { poll(stop, inbox) } }
+        defer std.tasks.Task.join_ok(move polling)
+        let pack = fork { provide { sql.pg.Pooled(pool) } { first_stickers() } }
+        defer std.tasks.Task.join_ok(move pack)
+        let widget = fork { provide { sql.pg.Pooled(pool) } { watch_widget(cfg, stop) } }
+        defer std.tasks.Task.join_ok(move widget)
+        let receiving = fork { run_lanes(cfg, pool, stop, .Inbox, inbox, CHATS_AT_ONCE) }
+        defer std.tasks.Task.join_ok(move receiving)
+        run_lanes(cfg, pool, stop, .Outbox, outbox, CHATS_AT_ONCE)
+    }
+}
+
+/// Starts `n` lanes and returns when all have stopped.
+priv fn run_lanes(cfg: config.Config, pool: sql.pg.Pool, stop: std.tasks.CancelToken, queue: Queue, lanes: std.sync.Shared<std.sync.Mutex<Lanes>>, n: u64)
+    needs {
+        Api, store.Changes, live.Hub, live.HubControl, media.Library, identity.IdentityFfi, curl.CurlFfi, std.tasks.Tasks,
+        std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Clock,
+        std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots,
+    }
+{
+    if n == 0 { return }
+    scope {
+        let lane = fork { provide { sql.pg.Pooled(pool) } { serve_lane(cfg, stop, queue, lanes) } }
+        defer std.tasks.Task.join_ok(move lane)
+        run_lanes(cfg, pool, stop, queue, lanes, n - 1)
+    }
+}
+
+/// An unreadable setting pauses the work, so an outage of the database cannot switch a paused bot on.
+priv fn mode() -> str needs { sql.Db } {
+    let s = store.load_settings() catch { _ => return board.TELEGRAM_PAUSE }
+    s.telegram.clone()
+}
+
+priv fn connect() needs { Api } fails { Error } {
+    let me = decode<Me>(Api.call("getMe", Params.new())?)?
+    let _ = Api.call("deleteWebhook", Params.new())?
+    let p = Params.new()
+    p.json("commands", "[{\"command\":\"thread\",\"description\":\"Create a board thread: subject on the first line, text below\"},{\"command\":\"nick\",\"description\":\"Board nickname: /nick Name. With a tripcode: Name#password, private chat only\"},{\"command\":\"icon\",\"description\":\"Group icon on the board: /icon name, or an emoji from the pack\"}]")
+    let _ = Api.call("setMyCommands", p)?
+    Api.set_me(me)
+}
+
+/// Saves updates first and confirms them with the next request.
+priv fn poll(stop: std.tasks.CancelToken, inbox: std.sync.Shared<std.sync.Mutex<Lanes>>) needs { Api, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let offset: i64 = 0
+    let attempt: i64 = 0
+    while !stop.is_cancelled() {
+        if mode() == board.TELEGRAM_OFF {
+            rest(stop, TICK_MS)
+            continue
+        }
+        let trouble: Trouble = .Rule(.Busy)
+        let next = collect(offset) catch {
+            Error.Refused { code, text, retry_after, migrate_to } => { trouble = .Api(.Refused { code, text, retry_after, migrate_to }); -1 },
+            Error.Network(what) => { trouble = .Api(.Network(what)); -1 },
+            Error.TooLarge { max_mb } => { trouble = .Api(.TooLarge { max_mb }); -1 },
+            e => { trouble = .Db(e); -1 },
+        }
+        if next < 0 {
+            if stop.is_cancelled() { return }
+            log("ERROR", "poll", trouble.text())
+            rest(stop, retry_ms(trouble, attempt))
+            attempt += 1
+            continue
+        }
+        attempt = 0
+        if next > 0 { inbox.with_mutex { mut s => s.next_look = 0 } }
+        offset = next
+    }
+}
+
+@derive(std.Json)
+priv struct UpdateId {
+    update_id: i64 = 0,
+}
+
+/// Returns the next offset, or 0 after a quiet request. Ids restart from a random number after a quiet week, so an old offset is unsafe.
+priv fn collect(offset: i64) -> i64 needs { Api, sql.Db, std.sys.Stdio } fails { Error, sql.Error } {
+    let p = Params.new()
+    p.int("offset", offset)
+    p.int("timeout", POLL_SECONDS)
+    p.json("allowed_updates", "[\"message\",\"message_reaction\",\"message_reaction_count\"]")
+    let answer = Api.call("getUpdates", p)?
+    let next: i64 = 0
+    let batch: Vec<store.ChatUpdate> = []
+    for payload in raw_items(answer)? {
+        let u = std.json.decode<Update>(payload) catch { e => {
+            // Asking again would stop the bridge on this update.
+            let id = (std.json.decode<UpdateId>(payload) catch { _ => UpdateId {} }).update_id
+            if id <= 0 { fail Error.Network("unreadable update") }
+            log("ERROR", "skip the unreadable update $id", "$e")
+            if id >= next { next = id + 1 }
+            continue
+        } }
+        if u.update_id >= next { next = u.update_id + 1 }
+        let reaction = if u.message_reaction.is_some() { u.message_reaction } else { u.message_reaction_count }
+        if reaction is .Some(r) {
+            batch.push(store.ChatUpdate { update_id: u.update_id, chat_id: r.chat.id, album: "", payload: payload.clone() })
+        } else if u.message is .Some(m) {
+            if m.migrate_to_chat_id != 0 {
+                store.move_chat(m.chat.id, m.migrate_to_chat_id)?
+            } else {
+                batch.push(store.ChatUpdate { update_id: u.update_id, chat_id: m.chat.id, album: m.media_group_id.clone(), payload: payload.clone() })
+            }
+        }
+    }
+    store.save_updates(batch)?
+    next
+}
+
+priv fn raw_items(list: str) -> Vec<str> fails { Error } {
+    let bytes = std.bytes.of_str(list)
+    let out: Vec<str> = []
+    let read = try {
+        let c = std.json.Cursor.new(bytes.view_of())
+        while c.next_elem()? is .Some(item) {
+            out.push(std.text.from_utf8_slice(item.raw()?) catch { _ => "" })
+        }
+    }
+    if read is .Err(_) { fail .Network("unreadable updates") }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Queue { Inbox, Outbox }
+
+/// Which chats of a queue are being served, so a slow chat keeps its order and does not hold the others.
+priv struct Lanes {
+    busy: Vec<i64>,
+    /// No lane asks the database before this time.
+    next_look: i64,
+}
+
+priv enum Job {
+    Receive(Vec<store.InboxRow>),
+    Deliver(store.Delivery),
+}
+
+priv fn Job.chat_id(j: Job) -> i64 {
+    match j {
+        .Receive(rows) => rows[0].chat_id,
+        .Deliver(d) => d.chat_id,
+    }
+}
+
+/// Handles one job after another. Four lanes share a queue, and each chat has one lane at a time.
+priv fn serve_lane(cfg: config.Config, stop: std.tasks.CancelToken, queue: Queue, lanes: std.sync.Shared<std.sync.Mutex<Lanes>>)
+    needs {
+        Api, sql.Db, store.Changes, live.Hub, live.HubControl, media.Library, identity.IdentityFfi, curl.CurlFfi,
+        std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks,
+    }
+{
+    while !stop.is_cancelled() {
+        let claimed = claim(queue, lanes) catch { e => {
+            log("ERROR", "read a queue", "$e")
+            rest(stop, 2000)
+            continue
+        } }
+        let .Some(job) = claimed else {
+            rest(stop, NAP_MS)
+            continue
+        }
+        finish(cfg, job) catch { e => {
+            // The row stays, so the chat must not be served again at once.
+            log("ERROR", "update a queue", "$e")
+            rest(stop, 2000)
+        } }
+        let chat_id = job.chat_id()
+        lanes.with_mutex { mut s =>
+            s.busy = s.busy.filter { id => id != chat_id }
+            s.next_look = 0
+        }
+    }
+}
+
+/// Takes the oldest job of a chat that nobody serves. The lock covers the read, so a chat that gets free cannot repeat its finished job.
+priv fn claim(queue: Queue, lanes: std.sync.Shared<std.sync.Mutex<Lanes>>) -> Option<Job> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    lanes.with_mutex { mut s =>
+        let now = now_ms()
+        let job: Option<Job> = .None
+        if now >= s.next_look {
+            s.next_look = now + TICK_MS
+            if store.load_settings()?.telegram == board.TELEGRAM_ON {
+                if queue == .Inbox {
+                    let rows = store.next_updates(s.busy)?
+                    if !rows.is_empty() { job = .Some(.Receive(rows)) }
+                } else {
+                    if store.next_delivery(s.busy)? is .Some(d) { job = .Some(.Deliver(d.clone())) }
+                }
+            }
+        }
+        if job is .Some(j) {
+            s.busy.push(j.chat_id())
+            s.next_look = 0
+        }
+        job
+    }
+}
+
+/// Does the job and settles its rows. A failed job waits, and a job without a future leaves the queue.
+priv fn finish(cfg: config.Config, job: Job)
+    needs {
+        Api, sql.Db, store.Changes, live.Hub, live.HubControl, media.Library, identity.IdentityFfi, curl.CurlFfi,
+        std.sys.Random, std.sys.Fs, std.sys.Stdio,
+    }
+    fails { sql.Error }
+{
+    let trouble: Option<Trouble> = .None
+    let published = attempt(cfg, job) catch {
+        Error.Refused { code, text, retry_after, migrate_to } => { trouble = .Some(.Api(.Refused { code, text, retry_after, migrate_to })); false },
+        Error.Network(what) => { trouble = .Some(.Api(.Network(what))); false },
+        Error.TooLarge { max_mb } => { trouble = .Some(.Api(.TooLarge { max_mb })); false },
+        board.Failure.Invalid(text) => { trouble = .Some(.Rule(.Invalid(text))); false },
+        board.Failure.Limit { format, values } => { trouble = .Some(.Rule(.Limit { format, values })); false },
+        board.Failure.TooFast { seconds } => { trouble = .Some(.Rule(.TooFast { seconds })); false },
+        board.Failure.Banned { until_ms, reason } => { trouble = .Some(.Rule(.Banned { until_ms, reason })); false },
+        board.Failure.NotFound => { trouble = .Some(.Rule(.NotFound)); false },
+        board.Failure.Forbidden => { trouble = .Some(.Rule(.Forbidden)); false },
+        board.Failure.CaptchaNeeded => { trouble = .Some(.Rule(.CaptchaNeeded)); false },
+        board.Failure.TooManyRequests => { trouble = .Some(.Rule(.TooManyRequests)); false },
+        board.Failure.Busy => { trouble = .Some(.Rule(.Busy)); false },
+        board.Failure.Duplicate => { trouble = .Some(.Rule(.Duplicate)); false },
+        board.Failure.Internal(text) => { trouble = .Some(.Rule(.Internal(text))); false },
+        e => { trouble = .Some(.Db(e)); false },
+    }
+    match job {
+        .Receive(rows) => {
+            let ids: Vec<i64> = []
+            for r in rows { ids.push(r.update_id) }
+            let .Some(t) = trouble else {
+                if !published { store.drop_updates(ids)? }
+                return
+            }
+            // Another try cannot change these.
+            if t is .Rule(.Banned { .. } | .Duplicate | .Forbidden) { return store.drop_updates(ids)? }
+            log("WARN", "chat message ${ids[0]}", t.text())
+            store.postpone_updates(ids, plan(t, rows[0].attempts))?
+        },
+        .Deliver(d) => {
+            let .Some(t) = trouble else { return store.finish_delivery(d.id)? }
+            log("WARN", "board post, delivery ${d.id}", t.text())
+            let delay = plan(t, d.attempts)
+            if t is .Api(e) {
+                if d.topic_id != 0 && topic_missing(e) {
+                    if store.break_topic(d.chat_id, d.topic_id)? || !d.topic_action.is_empty() {
+                        return store.finish_delivery(d.id)?
+                    }
+                }
+                if e is .Refused { migrate_to, .. } {
+                    if migrate_to != 0 { store.move_chat(d.chat_id, migrate_to)? }
+                }
+                if d.topic_id != 0 && refused(e) { delay.give_up = true }
+            }
+            store.postpone_delivery(d.id, delay)?
+        },
+    }
+}
+
+/// True when a post was created.
+priv fn attempt(cfg: config.Config, job: Job) -> bool
+    needs {
+        Api, sql.Db, store.Changes, live.Hub, live.HubControl, media.Library, identity.IdentityFfi, curl.CurlFfi,
+        std.sys.Random, std.sys.Fs, std.sys.Stdio,
+    }
+    fails { Error, sql.Error, board.Failure }
+{
+    match job {
+        .Receive(rows) => publish(cfg, rows)?,
+        .Deliver(d) => {
+            deliver(cfg, d)?
+            false
+        },
+    }
+}
+
+priv fn topic_missing(e: Error) -> bool {
+    refused_with(e, ["message thread not found", "topic_deleted", "topic_id_invalid"])
+}
+
+/// What the pinned message shows.
+@derive(std.Eq)
+priv struct WidgetState {
+    row: store.Widget,
+    previews: bool,
+    viewers: i64,
+}
+
+/// Keeps the pinned message about the shared room current.
+priv fn watch_widget(cfg: config.Config, stop: std.tasks.CancelToken) needs { Api, sql.Db, store.Changes, live.Hub, live.HubControl, std.sys.Stdio, std.tasks.Tasks } {
+    // Holds what the chat shows, or what Telegram refused, so neither is sent again.
+    let last: Option<WidgetState> = .None
+    let attempt: i64 = 0
+    while !stop.is_cancelled() {
+        let trouble: Option<Trouble> = .None
+        let next = sync_widget(cfg, last) catch {
+            Error.Refused { code, text, retry_after, migrate_to } => { trouble = .Some(.Api(.Refused { code, text, retry_after, migrate_to })); last.clone() },
+            Error.Network(what) => { trouble = .Some(.Api(.Network(what))); last.clone() },
+            Error.TooLarge { max_mb } => { trouble = .Some(.Api(.TooLarge { max_mb })); last.clone() },
+            e => { trouble = .Some(.Db(e)); last.clone() },
+        }
+        last = next
+        if trouble is .Some(t) {
+            log("ERROR", "widget", t.text())
+            rest(stop, retry_ms(t, attempt))
+            attempt += 1
+        } else {
+            attempt = 0
+            rest(stop, WIDGET_MS)
+        }
+    }
+}
+
+priv fn sync_widget(cfg: config.Config, last: Option<WidgetState>) -> Option<WidgetState>
+    needs { Api, sql.Db, store.Changes, live.Hub, live.HubControl, std.sys.Stdio }
+    fails { Error, sql.Error }
+{
+    let settings = store.load_settings()?
+    if settings.telegram != board.TELEGRAM_ON { return last.clone() }
+    let .Some(row) = store.widget(settings.rooms)? else { return .None }
+    let playing = !row.video.is_empty()
+    let w = WidgetState {
+        row: row.clone(),
+        previews: playing && settings.telegram_previews,
+        viewers: if playing { live.HubControl.audience(row.room_id, "").0 } else { 0 },
+    }
+    if last is .Some(shown) { if shown == w { return last.clone() } }
+    let shown = show_widget(cfg, w) catch {
+        Error.Refused { code, text, retry_after, migrate_to } => {
+            let e = Error.Refused { code, text, retry_after, migrate_to }
+            if topic_missing(e) {
+                let _ = store.break_topic(row.chat_id, row.topic_id)?
+                return last.clone()
+            }
+            if !refused(e) { fail e }
+            log("WARN", "room message", error_text(e))
+            // A message sent just before the refusal has its id in the database now.
+            return .Some(WidgetState { row: store.widget(settings.rooms)? ?? w.row.clone(), previews: w.previews, viewers: w.viewers })
+        },
+        _ => ?,
+    }
+    .Some(shown)
+}
+
+/// Edits the message, or sends and pins a new one.
+priv fn show_widget(cfg: config.Config, w: WidgetState) -> WidgetState needs { Api, sql.Db } fails { Error, sql.Error } {
+    let row = w.row.clone()
+    if row.message_id != 0 {
+        let p = widget_params(cfg, w)
+        p.int("message_id", row.message_id)
+        let _ = Api.call("editMessageText", p) catch { e => {
+            if refused_with(e, ["message to edit not found", "message_id_invalid"]) {
+                if !row.active { return w.clone() }
+                row.message_id = 0
+                row.pinned = false
+            } else if !refused_with(e, ["message is not modified"]) {
+                fail e
+            }
+            ""
+        } }
+    }
+    if row.message_id == 0 {
+        let p = widget_params(cfg, w)
+        p.flag("disable_notification", true)
+        row.message_id = decode<SentMessage>(Api.call("sendMessage", p)?)?.message_id
+        store.save_widget(row) catch { e => {
+            let undo = Params.new()
+            undo.int("chat_id", row.chat_id)
+            undo.int("message_id", row.message_id)
+            let _ = try Api.call("deleteMessage", undo)
+            fail e
+        } }
+    }
+    if !row.pinned && row.active {
+        let p = Params.new()
+        p.int("chat_id", row.chat_id)
+        p.int("message_id", row.message_id)
+        p.flag("disable_notification", true)
+        let _ = Api.call("pinChatMessage", p)?
+        row.pinned = true
+        store.save_widget(row)?
+    }
+    WidgetState { row, previews: w.previews, viewers: w.viewers }
+}
+
+priv fn widget_params(cfg: config.Config, w: WidgetState) -> Params {
+    let r = Rich.new()
+    let preview = "{\"is_disabled\":true}"
+    if w.row.video.is_empty() {
+        r.write("Nothing is playing right now")
+    } else {
+        r.write("Now watching: ")
+        r.span("bold", "", w.row.title)
+        r.write("\n${clock(w.row.seconds)}")
+        if w.row.queued > 0 { r.write(" · ${w.row.queued} more in queue") }
+        if w.viewers > 0 { r.write(" · ${w.viewers} watching") }
+        if w.previews {
+            preview = "{\"url\":${std.json.encode("https://www.youtube.com/watch?v=${w.row.video}")},\"prefer_large_media\":true}"
+        }
+    }
+    let p = address(w.row.chat_id, w.row.topic_id, 0)
+    p.text("text", r.text)
+    p.json("entities", r.entities_json())
+    p.json("link_preview_options", preview)
+    let url = "${cfg.origin}/rooms/${w.row.room_id}"
+    if linkable(url) {
+        p.json("reply_markup", "{\"inline_keyboard\":[[{\"text\":\"[Join us]\",\"url\":${std.json.encode(url)}}]]}")
+    }
+    p
+}
+
+/// "4:05" or "1:04:05".
+priv fn clock(seconds: i64) -> str {
+    let m = seconds / 60 % 60
+    let s = seconds % 60
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    if seconds < 3600 { return "$m:$ss" }
+    let mm = if m < 10 { "0$m" } else { "$m" }
+    "${seconds / 3600}:$mm:$ss"
+}
+
+/// Loads the configured pack once, if the board has none of it yet.
+priv fn first_stickers() needs { Api, sql.Db, store.Changes, media.Library, std.sys.Stdio } {
+    let settings = store.load_settings() catch { _ => return }
+    if !settings.stickers || settings.sticker_pack.is_empty() { return }
+    let known = store.stickers(settings.sticker_pack) catch { _ => return }
+    if !known.is_empty() { return }
+    let _: i64 = load_stickers(settings.sticker_pack) catch {
+        Error.Refused { code, text, .. } => { log("WARN", "first sticker sync", "telegram $code: $text"); 0 },
+        _ => { log("WARN", "first sticker sync", "failed"); 0 },
+    }
+}
+
+@derive(std.Json)
+priv struct StickerSet {
+    stickers: Vec<Media> = [],
+}
+
+/// Downloads the still stickers of a pack that the board does not have, then saves the list.
+priv fn load_stickers(pack: str) -> i64 needs { Api, sql.Db, store.Changes, media.Library } fails { Error, sql.Error, board.Failure } {
+    if !board.valid_sticker_pack(pack) { fail board.Failure.Invalid("Invalid sticker pack name.") }
+    let p = Params.new()
+    p.text("name", pack)
+    let set = decode<StickerSet>(Api.call("getStickerSet", p)?)?
+    let found: Vec<store.Sticker> = []
+    for st in set.stickers {
+        if st.is_animated || st.is_video || !board.valid_sticker_id(st.file_unique_id) { continue }
+        if !media.Library.has_sticker(st.file_unique_id) {
+            media.Library.save_sticker(st.file_unique_id, Api.read_sticker(st.file_id)?)?
+        }
+        let known_size = st.width > 0 && st.height > 0
+        found.push(store.Sticker {
+            id: st.file_unique_id.clone(),
+            pack: pack.clone(),
+            position: found.len().to_i64(),
+            emoji: st.emoji.clone(),
+            telegram_file_id: st.file_id.clone(),
+            width: if known_size { clamp_i64(st.width, 1, 10_000) } else { 512 },
+            height: if known_size { clamp_i64(st.height, 1, 10_000) } else { 512 },
+        })
+    }
+    store.replace_stickers(pack, found)?
+    found.len().to_i64()
+}

@@ -1,0 +1,806 @@
+/// PostgreSQL queries and transactions for video rooms and queues.
+namespace store
+
+pub const ROOM_FULL: str = "You have reached the queue limit. Wait until one of your videos starts."
+pub const ROOM_REPEAT: str = "This video is already in the queue or played recently. The host limits repeats in this room."
+pub const ROOM_TOO_LONG: str = "This video is longer than the room allows."
+pub const ROOM_HOST_ONLY: str = "Only the host adds videos in this room."
+pub const ROOM_PLAYLIST_HOST: str = "Only the room host can load playlists."
+pub const ROOM_QUEUE_FULL: str = "You already have the maximum number of videos in the queue."
+pub const ROOM_PLAYLIST_NONE: str = "No videos from the playlist could be added to the queue."
+pub const ROOM_VIDEO_ENDED: str = "This video is no longer playing."
+pub const ROOM_OWN_VIDEO: str = "You cannot vote for your own video."
+pub const ROOM_NOT_WATCHED: str = "Only people who have the room open can vote."
+
+@derive(sql.Row)
+priv struct RoomRow {
+    id: i64,
+    name: str,
+    shared: bool,
+    host_poster: Option<Vec<u8>>,
+    host_only: bool,
+    max_seconds: i64,
+    repeat_seconds: i64,
+    paused: bool,
+    idle: bool,
+    active_at: str,
+    host: str,
+    host_trip: str,
+    queued: i64,
+    newest_queued: i64,
+    playing_id: i64,
+    video: str,
+    title: str,
+    seconds: i64,
+    elapsed: f64,
+    author: str,
+    tripcode: str,
+    ups: i64,
+    skips: i64,
+    plays_from: f64,
+    gone: bool,
+}
+
+@derive(sql.Row)
+priv struct QueuedVideoRow {
+    id: i64,
+    video: str,
+    title: str,
+    seconds: i64,
+    author: str,
+    tripcode: str,
+    mine: bool,
+    prev_id: i64,
+    next_id: i64,
+}
+
+@derive(sql.Row)
+priv struct RoomOwnRow {
+    mine: bool,
+    upped: bool,
+    voted: bool,
+    own_queued: i64,
+}
+
+@derive(sql.Row)
+priv struct RoomStateRow {
+    host_poster: Option<Vec<u8>>,
+    host_only: bool,
+    max_seconds: i64,
+    repeat_seconds: i64,
+    playing_id: i64,
+}
+
+@derive(sql.Row)
+priv struct SkipTargetRow {
+    state: str,
+    title: str,
+    mine: bool,
+}
+
+@derive(sql.Row)
+priv struct RoomTextRow {
+    val: str,
+}
+
+@derive(sql.Row)
+priv struct RoomIdRow {
+    val: i64,
+}
+
+@derive(sql.Row)
+priv struct RoomBoolRow {
+    val: bool,
+}
+
+@derive(sql.Row)
+priv struct RoomVideoRow {
+    video: str,
+    title: str,
+    seconds: i64,
+}
+
+priv fn room_vis(col_name: str, mask_mentions: bool) -> str {
+    if mask_mentions {
+        "CASE WHEN strpos($col_name, '@') > 0 THEN mask_mentions($col_name) ELSE $col_name END"
+    } else {
+        col_name.clone()
+    }
+}
+
+priv fn room_query(archived: bool, mask_mentions: bool) -> str {
+    let state = if archived { "IS NOT NULL" } else { "IS NULL" }
+    let s = "SELECT r.id, "
+    s.push(room_vis("t.subject", mask_mentions))
+    s.push(" AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds::bigint AS max_seconds, r.repeat_seconds::bigint AS repeat_seconds, ")
+    s.push("r.paused_at IS NOT NULL AS paused, r.idle, to_char(r.active_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS active_at, ")
+    s.push(room_vis("op.author", mask_mentions))
+    s.push(" AS host, op.tripcode AS host_trip, queue.queued::bigint AS queued, queue.newest_queued::bigint AS newest_queued, ")
+    s.push("coalesce(v.id, 0)::bigint AS playing_id, coalesce(v.video, '') AS video, coalesce(v.title, '') AS title, coalesce(v.seconds, 0)::bigint AS seconds, ")
+    s.push("coalesce(extract(epoch FROM coalesce(r.paused_at, now()) - v.plays_from), 0)::float8 AS elapsed, ")
+    s.push("coalesce(")
+    s.push(room_vis("v.author", mask_mentions))
+    s.push(", '') AS author, coalesce(v.tripcode, '') AS tripcode, coalesce(v.ups, 0)::bigint AS ups, ")
+    s.push("(SELECT count(*)::bigint FROM room_votes o WHERE o.video_id = v.id AND o.kind = 'skip') AS skips, ")
+    s.push("coalesce(extract(epoch FROM v.plays_from), 0)::float8 AS plays_from, ")
+    s.push("(v.id IS NOT NULL AND v.requires_post AND v.post_id IS NULL) AS gone ")
+    s.push("FROM rooms r JOIN threads t ON t.id = r.id JOIN posts op ON op.id = r.id ")
+    s.push("CROSS JOIN LATERAL (SELECT count(*) AS queued, coalesce(max(q.id), 0) AS newest_queued FROM room_videos q WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)) queue ")
+    s.push("LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing' ")
+    s.push("WHERE t.archived_at ")
+    s.push(state)
+    s
+}
+
+priv const ROOM_QUEUE_SQL: str = "SELECT q.id, q.video, q.title, q.seconds::bigint AS seconds, q.author, q.tripcode, q.mine, q.prev_id::bigint AS prev_id, q.next_id::bigint AS next_id FROM (SELECT v.*, coalesce(v.poster = $2::bytea, false) AS mine, row_number() OVER (PARTITION BY v.actor, greatest(v.rank, 0) ORDER BY v.position, v.id) AS turn, lag(v.id, 1, 0) OVER owner AS prev_id, lead(v.id, 1, 0) OVER owner AS next_id, played.last FROM room_videos v LEFT JOIN (SELECT actor, max(plays_from) AS last FROM room_videos WHERE room_id = $1 AND plays_from IS NOT NULL GROUP BY actor) played ON played.actor = v.actor WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL) WINDOW owner AS (PARTITION BY v.actor, v.poster ORDER BY v.rank, v.position, v.id)) q ORDER BY q.rank, q.turn, q.last NULLS FIRST, q.position, q.id"
+
+priv fn to_room(r: RoomRow) -> rooms.Room {
+    rooms.Room {
+        id: r.id,
+        name: r.name.clone(),
+        shared: r.shared,
+        host_poster: match r.host_poster { .Some(b) => .Some(b.clone()), .None => .None },
+        host_only: r.host_only,
+        max_seconds: r.max_seconds,
+        repeat_seconds: r.repeat_seconds,
+        paused: r.paused,
+        idle: r.idle,
+        active_at: r.active_at.clone(),
+        host: r.host.clone(),
+        host_trip: r.host_trip.clone(),
+        queued: r.queued,
+        newest_queued: r.newest_queued,
+        playing_id: r.playing_id,
+        video: r.video.clone(),
+        title: r.title.clone(),
+        seconds: r.seconds,
+        elapsed: r.elapsed,
+        author: r.author.clone(),
+        tripcode: r.tripcode.clone(),
+        ups: r.ups,
+        skips: r.skips,
+        plays_from: r.plays_from,
+        gone: r.gone,
+        viewers: 0,
+    }
+}
+
+priv fn to_queued(r: QueuedVideoRow) -> rooms.QueuedVideo {
+    rooms.QueuedVideo {
+        id: r.id,
+        video: r.video.clone(),
+        title: r.title.clone(),
+        seconds: r.seconds,
+        author: r.author.clone(),
+        tripcode: r.tripcode.clone(),
+        mine: r.mine,
+        prev_id: r.prev_id,
+        next_id: r.next_id,
+    }
+}
+
+priv fn opt_bytes(b: Option<Vec<u8>>) -> sql.Val {
+    match b {
+        .Some(v) => sql.Val.Bytes(v.clone()),
+        .None => sql.Val.Null,
+    }
+}
+
+priv fn bytes_eq(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() {
+                if x[i] != y[i] { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn actor_hosts(by: rooms.RoomActor, host: Option<Vec<u8>>) -> bool {
+    match host {
+        .None => false,
+        .Some(h) => bytes_eq(by.poster, .Some(h.clone())),
+    }
+}
+
+priv fn actor_moderates(by: rooms.RoomActor) -> bool {
+    match board.role_on(by.staff, rooms.SLUG) {
+        .Moderator | .Owner | .Admin => true,
+        _ => false,
+    }
+}
+
+pub fn rooms_list(mask_mentions: bool) -> Vec<rooms.Room> needs { sql.Db } fails { sql.Error } {
+    let q = room_query(false, mask_mentions)
+    q.push(" ORDER BY r.id DESC")
+    let rows = sql.query_as<RoomRow>(q, [])?
+    let out: Vec<rooms.Room> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(to_room(r))
+    }
+    out
+}
+
+pub fn archived_rooms(mask_mentions: bool) -> Vec<rooms.Room> needs { sql.Db } fails { sql.Error } {
+    let q = room_query(true, mask_mentions)
+    q.push(" ORDER BY t.archived_at DESC LIMIT $1")
+    let rows = sql.query_as<RoomRow>(q, [sql.Val.Int(rooms.CATALOG_SIZE)])?
+    let out: Vec<rooms.Room> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(to_room(r))
+    }
+    out
+}
+
+pub fn room_view(id: i64, by: rooms.RoomActor, rows: i64, mask_mentions: bool) -> rooms.RoomView needs { sql.Db } fails { sql.Error, board.Failure } {
+    let q = room_query(false, mask_mentions)
+    q.push(" AND r.id = $1")
+    let row = sql.query_opt<RoomRow>(q, [sql.Val.Int(id)])? ?? fail board.Failure.NotFound
+    let room = to_room(row)
+    let limit = if rows < rooms.QUEUE_PAGE {
+        rooms.QUEUE_PAGE
+    } else if rows > rooms.QUEUE_MAX_ROWS {
+        rooms.QUEUE_MAX_ROWS
+    } else {
+        rows
+    }
+    let qq = ROOM_QUEUE_SQL.clone()
+    qq.push(" LIMIT $3")
+    let qrows = sql.query_as<QueuedVideoRow>(qq, [sql.Val.Int(id), opt_bytes(by.poster), sql.Val.Int(limit)])?
+    let queue: Vec<rooms.QueuedVideo> = Vec.with_capacity(qrows.len())
+    for qr in qrows {
+        queue.push(to_queued(qr))
+    }
+    let own = sql.query_one<RoomOwnRow>(
+        "SELECT EXISTS (SELECT FROM room_videos v WHERE v.id = $1 AND v.poster = $3::bytea) AS mine, EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'up' AND actor = $2::bytea) AS upped, EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'skip' AND actor = $2::bytea) AS voted, (SELECT count(*)::bigint FROM room_videos q WHERE q.room_id = $4 AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL) AND q.poster = $3::bytea) AS own_queued",
+        [sql.Val.Int(room.playing_id), sql.Val.Bytes(by.actor.clone()), opt_bytes(by.poster), sql.Val.Int(id)],
+    )?
+    let is_host = actor_hosts(by, room.host_poster)
+    let manages = is_host || actor_moderates(by)
+    rooms.RoomView {
+        room,
+        queue,
+        own_queued: own.own_queued,
+        is_host,
+        manages,
+        can_skip: own.mine || manages,
+        upped: own.upped,
+        voted: own.voted,
+        need_skip: 1,
+    }
+}
+
+pub fn room_videos(id: i64) -> Vec<rooms.Video> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<RoomVideoRow>(
+        "SELECT video, title, seconds::bigint AS seconds FROM room_videos WHERE room_id = $1 AND state IN ('played', 'playing', 'queued') AND (NOT requires_post OR post_id IS NOT NULL) ORDER BY plays_from NULLS LAST, position, id",
+        [sql.Val.Int(id)],
+    )?
+    let out: Vec<rooms.Video> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(rooms.Video { video: r.video.clone(), title: r.title.clone(), channel: "", seconds: r.seconds })
+    }
+    out
+}
+
+/// Opens a room: the opening post, its settings and the first videos in one transaction.
+pub fn create_room(n: NewPost, opts: rooms.NewRoom, videos: [rooms.Video], playlist: bool) -> i64 needs { sql.Db, Changes, std.sys.Random } fails { sql.Error, board.Failure } {
+    let settings = load_settings()?
+    write { mut tx =>
+        let id = provide { sql.InTx(tx.id()) } {
+            let b = admit_form(n, settings)?
+            let id = sql.query_one<RoomIdRow>("SELECT nextval('post_number') AS val", [])?.val
+            insert_post(b, id, n, settings.similar_bans)?
+            let _ = sql.exec(
+                "INSERT INTO rooms (id, host_poster, host_only, max_seconds, repeat_seconds) VALUES ($1, $2::bytea, $3, $4, $5)",
+                [sql.Val.Int(id), poster_val(n), sql.Val.Bool(opts.host_only), sql.Val.Int(opts.max_seconds), sql.Val.Int(opts.repeat_seconds)],
+            )?
+            id
+        }
+        let _ = enqueue_tx(tx, id, videos, n, playlist, .Some(id), settings.room_queue_limit)?
+        if settings.telegram != "off" {
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(ENQUEUE_POST_SQL, [sql.Val.Int(id), sql.Val.Int(id)])? }
+        }
+        .Ok(id)
+    }?
+}
+
+/// An empty poster means a visitor without the cookie, stored as NULL so it never matches another one.
+priv fn poster_val(n: NewPost) -> sql.Val {
+    if n.poster.is_empty() { sql.Val.Null } else { sql.Val.Bytes(n.poster.clone()) }
+}
+
+priv fn lock_room(tx: sql.Tx, id: i64) -> RoomStateRow needs { sql.Db } fails { sql.Error, board.Failure } {
+    provide { sql.InTx(tx.id()) } { sql.query_opt<RoomStateRow>(
+        "SELECT r.host_poster, r.host_only, r.max_seconds::bigint AS max_seconds, r.repeat_seconds::bigint AS repeat_seconds, coalesce((SELECT id FROM room_videos WHERE room_id = r.id AND state = 'playing'), 0)::bigint AS playing_id FROM rooms r JOIN threads t ON t.id = r.id WHERE r.id = $1 AND t.archived_at IS NULL FOR UPDATE OF r",
+        [sql.Val.Int(id)],
+    )? } ?? fail board.Failure.NotFound
+}
+
+priv fn play_next_tx(tx: sql.Tx, room_id: i64) needs { sql.Db } fails { sql.Error } {
+    let qq = ROOM_QUEUE_SQL.clone()
+    qq.push(" LIMIT 1")
+    let next = provide { sql.InTx(tx.id()) } { sql.query_opt<QueuedVideoRow>(qq, [sql.Val.Int(room_id), sql.Val.Null])? }
+    if next is .Some(v) {
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE room_videos SET state = 'playing', plays_from = now() WHERE id = $1",
+            [sql.Val.Int(v.id)],
+        )? }
+    }
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "UPDATE rooms SET paused_at = CASE WHEN idle THEN now() END WHERE id = $1",
+        [sql.Val.Int(room_id)],
+    )? }
+}
+
+priv fn finish_video_tx(tx: sql.Tx, room_id: i64, video_id: i64, state: str) needs { sql.Db } fails { sql.Error } {
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "UPDATE room_videos SET state = $2 WHERE id = $1",
+        [sql.Val.Int(video_id), sql.Val.Text(state.clone())],
+    )? }
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "DELETE FROM room_votes WHERE video_id = $1",
+        [sql.Val.Int(video_id)],
+    )? }
+    play_next_tx(tx, room_id)?
+}
+
+/// Adds videos to the queue of an open room under the same admission as a reply. Returns how many were added.
+pub fn add_videos(n: NewPost, videos: [rooms.Video], playlist: bool) -> i64 needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let settings = load_settings()?
+    write { mut tx =>
+        let _ = provide { sql.InTx(tx.id()) } { admit_form(n, settings)? }
+        .Ok(enqueue_tx(tx, n.thread_id, videos, n, playlist, .None, settings.room_queue_limit)?)
+    }?
+}
+
+priv fn enqueue_tx(tx: sql.Tx, room_id: i64, videos: [rooms.Video], n: NewPost, playlist: bool, post_id: Option<i64>, queue_limit: i64) -> i64 needs { sql.Db } fails { sql.Error, board.Failure } {
+    let by = rooms.RoomActor {
+        actor: n.actor.clone(),
+        poster: if n.poster.is_empty() { .None } else { .Some(n.poster.clone()) },
+        staff: n.staff.clone(),
+    }
+    let r = lock_room(tx, room_id)?
+    let is_host = actor_hosts(by, r.host_poster)
+    if playlist {
+        if !is_host { fail .Invalid(ROOM_PLAYLIST_HOST) }
+    } else if r.host_only && !is_host && !actor_moderates(by) {
+        fail .Invalid(ROOM_HOST_ONLY)
+    }
+    let limit = rooms.PLAYLIST_LIMIT
+    let limited = false
+    if !is_host && queue_limit > 0 && queue_limit < limit {
+        limit = queue_limit
+        limited = true
+    }
+    let mine = provide { sql.InTx(tx.id()) } { sql.query_one<RoomIdRow>(
+        "SELECT count(*)::bigint AS val FROM room_videos v WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL) AND (v.actor = $2::bytea OR ($3::bytea IS NOT NULL AND v.poster = $3::bytea))",
+        [sql.Val.Int(room_id), sql.Val.Bytes(by.actor.clone()), opt_bytes(by.poster)],
+    )? }.val
+    let space = limit - mine
+    if space <= 0 {
+        if limited { fail .Invalid(ROOM_FULL) }
+        fail .Invalid(ROOM_QUEUE_FULL)
+    }
+    let blocked: Set<str> = Set.new()
+    if r.repeat_seconds > 0 {
+        let recent = provide { sql.InTx(tx.id()) } { sql.query_as<RoomTextRow>(
+            "SELECT video AS val FROM room_videos WHERE room_id = $1 AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL)) OR (state = 'played' AND plays_from > now() - make_interval(secs => $2::double precision)))",
+            [sql.Val.Int(room_id), sql.Val.Int(r.repeat_seconds)],
+        )? }
+        for item in recent {
+            let _ = blocked.insert(item.val.clone())
+        }
+    }
+    let ready: Vec<rooms.Video> = []
+    for v in videos {
+        if ready.len().to_i64() >= space { break }
+        if v.seconds > r.max_seconds {
+            if !playlist { fail .Invalid(ROOM_TOO_LONG) }
+            continue
+        }
+        if blocked.contains(v.video) {
+            if !playlist { fail .Invalid(ROOM_REPEAT) }
+            continue
+        }
+        if r.repeat_seconds > 0 {
+            let _ = blocked.insert(v.video.clone())
+        }
+        ready.push(v.clone())
+    }
+    if ready.is_empty() {
+        fail .Invalid(ROOM_PLAYLIST_NONE)
+    }
+    let json = videos_to_json(ready)
+    let pid_val: sql.Val = match post_id { .Some(p) => sql.Val.Int(p), .None => sql.Val.Null }
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "WITH rows AS (SELECT nextval(pg_get_serial_sequence('room_videos', 'id')) AS id, v.video, v.title, v.seconds FROM ROWS FROM (jsonb_to_recordset($2::jsonb) AS (video text, title text, seconds int)) WITH ORDINALITY AS v(video, title, seconds, ord) ORDER BY v.ord) INSERT INTO room_videos (id, position, room_id, post_id, video, title, seconds, author, tripcode, actor, poster, requires_post) OVERRIDING SYSTEM VALUE SELECT id, id, $1, $3::bigint, video, title, seconds, $4, $5, $6::bytea, $7::bytea, $3::bigint IS NOT NULL FROM rows",
+        [sql.Val.Int(room_id), sql.Val.Text(json), pid_val, sql.Val.Text(n.author.clone()), sql.Val.Text(n.tripcode.clone()), sql.Val.Bytes(by.actor.clone()), opt_bytes(by.poster)],
+    )? }
+    if r.playing_id == 0 {
+        play_next_tx(tx, room_id)?
+    }
+    ready.len().to_i64()
+}
+
+pub fn clear_queue(room_id: i64, by: rooms.RoomActor) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, room_id)?
+        if !actor_hosts(by, r.host_poster) {
+            fail .Forbidden
+        }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE room_videos SET state = 'removed' WHERE room_id = $1 AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL) AND (actor = $2::bytea OR ($3::bytea IS NOT NULL AND poster = $3::bytea))",
+            [sql.Val.Int(room_id), sql.Val.Bytes(by.actor.clone()), opt_bytes(by.poster)],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn shuffle_own_videos(room_id: i64, by: rooms.RoomActor) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let _ = lock_room(tx, room_id)?
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "WITH mine AS (SELECT id, actor, rank, position, row_number() OVER (PARTITION BY actor ORDER BY id) AS place, row_number() OVER (PARTITION BY actor ORDER BY random()) AS pick FROM room_videos WHERE room_id = $1 AND poster = $2::bytea AND state = 'queued' AND (NOT requires_post OR post_id IS NOT NULL)) UPDATE room_videos v SET rank = target.rank, position = target.position FROM mine JOIN mine target ON target.actor = mine.actor AND target.place = mine.pick WHERE v.id = mine.id",
+            [sql.Val.Int(room_id), opt_bytes(by.poster)],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn end_video(r: rooms.Room) needs { sql.Db } fails { sql.Error } {
+    let state = if r.gone { "removed" } else { "played" }
+    sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        let opt = provide { sql.InTx(tx.id()) } { sql.query_opt<RoomStateRow>(
+            "SELECT r.host_poster, r.host_only, r.max_seconds::bigint AS max_seconds, r.repeat_seconds::bigint AS repeat_seconds, coalesce((SELECT id FROM room_videos WHERE room_id = r.id AND state = 'playing'), 0)::bigint AS playing_id FROM rooms r JOIN threads t ON t.id = r.id WHERE r.id = $1 AND t.archived_at IS NULL FOR UPDATE OF r",
+            [sql.Val.Int(r.id)],
+        )? }
+        if opt is .Some(now) {
+            if now.playing_id == r.playing_id {
+                finish_video_tx(tx, r.id, r.playing_id, state)?
+            }
+        }
+        .Ok(())
+    }?
+}
+
+pub fn move_video(room_id: i64, video_id: i64, by: rooms.RoomActor, dir: str, own: bool) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, room_id)?
+        let qrows = provide { sql.InTx(tx.id()) } { sql.query_as<QueuedVideoRow>(
+            ROOM_QUEUE_SQL,
+            [sql.Val.Int(room_id), opt_bytes(by.poster)],
+        )? }
+        let queue: Vec<rooms.QueuedVideo> = Vec.with_capacity(qrows.len())
+        for qr in qrows {
+            queue.push(to_queued(qr))
+        }
+        let from_idx: i64 = -1
+        for i in 0..queue.len() {
+            if queue[i].id == video_id {
+                from_idx = i.to_i64()
+                break
+            }
+        }
+        if from_idx < 0 { fail board.Failure.NotFound }
+        let manages = actor_hosts(by, r.host_poster) || actor_moderates(by)
+        if !queue[from_idx.to_u64()].mine && !manages {
+            fail .Forbidden
+        }
+        let whole = manages && !own
+        let ids: Vec<i64> = if whole {
+            let v: Vec<i64> = Vec.with_capacity(queue.len())
+            for q in queue { v.push(q.id) }
+            v
+        } else {
+            owner_queue_ids(queue, queue[from_idx.to_u64()])
+        }
+        let pos: i64 = -1
+        for i in 0..ids.len() {
+            if ids[i] == video_id {
+                pos = i.to_i64()
+                break
+            }
+        }
+        let n = ids.len().to_i64()
+        let to: i64 = match dir {
+            "up" => pos - 1,
+            "down" => pos + 1,
+            "top" => 0,
+            "bottom" => n - 1,
+            _ => -1,
+        }
+        if to < 0 || to >= n || to == pos {
+            fail .Invalid("The video cannot move in that direction.")
+        }
+        if whole && dir == "bottom" {
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                "UPDATE room_videos SET rank = (SELECT greatest(max(rank), 0) + 1 FROM room_videos WHERE room_id = $1 AND state = 'queued') WHERE id = $2",
+                [sql.Val.Int(room_id), sql.Val.Int(video_id)],
+            )? }
+            return .Ok(())
+        }
+        let moved: Vec<i64> = []
+        for i in 0..ids.len() {
+            if i.to_i64() != pos {
+                moved.push(ids[i])
+            }
+        }
+        moved.insert(to.to_u64(), video_id) catch { _ => fail board.Failure.Invalid("The video cannot move in that direction.") }
+        if whole {
+            let prefix: Vec<i64> = []
+            for i in 0..=(to.to_u64()) {
+                prefix.push(moved[i])
+            }
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                "UPDATE room_videos v SET rank = low.rank - cardinality(string_to_array($2, ',')) + m.ord - 1 FROM unnest(string_to_array($2, ',')::bigint[]) WITH ORDINALITY AS m(id, ord), (SELECT least(min(rank), 0) AS rank FROM room_videos WHERE room_id = $1 AND state = 'queued') low WHERE v.id = m.id",
+                [sql.Val.Int(room_id), sql.Val.Text(ids_csv(prefix))],
+            )? }
+            return .Ok(())
+        }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE room_videos v SET rank = place.rank, position = place.position FROM unnest(string_to_array($1, ',')::bigint[], string_to_array($2, ',')::bigint[]) AS m(id, place) JOIN room_videos place ON place.id = m.place WHERE v.id = m.id",
+            [sql.Val.Text(ids_csv(moved)), sql.Val.Text(ids_csv(ids))],
+        )? }
+        .Ok(())
+    }?
+}
+
+priv fn owner_queue_ids(queue: [rooms.QueuedVideo], start: rooms.QueuedVideo) -> Vec<i64> {
+    let by_id: Map<i64, u64> = Map.new()
+    for i in 0..queue.len() {
+        by_id.insert(queue[i].id, i)
+    }
+    let cur = start
+    let guard: u64 = 0
+    while cur.prev_id != 0 && guard < queue.len() {
+        guard += 1
+        match by_id.lookup(cur.prev_id) {
+            .Some(idx) => cur = queue[idx],
+            .None => break,
+        }
+    }
+    let out: Vec<i64> = [cur.id]
+    guard = 0
+    while cur.next_id != 0 && guard < queue.len() {
+        guard += 1
+        match by_id.lookup(cur.next_id) {
+            .Some(idx) => {
+                cur = queue[idx]
+                out.push(cur.id)
+            },
+            .None => break,
+        }
+    }
+    out
+}
+
+pub fn skip_video(room_id: i64, video_id: i64, by: rooms.RoomActor, aud: rooms.Audience) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, room_id)?
+        let v = provide { sql.InTx(tx.id()) } { sql.query_opt<SkipTargetRow>(
+            "SELECT v.state, v.title, coalesce(v.poster = $3::bytea, false) AS mine FROM room_videos v WHERE v.id = $1 AND v.room_id = $2",
+            [sql.Val.Int(video_id), sql.Val.Int(room_id), opt_bytes(by.poster)],
+        )? } ?? fail board.Failure.NotFound
+        let owner = v.mine || actor_hosts(by, r.host_poster)
+        let allowed = owner || actor_moderates(by)
+        if allowed && !owner {
+            log_action_tx(tx, by.staff, "Video skipped", .Some(rooms.SLUG), .Some(room_id), v.title)?
+        }
+        if v.state == "queued" {
+            if !allowed { fail .Forbidden }
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                "UPDATE room_videos SET state = 'removed' WHERE id = $1",
+                [sql.Val.Int(video_id)],
+            )? }
+            return .Ok(())
+        }
+        if r.playing_id != video_id {
+            fail .Invalid(ROOM_VIDEO_ENDED)
+        }
+        if allowed {
+            finish_video_tx(tx, room_id, video_id, "skipped")?
+            return .Ok(())
+        }
+        if !aud.watching {
+            fail .Invalid(ROOM_NOT_WATCHED)
+        }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "INSERT INTO room_votes (video_id, kind, actor) VALUES ($1, 'skip', $2::bytea) ON CONFLICT DO NOTHING",
+            [sql.Val.Int(video_id), sql.Val.Bytes(by.actor.clone())],
+        )? }
+        let votes = provide { sql.InTx(tx.id()) } { sql.query_one<RoomIdRow>(
+            "SELECT count(*)::bigint AS val FROM room_votes WHERE video_id = $1 AND kind = 'skip'",
+            [sql.Val.Int(video_id)],
+        )? }.val
+        if votes >= rooms.skips_needed(aud) {
+            finish_video_tx(tx, room_id, video_id, "skipped")?
+        }
+        .Ok(())
+    }?
+}
+
+pub fn up_video(room_id: i64, video_id: i64, by: rooms.RoomActor) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, room_id)?
+        if r.playing_id != video_id {
+            fail .Invalid(ROOM_VIDEO_ENDED)
+        }
+        let own = provide { sql.InTx(tx.id()) } { sql.query_one<RoomBoolRow>(
+            "SELECT EXISTS (SELECT FROM room_videos v WHERE v.id = $1 AND (v.actor = $2::bytea OR v.poster = $3::bytea)) AS val",
+            [sql.Val.Int(video_id), sql.Val.Bytes(by.actor.clone()), opt_bytes(by.poster)],
+        )? }.val
+        if own {
+            fail .Invalid(ROOM_OWN_VIDEO)
+        }
+        let affected = provide { sql.InTx(tx.id()) } { sql.exec(
+            "INSERT INTO room_votes (video_id, kind, actor) VALUES ($1, 'up', $2::bytea) ON CONFLICT DO NOTHING",
+            [sql.Val.Int(video_id), sql.Val.Bytes(by.actor.clone())],
+        )? }
+        let delta: i64 = if affected == 0 {
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                "DELETE FROM room_votes WHERE video_id = $1 AND kind = 'up' AND actor = $2::bytea",
+                [sql.Val.Int(video_id), sql.Val.Bytes(by.actor.clone())],
+            )? }
+            -1
+        } else {
+            1
+        }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE room_videos SET ups = ups + $2 WHERE id = $1",
+            [sql.Val.Int(video_id), sql.Val.Int(delta)],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn control_room(room_id: i64, by: rooms.RoomActor, action: str, seconds: i64) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, room_id)?
+        if !actor_hosts(by, r.host_poster) { fail .Forbidden }
+        if r.playing_id == 0 { fail .Invalid(ROOM_VIDEO_ENDED) }
+        match action {
+            "pause" => {
+                let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                    "UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id = $1",
+                    [sql.Val.Int(room_id)],
+                )? }
+                .Ok(())
+            },
+            "resume" => {
+                resume_room_tx(tx, room_id)?
+                .Ok(())
+            },
+            "seek" => {
+                let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                    "UPDATE room_videos v SET plays_from = coalesce(r.paused_at, now()) - make_interval(secs => greatest(0, least($2::bigint, v.seconds::bigint))) FROM rooms r WHERE r.id = v.room_id AND v.id = $1",
+                    [sql.Val.Int(r.playing_id), sql.Val.Int(seconds)],
+                )? }
+                .Ok(())
+            },
+            "back" => {
+                let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                    "UPDATE room_videos v SET plays_from = least(v.plays_from - make_interval(secs => -15), coalesce(r.paused_at, now())) FROM rooms r WHERE r.id = v.room_id AND v.id = $1",
+                    [sql.Val.Int(r.playing_id)],
+                )? }
+                .Ok(())
+            },
+            "forward" => {
+                let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                    "UPDATE room_videos v SET plays_from = least(v.plays_from - make_interval(secs => 15), coalesce(r.paused_at, now())) FROM rooms r WHERE r.id = v.room_id AND v.id = $1",
+                    [sql.Val.Int(r.playing_id)],
+                )? }
+                .Ok(())
+            },
+            _ => fail board.Failure.NotFound,
+        }
+    }?
+}
+
+priv fn resume_room_tx(tx: sql.Tx, room_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "UPDATE room_videos v SET plays_from = v.plays_from + (now() - r.paused_at) FROM rooms r WHERE r.id = v.room_id AND r.id = $1 AND v.state = 'playing' AND r.paused_at IS NOT NULL",
+        [sql.Val.Int(room_id)],
+    )? }
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "UPDATE rooms SET paused_at = NULL, idle = false WHERE id = $1",
+        [sql.Val.Int(room_id)],
+    )? }
+}
+
+pub fn rest_room(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE rooms SET paused_at = now(), idle = true WHERE id = $1 AND paused_at IS NULL",
+        [sql.Val.Int(id)],
+    )?
+}
+
+pub fn wake_room(id: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        let opt = provide { sql.InTx(tx.id()) } { sql.query_opt<RoomBoolRow>(
+            "SELECT idle AS val FROM rooms WHERE id = $1 FOR UPDATE",
+            [sql.Val.Int(id)],
+        )? }
+        if opt is .Some(row) {
+            if row.val {
+                resume_room_tx(tx, id)?
+            }
+        }
+        .Ok(())
+    }?
+}
+
+pub fn touch_rooms(ids: [i64]) needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return }
+    let _ = sql.exec(
+        "UPDATE rooms SET active_at = now() WHERE id = ANY(string_to_array($1, ',')::bigint[])",
+        [sql.Val.Text(ids_csv(ids))],
+    )?
+}
+
+pub fn update_room(id: i64, by: rooms.RoomActor, name: str, opts: rooms.NewRoom, mask_mentions: bool) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, id)?
+        if !actor_hosts(by, r.host_poster) { fail .Forbidden }
+        let vis = room_vis("subject", mask_mentions)
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE threads SET subject = $2 WHERE id = $1 AND $vis <> $2",
+            [sql.Val.Int(id), sql.Val.Text(name.clone())],
+        )? }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE rooms SET host_only = $2, max_seconds = $3, repeat_seconds = $4 WHERE id = $1",
+            [sql.Val.Int(id), sql.Val.Bool(opts.host_only), sql.Val.Int(opts.max_seconds), sql.Val.Int(opts.repeat_seconds)],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn archive_room(id: i64, by: rooms.RoomActor) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    write { mut tx =>
+        let r = lock_room(tx, id)?
+        if !actor_hosts(by, r.host_poster) { fail .Forbidden }
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "WITH closed AS (UPDATE threads t SET archived_at = now() FROM rooms r WHERE r.id = t.id AND t.archived_at IS NULL AND r.id = $1 RETURNING t.id) UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id IN (SELECT id FROM closed)",
+            [sql.Val.Int(id)],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn log_action_tx(tx: sql.Tx, staff: Option<board.Staff>, action: str, board_slug: Option<str>, target_id: Option<i64>, detail: str) needs { sql.Db } fails { sql.Error } {
+    let staff_name = match staff { .Some(s) => s.name.clone(), .None => "system" }
+    let bval: sql.Val = match board_slug { .Some(b) => sql.Val.Text(b.clone()), .None => sql.Val.Null }
+    let tval: sql.Val = match target_id { .Some(t) => sql.Val.Int(t), .None => sql.Val.Null }
+    let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+        "INSERT INTO mod_log (staff, action, board, post_id, detail) VALUES ($1, $2, $3::text, $4::bigint, $5)",
+        [sql.Val.Text(staff_name), sql.Val.Text(action.clone()), bval, tval, sql.Val.Text(detail.clone())],
+    )? }
+}
+
+pub fn ids_csv(ids: [i64]) -> str {
+    let out = ""
+    for i in 0..ids.len() {
+        if i > 0 { out.push(",") }
+        std.text.push_i64(mut out, ids[i])
+    }
+    out
+}
+
+priv fn videos_to_json(videos: [rooms.Video]) -> str {
+    let b = std.bytes.Bytes.with_capacity(videos.len() * 64 + 2)
+    b.push_byte('[')
+    for i in 0..videos.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str("{\"video\":")
+        std.json.push_str_with(mut b, videos[i].video, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        b.push_str(",\"title\":")
+        std.json.push_str_with(mut b, videos[i].title, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        b.push_str(",\"seconds\":")
+        b.push_i64(videos[i].seconds)
+        b.push_byte('}')
+    }
+    b.push_byte(']')
+    b.to_str() catch { _ => "[]" }
+}

@@ -1,0 +1,167 @@
+/// Commands of the chat: /link, /nick and /icon.
+namespace telegram
+
+const NICK_HELP: str = "Set a nickname: /nick Name\nRemove it: /nick -\nWith a tripcode: /nick Name#password, only in a private chat with the bot. The same password on the site gives the same tripcode."
+const ICON_HELP: str = "Set an icon: /icon name (or an emoji from the pack)\nRemove it: /icon -"
+
+/// Answers a command. A lost answer is not worth repeating the command.
+priv fn say(chat_id: i64, m: Message, text: str) needs { Api, std.sys.Stdio } {
+    let p = address(chat_id, m.topic(), m.message_id)
+    p.text("text", text)
+    let _ = Api.call("sendMessage", p) catch { e => { log("WARN", "answer a command", error_text(e)); "" } }
+}
+
+/// The first fields of a request: the chat, its topic and the answered message, if any.
+priv fn address(chat_id: i64, topic_id: i64, reply_to: i64) -> Params {
+    let p = Params.new()
+    p.int("chat_id", chat_id)
+    if topic_id != 0 { p.int("message_thread_id", topic_id) }
+    if reply_to != 0 {
+        p.json("reply_parameters", "{\"message_id\":$reply_to,\"allow_sending_without_reply\":true}")
+    }
+    p
+}
+
+priv fn failure_text(e: board.Failure) -> str {
+    match e {
+        .Invalid(text) => text.clone(),
+        .Limit { format, values } => {
+            let out = format.clone()
+            for v in values {
+                let (head, tail) = cut_at(out, "%d")
+                out = "$head$v$tail"
+            }
+            out
+        },
+        .TooFast { seconds } => "Too fast. Wait $seconds s.",
+        other => "$other",
+    }
+}
+
+/// The board knows a chat member only by this hash.
+priv fn actor_of(cfg: config.Config, id: i64) -> Vec<u8> needs { identity.IdentityFfi } fails { board.Failure } {
+    identity.telegram(cfg.hasher(), id) catch { _ => fail .Internal("hash a chat member") }
+}
+
+@derive(std.Json)
+priv struct MemberJson {
+    status: str = "",
+    can_manage_topics: bool = false,
+}
+
+/// Connects the chat when one of its admins sends the code from the board settings.
+priv fn link(cfg: config.Config, chat_id: i64, m: Message, code: str)
+    needs { Api, sql.Db, store.Changes, identity.IdentityFfi, std.sys.Stdio }
+    fails { Error, sql.Error, board.Failure }
+{
+    if m.chat.kind == "private" { return say(chat_id, m, "Send this command to the group you want to link.") }
+    if !is_chat_admin(chat_id, m)? { return say(chat_id, m, "Only an admin of the chat can link it.") }
+    let linked = store.link_chat(code, chat_id, m.topic(), m.chat.title) catch {
+        board.Failure.Invalid(text) => return say(chat_id, m, text),
+        _ => ?,
+    }
+    let .Some(slug) = linked else {
+        return say(chat_id, m, "The code is wrong or has expired. Get a new one in the board settings.")
+    }
+    let text = "The chat is linked to the board /$slug/: ${cfg.origin}/$slug/\n\nMessages and files from here are published on the public board, in the sticky thread of the chat. Posts from that thread arrive here. To create another thread, send /thread Subject and write the text on a new line."
+    if Api.me() is .Some(me) {
+        if !me.can_read_all_group_messages {
+            text.push("\n\nThe bot's privacy mode is on. Turn it off in @BotFather or make the bot an admin, or it will not see messages.")
+        }
+    }
+    say(chat_id, m, text)
+}
+
+/// Trusts messages sent on behalf of the group, because only admins can send them.
+priv fn is_chat_admin(chat_id: i64, m: Message) -> bool needs { Api } fails { Error } {
+    if m.sender_chat is .Some(c) { return c.id == m.chat.id }
+    let .Some(u) = m.author else { return false }
+    let p = Params.new()
+    p.int("chat_id", chat_id)
+    p.int("user_id", u.id)
+    let member = decode<MemberJson>(Api.call("getChatMember", p)?)?
+    member.status == "creator" || member.status == "administrator"
+}
+
+/// Signs the later posts of a chat member.
+priv fn set_nick(cfg: config.Config, chat_id: i64, m: Message, argument: str)
+    needs { Api, sql.Db, identity.IdentityFfi, std.sys.Stdio }
+    fails { sql.Error, board.Failure }
+{
+    if !store.load_settings()?.names { return say(chat_id, m, "Names are off on the board.") }
+    let .Some(u) = (if m.sender_chat.is_some() { Option<User>.None } else { m.author.clone() }) else {
+        return say(chat_id, m, "You can set a nickname only for yourself, not for a channel or a group.")
+    }
+    let actor = actor_of(cfg, u.id)?
+    if argument == "-" {
+        store.drop_nick(actor)?
+        return say(chat_id, m, "Nickname removed.")
+    }
+    if argument.contains("#") {
+        // Even a refused command must not leave the password in the chat.
+        let hidden = hide(chat_id, m)
+        if m.chat.kind != "private" {
+            let name = if Api.me() is .Some(me) { me.username.clone() } else { "" }
+            let text = "The whole chat saw the password, so the nickname has not changed. Pick another password and send me the command in a private chat: @$name"
+            if !hidden { text.push("\nDelete the message with the password yourself. I am not allowed to.") }
+            return say(chat_id, m, text)
+        }
+    }
+    let parts = posts.split_name(argument) catch { e => return say(chat_id, m, failure_text(e)) }
+    let tripcode = identity.tripcode(cfg.hasher(), parts.password) catch { _ => fail board.Failure.Internal("make a tripcode") }
+    if parts.name.is_empty() && tripcode.is_empty() {
+        let now = store.nick(actor)?
+        let shown = signature(now.name, now.tripcode)
+        let head = if shown.is_empty() { "You have no nickname on the board." } else { "Your nickname on the board: $shown" }
+        return say(chat_id, m, "$head\n\n$NICK_HELP")
+    }
+    store.set_nick(actor, parts.name, tripcode)?
+    say(chat_id, m, "Your posts on the board are now signed: ${signature(parts.name, tripcode)}")
+}
+
+priv fn signature(name: str, tripcode: str) -> str {
+    if tripcode.is_empty() { return name.clone() }
+    if name.is_empty() { "Anonymous $tripcode" } else { "$name $tripcode" }
+}
+
+priv fn hide(chat_id: i64, m: Message) -> bool needs { Api, std.sys.Stdio } {
+    let p = Params.new()
+    p.int("chat_id", chat_id)
+    p.int("message_id", m.message_id)
+    let _ = Api.call("deleteMessage", p) catch { e => {
+        log("WARN", "delete a message with a password", error_text(e))
+        return false
+    } }
+    true
+}
+
+/// Attaches a group icon to a member's later posts.
+priv fn set_icon(cfg: config.Config, chat_id: i64, m: Message, argument: str)
+    needs { Api, sql.Db, identity.IdentityFfi, std.sys.Stdio }
+    fails { sql.Error, board.Failure }
+{
+    if !store.load_settings()?.icons { return say(chat_id, m, "Icons are off on the board.") }
+    let .Some(u) = (if m.sender_chat.is_some() { Option<User>.None } else { m.author.clone() }) else {
+        return say(chat_id, m, "You can set an icon only for yourself, not for a channel or a group.")
+    }
+    let actor = actor_of(cfg, u.id)?
+    if argument == "-" {
+        store.set_nick_icon(actor, "")?
+        return say(chat_id, m, "Icon removed.")
+    }
+    let labels: Vec<str> = []
+    for i in icons() { labels.push(i.label.clone()) }
+    let list = std.text.join(labels, ", ")
+    if argument.is_empty() {
+        let head = match find_icon(store.nick(actor)?.icon) {
+            .Some(i) => "Your icon on the board: ${i.label}",
+            .None => "You have no icon on the board.",
+        }
+        return say(chat_id, m, "$head\n\n$ICON_HELP\nAvailable: $list")
+    }
+    let .Some(icon) = icon_of_message(m, argument) else {
+        return say(chat_id, m, "There is no such icon.\n\nAvailable: $list")
+    }
+    store.set_nick_icon(actor, icon.slug)?
+    say(chat_id, m, "Icon on the board: ${icon.label}")
+}

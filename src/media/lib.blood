@@ -1,0 +1,1081 @@
+/// Disk-backed media.Library service, ffmpeg/ffprobe pipeline, and yt-dlp URL staging.
+namespace media
+
+const PARALLEL_JOBS: u64 = 2
+const MAX_PENDING: u64 = 8
+const PARALLEL_ENCODES: u64 = 1
+const PARALLEL_DOWNLOADS: u64 = 2
+const FFMPEG_TIMEOUT_MS: u64 = 60_000
+const ENCODE_TIMEOUT_MS: u64 = 180_000
+const DOWNLOAD_TIMEOUT_MS: u64 = 90_000
+const MAX_VIDEO_URL: u64 = 500
+const MAX_TOOL_OUTPUT: u64 = 262_144
+const MAX_STDERR: u64 = 500
+/// Seconds that an upload waits for a slot.
+const JOB_WAIT: u64 = 120
+const ENCODE_WAIT: u64 = 300
+/// All files of one post together wait no longer, because the visitor's request holds a worker.
+const POST_BUDGET: u64 = 360
+const DNS_TIMEOUT_MS: u64 = 5000
+/// Enough for `sniff`.
+const HEAD_BYTES: u64 = 64
+const CHUNK: u64 = 1_048_576
+
+/// Processed upload sitting in tmp/ until kept or discarded.
+pub struct Staged {
+    pub file: store.File,
+    pub original_sha: str,
+    pub fingerprint: u64,
+    pub dir: str,
+}
+
+/// Public media library interface shared across workers and posting/telegram modules.
+pub shareable service Library {
+    /// The time by which the files of a post that starts now must have their slots, for `until` below. Zero there means no limit.
+    fn deadline() -> u64;
+    fn stage(name: str, data: [u8], settings: store.Settings, until: u64) -> Staged fails { board.Failure };
+    /// Stages the file at `path`, which stays where it is.
+    fn stage_file(name: str, path: str, settings: store.Settings, until: u64) -> Staged fails { board.Failure };
+    fn stage_url(url: str, rotate: i64, settings: store.Settings, until: u64) -> Staged fails { board.Failure };
+    fn keep(staged: Staged) fails { board.Failure };
+    fn discard(staged: Staged);
+    fn remove(file: store.File) fails { board.Failure };
+    fn save_cover(data: [u8]) -> str fails { board.Failure };
+    fn keep_covers(names: [str]) fails { board.Failure };
+    fn has_sticker(id: str) -> bool;
+    fn save_sticker(id: str, data: [u8]) fails { board.Failure };
+    fn thumb_jpeg(name: str, side: i64) -> Vec<u8> fails { board.Failure };
+}
+
+/// Parsed and canonicalized video link accepted by stage_url.
+@derive(Eq, Show)
+pub struct VideoUrl {
+    pub canonical_url: str,
+    pub host: str,
+    pub name: str,
+}
+
+/// The slots of the library, and a counter for unique directory names.
+priv struct Gate {
+    pending: std.sync.Semaphore,
+    downloads: std.sync.Semaphore,
+    jobs: std.sync.Semaphore,
+    encodes: std.sync.Semaphore,
+    last: std.sync.Atomic<u64>,
+}
+
+/// Creates the folders. What is left in tmp/ belongs to a process that was killed.
+priv fn open_library(root: str) -> Gate needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.join(root, "tmp")
+    if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove_tree(tmp)? }
+    let folders: [str; 5] = ["tmp", "media", "thumb", "stickers", "cover"]
+    for folder in folders { std.sys.Fs.make_dir_all(std.path.join(root, folder))? }
+    Gate {
+        pending: std.sync.Semaphore.new(MAX_PENDING),
+        downloads: std.sync.Semaphore.new(PARALLEL_DOWNLOADS),
+        jobs: std.sync.Semaphore.new(PARALLEL_JOBS),
+        encodes: std.sync.Semaphore.new(PARALLEL_ENCODES),
+        last: std.sync.Atomic.new(0u64),
+    }
+}
+
+priv fn next_seq(gate: Gate) -> u64 {
+    gate.last.fetch_add(1, .Relaxed)
+}
+
+/// The wait has a limit, because a waiting upload holds a worker.
+priv fn take_slot(slots: std.sync.Semaphore, n: u64, seconds: u64, until: u64) needs { std.sys.Clock } fails { board.Failure } {
+    let left = seconds * 1_000_000_000
+    if until > 0 {
+        let now = std.sys.Clock.now()
+        if now >= until { fail .Busy }
+        left = std.num.min(left, until - now)
+    }
+    if !slots.acquire_timeout(n, std.time.nanos(left)) { fail .Busy }
+}
+
+priv fn drop_tree(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.remove_tree(path)) is .Err(e) { log_warning("remove temporary files", "${e.kind}") }
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } fails { board.Failure } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => (),
+        _ => fail .Internal("remove a media file"),
+    }
+}
+
+priv fn log_warning(msg: str, detail: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"WARN\",\"msg\":${std.json.encode(msg)},\"err\":${std.json.encode(detail)}}")
+}
+
+/// Converts media.Error into visitor-facing board.Failure.
+pub fn error_to_failure(e: Error) -> board.Failure {
+    match e {
+        .TooLarge { max_mb } => board.Failure.Limit {
+            format: "The file is larger than %d MB.",
+            values: [max_mb.to_i64()],
+        },
+        _ => board.Failure.Invalid(e.message()),
+    }
+}
+
+/// Concrete disk-backed Library layer. Safe to share across worker threads.
+pub layer DiskLibrary(root: str): Library needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, curl.CurlFfi } fails { std.sys.IoError } {
+    let gate_state: Gate = open_library(root)?
+
+    fn deadline() -> u64 {
+        std.sys.Clock.now() + POST_BUDGET * 1_000_000_000
+    }
+
+    fn stage(name: str, data: [u8], settings: store.Settings, until: u64) -> Staged fails { board.Failure } {
+        stage_source(root, gate_state, name, data, "", 0, settings, until)?
+    }
+
+    fn stage_file(name: str, path: str, settings: store.Settings, until: u64) -> Staged fails { board.Failure } {
+        stage_source(root, gate_state, name, [], path, 0, settings, until)?
+    }
+
+    fn stage_url(url: str, rotate: i64, settings: store.Settings, until: u64) -> Staged fails { board.Failure } {
+        stage_from_url(root, gate_state, url, rotate, settings, until)?
+    }
+
+    fn keep(staged: Staged) fails { board.Failure } {
+        keep_staged(root, staged)?
+    }
+
+    fn discard(staged: Staged) {
+        if !staged.dir.is_empty() {
+            drop_tree(staged.dir)
+        }
+    }
+
+    fn remove(file: store.File) fails { board.Failure } {
+        let src_name = "${file.sha256}.${file.ext}"
+        if valid_stored_name(src_name) {
+            let p = shard_path(root, "media", src_name)
+            drop_file(p)?
+        }
+        if !file.thumb_ext.is_empty() {
+            let thumb_name = "${file.sha256}.${file.thumb_ext}"
+            if valid_stored_name(thumb_name) {
+                let p = shard_path(root, "thumb", thumb_name)
+                drop_file(p)?
+            }
+        }
+    }
+
+    fn save_cover(data: [u8]) -> str fails { board.Failure } {
+        let spec = sniff(data) ?? fail .Invalid(Error.Corrupt.message())
+        if spec.kind != .Image {
+            fail .Invalid(Error.Corrupt.message())
+        }
+        let weight = inspect_image_weight(data, data.len()) catch { e => fail error_to_failure(e) }
+        take_slot(gate_state.jobs, weight, JOB_WAIT, 0)?
+        defer gate_state.jobs.release(weight)
+        let (name, out) = process_cover(data) catch { e => fail error_to_failure(e) }
+        let dst = shard_path(root, "cover", name)
+        let dir = std.path.parent(dst) catch { _ => fail .Internal("cover dir") }
+        std.sys.Fs.make_dir_all(dir) catch { _ => fail .Internal("cover mkdir") }
+        let seq = next_seq(gate_state)
+        let tmp_path = std.path.join(std.path.join(root, "tmp"), "cover-$seq.jpg")
+        std.sys.Fs.write(tmp_path, out) catch { _ => fail .Internal("cover write") }
+        std.sys.Fs.rename(tmp_path, dst) catch { _ => {
+            let _ = try std.sys.Fs.remove(tmp_path)
+            fail .Internal("cover rename")
+        } }
+        name
+    }
+
+    fn keep_covers(names: [str]) fails { board.Failure } {
+        let keep_set: std.SecureMap<str, bool> = std.SecureMap.new() catch { _ => fail .Internal("cover map") }
+        for n in names {
+            keep_set.insert(n.clone(), true)
+        }
+        let cover_root = std.path.join(root, "cover")
+        let exists = std.sys.Fs.exists(cover_root) catch { _ => false }
+        if !exists {
+            return
+        }
+        let entries = std.sys.Fs.list(cover_root) catch { _ => fail .Internal("cover list") }
+        for e in entries {
+            let sub = std.path.join(cover_root, e.name)
+            if e.kind is .Dir {
+                let files = std.sys.Fs.list(sub) catch { _ => continue }
+                for f in files {
+                    if !(f.kind is .Dir) && !keep_set.contains(f.name) {
+                        let fp = std.path.join(sub, f.name)
+                        drop_file(fp)?
+                    }
+                }
+            } else if !keep_set.contains(e.name) {
+                drop_file(sub)?
+            }
+        }
+    }
+
+    fn has_sticker(id: str) -> bool {
+        if !valid_sticker_id(id) {
+            return false
+        }
+        let p = std.path.join(std.path.join(root, "stickers"), "$id.webp")
+        std.sys.Fs.exists(p) catch { _ => false }
+    }
+
+    fn save_sticker(id: str, data: [u8]) fails { board.Failure } {
+        if !valid_sticker_id(id) {
+            fail .NotFound
+        }
+        if data.len() > MAX_STICKER_BYTES {
+            fail .Invalid("The sticker is larger than 2 MB.")
+        }
+        let dst = std.path.join(std.path.join(root, "stickers"), "$id.webp")
+        let seq = next_seq(gate_state)
+        let tmp_path = std.path.join(std.path.join(root, "tmp"), "stk-$seq.webp")
+        write_new(tmp_path, data) catch { _ => fail .Internal("sticker write") }
+        std.sys.Fs.rename(tmp_path, dst) catch { _ => {
+            let _ = try std.sys.Fs.remove(tmp_path)
+            fail .Internal("sticker rename")
+        } }
+    }
+
+    fn thumb_jpeg(name: str, side: i64) -> Vec<u8> fails { board.Failure } {
+        if !valid_stored_name(name) {
+            fail .NotFound
+        }
+        if side <= 0 {
+            fail .Invalid(Error.Dimensions.message())
+        }
+        let p = shard_path(root, "thumb", name)
+        let raw = std.sys.Fs.read(p) catch { _ => fail .NotFound }
+        thumb_jpeg(raw.view_of(), side.to_u64()) catch { e => fail error_to_failure(e) }
+    }
+}
+
+/// Resolves `<root>/<kind>/<name[0..2]>/<name>`.
+pub fn shard_path(root: str, kind: str, name: str) -> str {
+    let prefix = if name.len() >= 2 { name[0..2].clone() } else { "00" }
+    std.path.join(std.path.join(std.path.join(root, kind), prefix), name)
+}
+
+/// Returns the job weight (1 or 2) after checking dimensions before full image decoding.
+pub fn inspect_image_weight(data: [u8], size: u64) -> u64 fails { Error } {
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let header = image.inspect(data, caps) catch {
+        image.Error.PixelLimit { .. } => fail .Dimensions
+        _ => fail .Corrupt
+    }
+    let w = header.w.to_u64()
+    let h = header.h.to_u64()
+    if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
+        fail .Dimensions
+    }
+    if size > 24 * 1_048_576 || w * h > 12_000_000 {
+        PARALLEL_JOBS
+    } else {
+        1
+    }
+}
+
+priv fn kind_str(k: FileKind) -> str {
+    match k {
+        .Image => "image",
+        .Video => "video",
+        .Audio => "audio",
+    }
+}
+
+/// Writes in one piece, without the copy that Fs.write needs.
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let written = try std.sys.Fs.write_all(fd, data)
+    std.sys.Fs.close(move fd)?
+    written?
+}
+
+priv fn hash_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let part = std.bytes.Bytes.with_capacity(CHUNK)
+    while std.sys.Fs.read_some_max(fd, mut part, CHUNK)? > 0 {
+        std.crypto.Sha256.update(mut hash, part.view_of())
+        part.clear()
+    }
+    std.enc.hex_32(std.crypto.Sha256.finish(mut hash))
+}
+
+priv fn read_head(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.with_capacity(HEAD_BYTES)
+    let _ = std.sys.Fs.read_some_max(fd, mut head, HEAD_BYTES)?
+    head.into_vec()
+}
+
+/// Stages `data`, or the file at `path` when there is one. Only a picture is read into memory whole.
+priv fn stage_source(
+    root: str,
+    gate: Gate,
+    name: str,
+    data: [u8],
+    path: str,
+    rotate: i64,
+    settings: store.Settings,
+    until: u64,
+) -> Staged needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, curl.CurlFfi } fails { board.Failure } {
+    if !valid_rotation(rotate) {
+        fail .Invalid("Video rotation must be 0, 90, 180 or 270 degrees.")
+    }
+    if !gate.pending.try_acquire_one() { fail .Busy }
+    defer gate.pending.release(1)
+
+    let on_disk = !path.is_empty()
+    let head: Vec<u8> = if on_disk { read_head(path) catch { _ => fail .Internal("read a staged file") } } else { [] }
+    let size = if on_disk { (std.sys.Fs.stat(path) catch { _ => fail .Internal("stat a staged file") }).len } else { data.len() }
+    let head = if on_disk { head.view_of() } else { data[0..std.num.min(data.len(), HEAD_BYTES)] }
+    let spec = validate_upload(head, size, settings) catch { e => fail error_to_failure(e) }
+    let picture: Vec<u8> = if on_disk && spec.kind == .Image { std.sys.Fs.read(path) catch { _ => fail .Internal("read a staged file") } } else { [] }
+    let data = if picture.is_empty() { data } else { picture.view_of() }
+    let original_sha = if on_disk && spec.kind != .Image {
+        hash_file(path) catch { _ => fail .Internal("read a staged file") }
+    } else {
+        sha256_hex(data)
+    }
+
+    let seq = next_seq(gate)
+    let dir = std.path.join(std.path.join(root, "tmp"), "up-$seq")
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Internal("stage mkdir") }
+    let ok = false
+    defer {
+        if !ok {
+            drop_tree(dir)
+        }
+    }
+
+    if spec.kind == .Image {
+        let weight = inspect_image_weight(data, data.len()) catch { e => fail error_to_failure(e) }
+        take_slot(gate.jobs, weight, JOB_WAIT, until)?
+        defer gate.jobs.release(weight)
+        let res = process_image(data, name, settings) catch { e => fail error_to_failure(e) }
+        std.sys.Fs.write(std.path.join(dir, "media"), res.clean) catch { _ => fail .Internal("stage write media") }
+        if !res.file.thumb_ext.is_empty() {
+            std.sys.Fs.write(std.path.join(dir, "thumb"), res.thumb) catch { _ => fail .Internal("stage write thumb") }
+        }
+        ok = true
+        return Staged {
+            file: store.File {
+                id: 0,
+                sha256: res.file.sha256,
+                kind: "image",
+                ext: res.file.ext,
+                size: res.file.size.to_i64(),
+                width: res.file.width.to_i64(),
+                height: res.file.height.to_i64(),
+                thumb_ext: res.file.thumb_ext,
+                thumb_width: res.file.thumb_width.to_i64(),
+                thumb_height: res.file.thumb_height.to_i64(),
+                duration_ms: 0,
+                codec: "",
+                has_audio: false,
+                name: res.file.name,
+                spoiler: false,
+            },
+            original_sha,
+            fingerprint: res.file.fingerprint,
+            dir: dir.clone(),
+        }
+    }
+
+    // Video / audio path through ffprobe & ffmpeg.
+    let in_path = if on_disk { path.clone() } else { std.path.join(dir, "in") }
+    let out_path = std.path.join(dir, "media")
+    let poster_path = std.path.join(dir, "thumb")
+    if !on_disk { write_new(in_path, data) catch { _ => fail .Internal("stage write input") } }
+
+    take_slot(gate.jobs, 1, JOB_WAIT, until)?
+    let file = store.File {
+        id: 0,
+        sha256: "",
+        kind: kind_str(spec.kind),
+        ext: spec.ext.clone(),
+        size: 0,
+        width: 0,
+        height: 0,
+        thumb_ext: "",
+        thumb_width: 0,
+        thumb_height: 0,
+        duration_ms: 0,
+        codec: "",
+        has_audio: false,
+        name: "",
+        spoiler: false,
+    }
+    let (has_video, needs_convert) = inspect_av(mut file, spec, in_path) catch { e => {
+        gate.jobs.release(1)
+        fail e
+    } }
+    let must_convert = needs_convert || (rotate != 0 && has_video)
+    if !must_convert {
+        copy_av(mut file, spec, in_path, out_path, poster_path, has_video) catch { e => {
+            gate.jobs.release(1)
+            fail e
+        } }
+        gate.jobs.release(1)
+    } else {
+        gate.jobs.release(1)
+        take_slot(gate.encodes, 1, ENCODE_WAIT, until)?
+        defer gate.encodes.release(1)
+        let max_side: u64 = if settings.compress_video { video_side(settings) } else { 0 }
+        transcode_av(mut file, spec, in_path, out_path, poster_path, max_side, rotate)?
+    }
+    if !must_convert && has_video && settings.compress_video {
+        take_slot(gate.encodes, 1, ENCODE_WAIT, until)?
+        defer gate.encodes.release(1)
+        let smaller = file.clone()
+        match try compress_video(mut smaller, out_path, std.path.join(dir, "small"), video_side(settings)) {
+            .Ok(true) => { file = smaller },
+            .Ok(false) => (),
+            .Err(e) => log_warning("compress a video, keeping the original", "$e"),
+        }
+    }
+
+    file.size = (std.sys.Fs.stat(out_path) catch { _ => fail .Internal("read processed media") }).len.to_i64()
+    file.sha256 = hash_file(out_path) catch { _ => fail .Internal("read processed media") }
+    file.name = clean_name(name, file.ext)
+    ok = true
+    Staged { file, original_sha, fingerprint: 0, dir: dir.clone() }
+}
+
+priv fn video_side(settings: store.Settings) -> u64 {
+    std.num.max(settings.max_video_side, 2).to_u64()
+}
+
+/// Replaces the video when the new one is at least a tenth smaller. The poster stays.
+priv fn compress_video(mut f: store.File, path: str, small: str, max_side: u64) -> bool needs { std.sys.Fs, curl.CurlFfi } fails { board.Failure } {
+    let spec = if f.ext == "mp4" { mp4_format() } else { webm_format() }
+    encode_mp4(mut f, spec, path, small, max_side, 0)?
+    let before = std.sys.Fs.stat(path) catch { _ => fail .Internal("stat video") }
+    let after = std.sys.Fs.stat(small) catch { _ => fail .Internal("stat small video") }
+    if after.len.to_f64() > before.len.to_f64() * 0.9 { return false }
+    std.sys.Fs.rename(small, path) catch { _ => fail .Internal("replace video") }
+    true
+}
+
+priv fn mp4_format() -> Format {
+    Format { ext: "mp4", kind: .Video, demuxer: "mov", muxer: "mp4", convert: false }
+}
+
+priv fn webm_format() -> Format {
+    Format { ext: "webm", kind: .Video, demuxer: "matroska", muxer: "webm", convert: false }
+}
+
+priv fn keep_staged(root: str, staged: Staged) needs { std.sys.Fs } fails { board.Failure } {
+    if staged.dir.is_empty() {
+        fail .Internal("staged missing dir")
+    }
+    let src_name = "${staged.file.sha256}.${staged.file.ext}"
+    publish_one(root, staged.dir, "media", src_name)?
+    if !staged.file.thumb_ext.is_empty() {
+        let thumb_name = "${staged.file.sha256}.${staged.file.thumb_ext}"
+        publish_one(root, staged.dir, "thumb", thumb_name)?
+    }
+}
+
+priv fn publish_one(root: str, staged_dir: str, kind: str, name: str) needs { std.sys.Fs } fails { board.Failure } {
+    let dst = shard_path(root, kind, name)
+    let dir = std.path.parent(dst) catch { _ => fail .Internal("publish parent") }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Internal("publish mkdir") }
+    let src = std.path.join(staged_dir, kind)
+    let lnk = std.path.join(staged_dir, "$kind.link")
+    let link = std.path.OsPath.from_str(lnk)
+    // The link leaves the staged file in place for another keep, the rename replaces the target in one step.
+    std.sys.Fs.link_os(std.path.OsPath.from_str(src), link) catch { _ => fail .Internal("publish link") }
+    // Two names of one file make rename do nothing, so the link is always removed.
+    defer { let _ = try std.sys.Fs.remove(lnk) }
+    std.sys.Fs.rename_os(link, std.path.OsPath.from_str(dst)) catch { _ => fail .Internal("publish rename") }
+}
+
+/// Builds the exact ffmpeg input args (pinned demuxer, file-only protocol).
+pub fn ffmpeg_input_args(spec: Format, path: str) -> Vec<str> {
+    ["-v", "error", "-protocol_whitelist", "file", "-f", spec.demuxer.clone(), "-i", path.clone()]
+}
+
+/// Builds ffmpeg input args that also drop all source metadata and chapters.
+pub fn ffmpeg_clean_input_args(spec: Format, path: str) -> Vec<str> {
+    let args = ffmpeg_input_args(spec, path)
+    args.push("-map_metadata")
+    args.push("-1")
+    args.push("-map_metadata:s")
+    args.push("-1")
+    args.push("-map_chapters")
+    args.push("-1")
+    args.push("-fflags")
+    args.push("+bitexact")
+    args
+}
+
+/// Builds the ffprobe arguments.
+pub fn ffprobe_args(spec: Format, path: str) -> Vec<str> {
+    let args = ffmpeg_input_args(spec, path)
+    args.push("-of")
+    args.push("json")
+    args.push("-show_entries")
+    args.push("format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic")
+    args
+}
+
+/// Builds the yt-dlp arguments.
+pub fn ytdlp_args(dir: str, canonical_url: str, max_mb: u64) -> Vec<str> {
+    let max_size = "${max_mb}M"
+    let fmt = "bestvideo[vcodec^=avc1][filesize<=${max_size}]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+    [
+        "--ignore-config",
+        "--no-playlist",
+        "--no-playlist-reverse",
+        "--no-part",
+        "--socket-timeout", "20",
+        "--retries", "2",
+        "--fragment-retries", "2",
+        "--max-filesize", max_size,
+        "-f", fmt,
+        "--merge-output-format", "mp4",
+        "-o", std.path.join(dir, "video.%(ext)s"),
+        "--", canonical_url.clone(),
+    ]
+}
+
+/// How a tool ended without a result.
+@derive(Show)
+priv enum ToolError { Missing, TimedOut, Unusable, Exit { stderr: str } }
+
+/// Runs a program without a shell. Its process group ends with the time limit or the output cap.
+priv fn start_tool(prog: str, args: Vec<str>, cwd: str, timeout_ms: u64) -> Vec<u8> needs { curl.CurlFfi } fails { ToolError } {
+    let line = std.bytes.Bytes.new()
+    line.push_str(prog)
+    line.push_byte(0)
+    for arg in args {
+        line.push_str(arg)
+        line.push_byte(0)
+    }
+    let out = Vec.filled<u8>(MAX_TOOL_OUTPUT, 0)
+    let err = Vec.filled<u8>(MAX_STDERR, 0)
+    let out_len: u64 = 0
+    let err_len: u64 = 0
+    let code = curl.CurlFfi.run_tool(
+        line.view_of(), cwd, timeout_ms,
+        mut out.items.slice_mut(0, MAX_TOOL_OUTPUT), mut out_len,
+        mut err.items.slice_mut(0, MAX_STDERR), mut err_len,
+    )
+    match code {
+        0 => out.slice(0, out_len),
+        -2 => fail .Missing,
+        -3 => fail .TimedOut,
+        -1 | -4 => fail .Unusable,
+        _ => fail .Exit { stderr: std.text.from_utf8_lossy(err[0..err_len]) },
+    }
+}
+
+/// A file that ffmpeg refuses is damaged. All else is a fault of the server.
+priv fn run_av(prog: str, args: Vec<str>, timeout_ms: u64) -> Vec<u8> needs { curl.CurlFfi } fails { board.Failure } {
+    start_tool(prog, args, "", timeout_ms) catch {
+        ToolError.Exit { .. } => fail .Invalid(Error.Corrupt.message()),
+        ToolError.Missing => fail .Internal("$prog is missing"),
+        ToolError.TimedOut => fail .Internal("$prog took too long"),
+        ToolError.Unusable => fail .Internal("$prog cannot run"),
+    }
+}
+
+/// For a tool of another part. `_home` is always the working directory.
+pub fn run_tool(prog: str, args: [str], cwd: str, _home: str, timeout_ms: u64) -> Vec<u8> needs { curl.CurlFfi } fails { board.Failure } {
+    start_tool(prog, std.slice.to_vec(args), cwd, timeout_ms) catch { e => fail .Internal("$prog: $e") }
+}
+
+priv fn run_ffmpeg(args: Vec<str>, timeout_ms: u64) needs { curl.CurlFfi } fails { board.Failure } {
+    let all: Vec<str> = ["-nostdin", "-threads", "1", "-filter_threads", "1"]
+    all.append_cloned(args)
+    let _ = run_av("ffmpeg", all, timeout_ms)?
+}
+
+priv fn native_codec_allowed(spec: Format, codec: str) -> bool {
+    if spec.convert {
+        return false
+    }
+    match spec.muxer {
+        "mp4" => codec == "h264" || codec == "hevc" || codec == "av1" || codec == "vp9" || codec == "aac" || codec == "mp3" || codec == "opus",
+        "webm" => codec == "vp8" || codec == "vp9" || codec == "av1" || codec == "opus" || codec == "vorbis",
+        "ogg" => codec == "opus" || codec == "vorbis",
+        "mp3" => codec == "mp3",
+        _ => false,
+    }
+}
+
+@derive(std.Json)
+priv struct ProbeFormat {
+    duration: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ProbeDisposition {
+    attached_pic: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct ProbeStream {
+    codec_type: Option<str>,
+    codec_name: Option<str>,
+    width: Option<i64>,
+    height: Option<i64>,
+    disposition: Option<ProbeDisposition>,
+}
+
+@derive(std.Json)
+priv struct ProbeOutput {
+    format: Option<ProbeFormat>,
+    streams: Option<Vec<ProbeStream>>,
+}
+
+priv fn inspect_av(mut f: store.File, spec: Format, in_path: str) -> (bool, bool) needs { curl.CurlFfi } fails { board.Failure } {
+    let args = ffprobe_args(spec, in_path)
+    let raw = run_av("ffprobe", args, FFMPEG_TIMEOUT_MS)?
+    let text = std.text.from_utf8(raw) catch { _ => fail .Invalid(Error.Corrupt.message()) }
+    let info = std.json.decode<ProbeOutput>(text) catch { _ => fail .Invalid(Error.Corrupt.message()) }
+    f.codec = ""
+    f.has_audio = false
+    let has_video = false
+    let needs_convert = spec.convert
+    if info.streams is .Some(streams) {
+        for s in streams {
+            let stype = s.codec_type ?? ""
+            let is_cover = if s.disposition is .Some(d) { (d.attached_pic ?? 0) != 0 } else { false }
+            let is_video = stype == "video" && !is_cover
+            let is_audio = stype == "audio"
+            if !is_video && !is_audio {
+                continue
+            }
+            let cname = match s.codec_name {
+                .Some(c) => c.clone(),
+                .None => "",
+            }
+            if !spec.convert && !native_codec_allowed(spec, cname) {
+                needs_convert = true
+            }
+            if is_video && !has_video {
+                f.width = s.width ?? 0
+                f.height = s.height ?? 0
+                f.codec = cname.clone()
+                has_video = true
+            }
+            if is_audio {
+                f.has_audio = true
+                if !has_video && f.codec.is_empty() {
+                    f.codec = cname
+                }
+            }
+        }
+    }
+    if !has_video && !f.has_audio {
+        fail .Invalid(Error.Corrupt.message())
+    }
+    if f.width < 0 || f.height < 0 { fail .Invalid(Error.Corrupt.message()) }
+    if f.width > MAX_SIDE.to_i64() || f.height > MAX_SIDE.to_i64() || f.width * f.height > MAX_PIXELS.to_i64() {
+        fail .Invalid(Error.Dimensions.message())
+    }
+    if !has_video {
+        f.kind = "audio"
+    }
+    if info.format is .Some(fmt) {
+        if fmt.duration is .Some(dur_s) {
+            if (try std.num.parse_f64(dur_s)) is .Ok(sec) {
+                // A longer or endless duration is a lie of the file and does not fit a number.
+                if sec > 0.0 && sec < 1.0e9 {
+                    f.duration_ms = (sec * 1000.0).to_i64()
+                }
+            }
+        }
+    }
+    (has_video, needs_convert)
+}
+
+priv fn copy_av(mut f: store.File, spec: Format, in_path: str, out_path: str, poster_path: str, has_video: bool) needs { std.sys.Fs, curl.CurlFfi } fails { board.Failure } {
+    let args = ffmpeg_clean_input_args(spec, in_path)
+    args.push("-map")
+    args.push("0:V:0?")
+    args.push("-map")
+    args.push("0:a:0?")
+    args.push("-c")
+    args.push("copy")
+    if spec.muxer == "mp4" {
+        args.push("-movflags")
+        args.push("+faststart")
+    }
+    args.push("-f")
+    args.push(spec.muxer.clone())
+    args.push("-y")
+    args.push(out_path.clone())
+    run_ffmpeg(args, FFMPEG_TIMEOUT_MS)?
+    if has_video {
+        make_poster(mut f, spec, out_path, poster_path)?
+    }
+}
+
+priv fn format_two_decimals(x: f64) -> str {
+    let hundredths = (x * 100.0).to_i64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${whole}.${pad}${frac}"
+}
+
+priv fn make_poster(mut f: store.File, spec: Format, in_path: str, poster_path: str) needs { std.sys.Fs, curl.CurlFfi } fails { board.Failure } {
+    let at_raw = f.duration_ms.to_f64() / 10_000.0
+    let at = if at_raw > 3.0 { 3.0 } else if at_raw < 0.0 { 0.0 } else { at_raw }
+    let args: Vec<str> = ["-ss", format_two_decimals(at)]
+    for a in ffmpeg_input_args(spec, in_path) {
+        args.push(a.clone())
+    }
+    args.push("-frames:v")
+    args.push("1")
+    args.push("-vf")
+    args.push("scale=w='min(400,iw)':h='min(400,ih)':force_original_aspect_ratio=decrease")
+    args.push("-c:v")
+    args.push("mjpeg")
+    args.push("-pix_fmt")
+    args.push("yuvj420p")
+    args.push("-strict")
+    args.push("unofficial")
+    args.push("-q:v")
+    args.push("4")
+    args.push("-f")
+    args.push("image2")
+    args.push("-update")
+    args.push("1")
+    args.push("-y")
+    args.push(poster_path.clone())
+    run_ffmpeg(args, FFMPEG_TIMEOUT_MS)?
+    let poster = std.sys.Fs.read(poster_path) catch { _ => fail .Invalid(Error.Corrupt.message()) }
+    let hdr = image.inspect(poster.view_of(), image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .Invalid(Error.Corrupt.message()) }
+    f.thumb_ext = "jpg"
+    f.thumb_width = hdr.w.to_i64()
+    f.thumb_height = hdr.h.to_i64()
+    if (f.thumb_width > f.thumb_height) != (f.width > f.height) && f.thumb_width != f.thumb_height {
+        let tmp = f.width
+        f.width = f.height
+        f.height = tmp
+    }
+}
+
+priv fn transcode_av(mut f: store.File, spec: Format, in_path: str, out_path: str, poster_path: str, max_side: u64, rotate: i64) needs { std.sys.Fs, curl.CurlFfi } fails { board.Failure } {
+    if encode_mp4(mut f, spec, in_path, out_path, max_side, rotate)? {
+        make_poster(mut f, mp4_format(), out_path, poster_path)?
+    }
+}
+
+/// Returns whether the new file has a video stream.
+priv fn encode_mp4(mut f: store.File, spec: Format, in_path: str, out_path: str, max_side: u64, rotate: i64) -> bool needs { curl.CurlFfi } fails { board.Failure } {
+    let args = ffmpeg_clean_input_args(spec, in_path)
+    if f.kind == "video" {
+        let filters: Vec<str> = []
+        match rotate {
+            90 => filters.push("transpose=1"),
+            180 => {
+                filters.push("transpose=1")
+                filters.push("transpose=1")
+            },
+            270 => filters.push("transpose=2"),
+            _ => (),
+        }
+        let fit = if max_side > 0 {
+            "scale=w='min(${max_side},iw)':h='min(${max_side},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        } else {
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        }
+        filters.push(fit)
+        args.push("-map")
+        args.push("0:V:0")
+        args.push("-map")
+        args.push("0:a:0?")
+        args.push("-vf")
+        args.push(std.text.join(filters, ","))
+        args.push("-c:v")
+        args.push("libx264")
+        args.push("-preset")
+        args.push("veryfast")
+        args.push("-crf")
+        args.push("26")
+        args.push("-pix_fmt")
+        args.push("yuv420p")
+        args.push("-threads")
+        args.push("2")
+    } else {
+        args.push("-vn")
+        args.push("-map")
+        args.push("0:a:0")
+    }
+    args.push("-c:a")
+    args.push("aac")
+    args.push("-b:a")
+    args.push("128k")
+    args.push("-movflags")
+    args.push("+faststart")
+    args.push("-f")
+    args.push("mp4")
+    args.push("-y")
+    args.push(out_path.clone())
+    run_ffmpeg(args, ENCODE_TIMEOUT_MS)?
+    f.ext = "mp4"
+    let (has_video, _) = inspect_av(mut f, mp4_format(), out_path)?
+    has_video
+}
+
+/// Validates a video URL and rotation without downloading anything.
+pub fn check_video_url(raw: str, rotate: i64) fails { board.Failure } {
+    if !valid_rotation(rotate) {
+        fail .Invalid("Video rotation must be 0, 90, 180 or 270 degrees.")
+    }
+    let _ = parse_video_url(raw)?
+}
+
+priv fn is_bad_video_url() -> board.Failure {
+    board.Failure.Invalid("Only TikTok, YouTube Shorts and X links are supported.")
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        pos += d.len
+        n += 1
+    }
+    n
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_youtube_id(s: str) -> bool {
+    if s.len() != 11 {
+        return false
+    }
+    for i in 0..11 {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != '_' && b != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        if !is_ascii_digit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_id_chars(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != '_' && b != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_tiktok_handle(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != '@' {
+        return false
+    }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            b.push_byte(c + 32)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    std.text.from_utf8(b.into_vec()) catch { _ => s.clone() }
+}
+
+/// Parses and canonicalizes TikTok, YouTube Shorts, and X/Twitter video links.
+pub fn parse_video_url(raw_in: str) -> VideoUrl fails { board.Failure } {
+    let raw = raw_in.trim()
+    if raw.is_empty() || char_count(raw) > MAX_VIDEO_URL {
+        fail is_bad_video_url()
+    }
+    let scheme_end = (try raw.find("://")).ok() ?? fail is_bad_video_url()
+    let scheme = to_ascii_lower(raw[0..scheme_end].clone())
+    if scheme != "http" && scheme != "https" {
+        fail is_bad_video_url()
+    }
+    let rest = raw[scheme_end + 3..raw.len()].clone()
+    let auth_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+    }
+    let authority = rest[0..auth_end].clone()
+    // Reject userinfo (@) and explicit ports (:).
+    if authority.contains("@") || authority.contains(":") || authority.is_empty() {
+        fail is_bad_video_url()
+    }
+    let host = to_ascii_lower(authority)
+    let after_auth = rest[auth_end..rest.len()].clone()
+    let path_end = after_auth.len()
+    for i in 0..after_auth.len() {
+        let b = after_auth.byte(i)
+        if b == '?' || b == '#' {
+            path_end = i
+            break
+        }
+    }
+    let path_raw = after_auth[0..path_end].clone()
+    let path = if path_raw.ends_with("/") { path_raw[0..path_raw.len() - 1].clone() } else { path_raw }
+
+    if host == "tiktok.com" || host == "www.tiktok.com" || host == "m.tiktok.com" {
+        let segs = path.split("/")
+        if segs.len() == 4 && segs[0].is_empty() && is_tiktok_handle(segs[1]) && segs[2] == "video" && is_digits(segs[3]) {
+            return VideoUrl { canonical_url: "https://www.tiktok.com$path", host: "www.tiktok.com", name: "tiktok_${segs[3]}.mp4" }
+        }
+        if segs.len() == 3 && segs[0].is_empty() && segs[1] == "v" && is_digits(segs[2]) {
+            return VideoUrl { canonical_url: "https://www.tiktok.com$path", host: "www.tiktok.com", name: "tiktok_${segs[2]}.mp4" }
+        }
+        if segs.len() == 3 && segs[0].is_empty() && segs[1] == "t" && is_id_chars(segs[2]) {
+            return VideoUrl { canonical_url: "https://www.tiktok.com$path", host: "www.tiktok.com", name: "tiktok_${segs[2]}.mp4" }
+        }
+        fail is_bad_video_url()
+    }
+    if host == "vm.tiktok.com" || host == "vt.tiktok.com" {
+        let segs = path.split("/")
+        if segs.len() == 2 && segs[0].is_empty() && is_id_chars(segs[1]) {
+            return VideoUrl { canonical_url: "https://$host$path/", host, name: "tiktok_${segs[1]}.mp4" }
+        }
+        fail is_bad_video_url()
+    }
+    if host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" {
+        let segs = path.split("/")
+        if segs.len() == 3 && segs[0].is_empty() && segs[1] == "shorts" && is_youtube_id(segs[2]) {
+            return VideoUrl { canonical_url: "https://www.youtube.com/shorts/${segs[2]}", host: "www.youtube.com", name: "shorts_${segs[2]}.mp4" }
+        }
+        fail is_bad_video_url()
+    }
+    if host == "youtu.be" {
+        let segs = path.split("/")
+        if segs.len() == 2 && segs[0].is_empty() && is_youtube_id(segs[1]) {
+            return VideoUrl { canonical_url: "https://youtu.be/${segs[1]}", host: "youtu.be", name: "youtube_${segs[1]}.mp4" }
+        }
+        fail is_bad_video_url()
+    }
+    if host == "x.com" || host == "www.x.com" || host == "mobile.x.com"
+        || host == "twitter.com" || host == "www.twitter.com" || host == "mobile.twitter.com" {
+        let segs = path.split("/")
+        // /<user>/[web/]status/<id>[/(photo|video)/<n>]
+        let at: u64 = if segs.len() > 2 && segs[2] == "web" { 3 } else { 2 }
+        let plain = segs.len() == at + 2
+        let framed = segs.len() == at + 4 && (segs[at + 2] == "photo" || segs[at + 2] == "video") && is_digits(segs[at + 3])
+        if (plain || framed) && segs[0].is_empty() && is_id_chars(segs[1]) && !segs[1].contains("-")
+            && (segs[at] == "status" || segs[at] == "statuses") && is_digits(segs[at + 1]) {
+            return VideoUrl { canonical_url: "https://x.com/i/status/${segs[at + 1]}", host: "x.com", name: "x_${segs[at + 1]}.mp4" }
+        }
+        fail is_bad_video_url()
+    }
+    fail is_bad_video_url()
+}
+
+priv fn stage_from_url(
+    root: str,
+    gate: Gate,
+    raw_url: str,
+    rotate: i64,
+    settings: store.Settings,
+    until: u64,
+) -> Staged needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, curl.CurlFfi } fails { board.Failure } {
+    if !valid_rotation(rotate) {
+        fail .Invalid("Video rotation must be 0, 90, 180 or 270 degrees.")
+    }
+    let parsed = parse_video_url(raw_url)?
+    if !gate.downloads.try_acquire_one() { fail .Busy }
+    defer gate.downloads.release(1)
+
+    if !is_public_host(parsed.host) {
+        fail .Invalid("The server does not download files from this address.")
+    }
+    let seq = next_seq(gate)
+    let dl_dir = std.path.join(std.path.join(root, "tmp"), "dl-$seq")
+    std.sys.Fs.make_dir_all(dl_dir) catch { _ => fail .Internal("dl mkdir") }
+    defer {
+        drop_tree(dl_dir)
+    }
+
+    let max_mb = std.num.max(settings.max_file_mb, 1)
+    let args = ytdlp_args(dl_dir, parsed.canonical_url, max_mb.to_u64())
+    let _ = start_tool("yt-dlp", args, dl_dir, DOWNLOAD_TIMEOUT_MS) catch {
+        ToolError.Missing => fail .Invalid("The server is not set up to download from links."),
+        ToolError.TimedOut => fail .Invalid("The video took too long to download."),
+        e => {
+            log_warning("yt-dlp download failed for ${parsed.host}", "$e")
+            fail .Invalid("Could not download the video from the link.")
+        },
+    }
+    let found = find_downloaded_file(dl_dir) ?? fail .Invalid("Could not download the video from the link.")
+    let info = std.sys.Fs.stat(found) catch { _ => fail .Invalid("Could not download the video from the link.") }
+    // A symlink of the downloader could point at any file of the server.
+    if !(info.kind is .File) || info.len == 0 { fail .Invalid("Could not download the video from the link.") }
+    if info.len > max_mb.to_u64() * 1_048_576 {
+        fail .Limit { format: "The file is larger than %d MB.", values: [max_mb] }
+    }
+    stage_source(root, gate, parsed.name, [], found, rotate, settings, until)?
+}
+
+/// Asks in another process, because a lookup inside this one has no time limit.
+priv fn is_public_host(host: str) -> bool needs { curl.CurlFfi } {
+    let out = start_tool("getent", ["ahosts", host.clone()], "", DNS_TIMEOUT_MS) catch { _ => return false }
+    let lines = std.text.from_utf8_lossy(out.view_of()).trim().split("\n")
+    std.slice.all(lines, { line => curl.is_public_ip(line.split(" ")[0]) })
+}
+
+priv fn find_downloaded_file(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let exts: [str; 4] = [".mp4", ".webm", ".mkv", ".mov"]
+    for ext in exts {
+        let p = std.path.join(dir, "video$ext")
+        if (std.sys.Fs.exists(p) catch { _ => false }) {
+            return .Some(p)
+        }
+    }
+    let entries = std.sys.Fs.list(dir) catch { _ => return .None }
+    for e in entries {
+        if !(e.kind is .Dir) {
+            return .Some(std.path.join(dir, e.name))
+        }
+    }
+    .None
+}

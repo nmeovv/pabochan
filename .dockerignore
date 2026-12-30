@@ -3,7 +3,6 @@
 data
 .env
 *.md
-*_templ.go
 compose.yaml
 backups
 **/node_modules

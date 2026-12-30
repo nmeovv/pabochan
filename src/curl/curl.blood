@@ -1,0 +1,237 @@
+/// The http.Client of the board over libcurl, which brings TLS 1.2 and 1.3 with the certificates of the system.
+namespace curl
+
+pub shareable extern service CurlFfi {
+    fn request(
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        files: [u8],
+        save_to: [u8],
+        connect_ms: u64,
+        headers_ms: u64,
+        idle_ms: u64,
+        total_ms: u64,
+        max_body: u64,
+        public_only: i32,
+        mut status: i32,
+        mut reply: u64,
+        mut headers_len: u64,
+        mut body_len: u64,
+    ) -> i32 = "pabochan_curl_request"
+    fn take(reply: u64, mut headers: [u8], mut body: [u8]) = "pabochan_curl_take"
+    fn is_public_ip(ip: [u8]) -> i32 = "pabochan_curl_is_public_ip"
+    /// `args` holds the program and its arguments, each ended by a NUL. Below zero it did not end by itself.
+    fn run_tool(args: [u8], cwd: [u8], timeout_ms: u64, mut out: [u8], mut out_len: u64, mut err: [u8], mut err_len: u64) -> i32 = "pabochan_run_tool"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Refuses private and special addresses when the socket is opened and ignores proxies.
+    pub block_private: bool = false,
+    /// An upper limit over the one of each request.
+    pub max_body_bytes: u64 = std.u64.MAX,
+}
+
+pub fn Options.public_only() -> Options {
+    Options { block_private: true }
+}
+
+/// Whether `ip` is an address of the public internet. Anything else, also a host name, is not.
+pub fn is_public_ip(ip: str) -> bool needs { CurlFfi } {
+    CurlFfi.is_public_ip(ip) == 1
+}
+
+/// The address without its query, its password and the Telegram bot token, fit for a log.
+pub fn redact_url(raw: str) -> str {
+    let end = std.text.find_byte_from(raw, 0, { b => b == '?' || b == '#' }) ?? raw.len()
+    let parts = raw[0..end].clone().split("/")
+    for i in 0..parts.len() {
+        if (try parts[i].rfind("@")) is .Ok(at) {
+            parts[i] = parts[i][at + 1..parts[i].len()].clone()
+        }
+        // The host may start with "bot" too, but a token holds a colon, sent plain or as %3A.
+        if parts[i].starts_with("bot") && (parts[i].contains(":") || parts[i].contains("%")) && (i != 2 || !raw.contains("://")) {
+            parts[i] = "bot[redacted]"
+        }
+    }
+    std.text.join(parts, "/")
+}
+
+/// A file on disk that goes into a request body in front of the byte `at` of the text.
+pub struct BodyFile {
+    pub at: u64,
+    pub path: str,
+}
+
+/// Saves the reply body to the new file `path` without holding it in memory. The caller removes the file, also after a bad status.
+pub fn download(options: Options, req: http.ClientRequest, path: str) -> u16 needs { CurlFfi } fails { http.ClientError } {
+    send(options, req, [], path)?.status
+}
+
+/// Sends `files`, in the order of their places, together with the body of `req` without holding them in memory.
+pub fn upload(options: Options, req: http.ClientRequest, files: [BodyFile]) -> http.ClientResponse needs { CurlFfi } fails { http.ClientError } {
+    send(options, req, files, "")?
+}
+
+/// The unread rest of a reply.
+priv struct Body {
+    data: Vec<u8>,
+    at: u64 = 0,
+}
+
+priv struct Bodies {
+    open: Map<u32, Body>,
+    last: u32 = 0,
+}
+
+pub layer Client(options: Options): http.Client needs { CurlFfi } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+    let bodies: std.sync.Mutex<Bodies> = std.sync.Mutex.new(Bodies { open: Map.new() })
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = send(options, req, [], "")?
+        let data = move reply.body
+        let slot = bodies.with(|mut b: Bodies| -> u32 {
+            b.last = b.last.wrapping_add(1)
+            b.open.insert(b.last, Body { data: move data })
+            b.last
+        })
+        http.OpenedResponse.new(reply.status, move reply.headers, http.BodyHandle.mint(cap, slot, 0))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let (slot, _) = http.BodyHandle.parts(cap, handle) ?? fail closed_body()
+        let chunk = bodies.with(|mut b: Bodies| -> Option<http.ClientBodyChunk> {
+            let body = b.open.remove(slot) ?? return .None
+            let rest = body.data.len() - body.at
+            let end = body.at + (if max_bytes == 0 { rest } else { std.num.min(max_bytes, rest) })
+            let data = body.data.slice(body.at, end)
+            let done = end == body.data.len()
+            body.at = end
+            b.open.insert(slot, move body)
+            .Some(http.ClientBodyChunk { data: move data, done })
+        })
+        chunk ?? fail closed_body()
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let (slot, _) = http.BodyHandle.unpack(cap, move handle) ?? fail closed_body()
+        let _ = bodies.with(|mut b: Bodies| b.open.remove(slot))
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], _max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let out: Vec<Result<http.ClientResponse, http.ClientError>> = Vec.with_capacity(reqs.len())
+        for req in reqs {
+            out.push(try send(options, req, [], ""))
+        }
+        out
+    }
+}
+
+priv fn closed_body() -> http.ClientError {
+    .Request { method: .Get, url: "", kind: .BodyRead { detail: "the reply is closed" } }
+}
+
+priv fn header_lines(req: http.ClientRequest) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for h in req.headers.entries() {
+        out.push_str(h.name)
+        out.push_str(": ")
+        out.push_bytes(h.value.view_of())
+        out.push_byte('\n')
+    }
+    if !req.headers.contains("Content-Type") && req.body.default_content_type() is .Some(kind) {
+        out.push_str("Content-Type: $kind\n")
+    }
+    out.into_vec()
+}
+
+priv fn parse_headers(raw: [u8]) -> http.ClientHeaders {
+    let out = http.ClientHeaders.new()
+    for line in std.text.lines(std.text.from_utf8_lossy(raw)) {
+        // The status line and the closing empty line have no name.
+        if (try std.text.split_once(line, ":")) is .Ok(pair) {
+            let _ = try out.append(pair.before, pair.after.trim())
+        }
+    }
+    out
+}
+
+priv fn send(options: Options, req: http.ClientRequest, files: [BodyFile], save_to: str) -> http.ClientResponse needs { CurlFfi } fails { http.ClientError } {
+    let url = redact_url(req.url)
+    let scheme = std.text.ascii_lower_str(req.url[0..((try req.url.find("://")).ok() ?? 0)].clone())
+    if scheme != "http" && scheme != "https" {
+        fail .Request { method: req.method, url, kind: .InvalidUrl { detail: "only http and https are allowed" } }
+    }
+    let text: Vec<u8> = match req.body {
+        .Text { data } | .Json { data } => std.bytes.of_str(data),
+        _ => [],
+    }
+    let body = if req.body is .Bytes { data } { data.view_of() } else { text.view_of() }
+    let list = std.bytes.Bytes.new()
+    for f in files {
+        list.push_str("${f.at} ${f.path}")
+        list.push_byte(0)
+    }
+    let status: i32 = 0
+    let reply: u64 = 0
+    let headers_len: u64 = 0
+    let body_len: u64 = 0
+    let rc = CurlFfi.request(
+        method_name(req.method), req.url, header_lines(req).view_of(), body, list.view_of(), save_to,
+        req.timeout.connect_ms, req.timeout.headers_ms, req.timeout.idle_ms, req.timeout.total_ms,
+        std.num.min(req.max_response_bytes, options.max_body_bytes), if options.block_private { 1 } else { 0 },
+        mut status, mut reply, mut headers_len, mut body_len,
+    )
+    if rc != 0 {
+        fail .Request { method: req.method, url, kind: request_error(rc) }
+    }
+    let raw_headers = Vec.filled<u8>(headers_len, 0)
+    let data = Vec.filled<u8>(body_len, 0)
+    CurlFfi.take(reply, mut raw_headers.items.slice_mut(0, headers_len), mut data.items.slice_mut(0, body_len))
+    http.ClientResponse {
+        status: status.to_u16(),
+        headers: parse_headers(raw_headers.view_of()),
+        body: move data,
+        method: req.method,
+        url,
+    }
+}
+
+priv fn method_name(m: http.Method) -> str {
+    match m {
+        .Get => "GET",
+        .Head => "HEAD",
+        .Post => "POST",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Patch => "PATCH",
+        .Options => "OPTIONS",
+        .Connect => "CONNECT",
+        .Trace => "TRACE",
+        .Query => "QUERY",
+    }
+}
+
+/// Codes below zero are from curl_ffi.c, the others from libcurl.
+priv fn request_error(rc: i32) -> http.RequestError {
+    match rc {
+        -1 => .Transport { detail: "libcurl.so.4 is missing" },
+        -2 => .InvalidUrl { detail: "libcurl does not accept the request" },
+        -3 => .PrivateAddress { host: "", addr: "" },
+        -4 => .BodyRead { detail: "the reply is larger than the limit" },
+        -5 => .Timeout { phase: .Header },
+        -6 => .Timeout { phase: .Idle },
+        -7 => .Transport { detail: "a file on disk could not be read or written" },
+        3 => .InvalidUrl { detail: "malformed address" },
+        6 => .Dns { host: "", detail: "no address found" },
+        7 => .Connect { detail: "no connection" },
+        28 => .Timeout { phase: .Total },
+        35 => .Tls { kind: .Handshake, detail: "" },
+        60 => .Tls { kind: .BadCert, detail: "" },
+        77 => .Tls { kind: .UnknownCa, detail: "the certificates of the system are missing" },
+        _ => .Transport { detail: "libcurl error $rc" },
+    }
+}

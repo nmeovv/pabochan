@@ -1,0 +1,484 @@
+/// HTML page handlers, shared `Page` frame, and asset URLs.
+namespace pages
+
+/// Static site metadata attached to every rendered page.
+pub struct SiteInfo {
+    pub name: str,
+    pub origin: str,
+    pub timezone: str,
+    pub css_url: str,
+    pub js_url: str,
+    pub icon_url: str,
+}
+
+/// Builds `SiteInfo` with versioned CSS, icon, and script URLs.
+pub fn make_site_info(name: str, origin: str, timezone: str) -> SiteInfo needs { web.Site } {
+    let files = web.Site.assets()
+    SiteInfo {
+        name: name.clone(),
+        origin: origin.clone(),
+        timezone: timezone.clone(),
+        css_url: files.css_url,
+        js_url: files.js_url,
+        icon_url: files.icon_url,
+    }
+}
+
+pub struct Form {
+    pub board: store.Board,
+    pub thread_id: i64,
+    pub subject: str,
+    pub name: str,
+    pub names: bool,
+    pub icon: str,
+    pub icons: bool,
+    pub sticker: str,
+    pub stickers: bool,
+    pub body: str,
+    pub sage: bool,
+    pub captcha_id: str,
+    pub need_captcha: bool,
+    pub stamp: str,
+    pub is_staff: bool,
+    pub files: bool,
+    pub audio_video: bool,
+    pub url_uploads: bool,
+    pub polls: bool,
+    pub video_url: str,
+    pub video_rotate: i64,
+    pub max_file_mb: i64,
+    pub error: str,
+}
+
+pub struct Page {
+    pub name: str,
+    pub base_url: str,
+    pub css_url: str,
+    pub js_url: str,
+    pub icon_url: str,
+    pub lang: markup.Lang,
+    pub theme: str,
+    pub title: str,
+    pub description: str,
+    pub image: str,
+    pub accent: str,
+    pub current: str,
+    pub thread_id: i64,
+    pub players: bool,
+    pub youtube_nocookie: bool,
+    pub search_enabled: bool,
+    pub chat_feed: bool,
+    pub releases: bool,
+    pub live: bool,
+    pub reactions: bool,
+    pub rooms: bool,
+    pub framed: bool,
+    pub staff: Option<board.Staff>,
+    pub watched: Vec<store.RoomCard>,
+    pub boards: Vec<store.Board>,
+}
+
+/// Rooms with viewers now, for the header and the home page.
+fn watched_cards() -> Vec<store.RoomCard> needs { rooms.Service } {
+    let cards: Vec<store.RoomCard> = []
+    for w in web.watched_rooms(rooms.Service.all()) {
+        cards.push(store.RoomCard { id: w.id, name: w.name.clone(), host: w.host.clone(), host_trip: w.host_trip.clone(), shared: w.shared, viewers: w.viewers, playing_id: w.playing_id, video: w.video.clone(), title: w.title.clone(), paused: w.paused })
+    }
+    cards
+}
+
+/// Builds the shared `view.Page` frame for any HTML page.
+pub fn build_page(v: web.Visitor, title: str, site: SiteInfo, s: store.Settings, move boards: Vec<store.Board>, move watched: Vec<store.RoomCard>) -> Page {
+    Page {
+        name: site.name.clone(),
+        base_url: site.origin.clone(),
+        css_url: site.css_url.clone(),
+        js_url: site.js_url.clone(),
+        icon_url: site.icon_url.clone(),
+        lang: v.lang,
+        theme: v.theme.clone(),
+        title: title.clone(),
+        description: "",
+        image: "",
+        accent: "",
+        current: "",
+        thread_id: 0,
+        players: s.players,
+        youtube_nocookie: s.youtube_nocookie,
+        search_enabled: s.search,
+        chat_feed: s.chat_feed,
+        releases: s.releases,
+        live: false,
+        reactions: false,
+        rooms: s.rooms,
+        framed: v.framed,
+        staff: v.staff.clone(),
+        watched: if s.rooms { watched } else { [] },
+        boards: boards,
+    }
+}
+
+fn all_boards_entry() -> store.Board {
+    store.Board {
+        slug: "all",
+        title: "All boards",
+        description: "",
+        position: 0,
+        accent: "silver",
+        bump_limit: 500,
+        thread_limit: 100,
+        max_files: 0,
+        nsfw: false,
+        read_only: true,
+        staff_only: false,
+    }
+}
+
+fn rooms_board_entry() -> store.Board {
+    store.Board {
+        slug: "rooms",
+        title: "Rooms",
+        description: "Watch YouTube together and chat",
+        position: 0,
+        accent: "violet",
+        bump_limit: 5000,
+        thread_limit: 200,
+        max_files: 5,
+        nsfw: false,
+        read_only: false,
+        staff_only: false,
+    }
+}
+
+fn empty_form(b: store.Board) -> Form {
+    Form {
+        board: b.clone(),
+        thread_id: 0,
+        subject: "",
+        name: "",
+        names: false,
+        icon: "",
+        icons: false,
+        sticker: "",
+        stickers: false,
+        body: "",
+        sage: false,
+        captcha_id: "",
+        need_captcha: false,
+        stamp: "",
+        is_staff: false,
+        files: false,
+        audio_video: false,
+        url_uploads: false,
+        polls: false,
+        video_url: "",
+        video_rotate: 0,
+        max_file_mb: 40,
+        error: "",
+    }
+}
+
+pub fn make_form(b: store.Board, thread_id: i64, s: store.Settings, reply_id: i64, is_staff: bool, captcha_id: str, stamp: str) -> Form {
+    let body = ""
+    if reply_id > 0 {
+        body.push(">>")
+        std.text.push_i64(mut body, reply_id)
+        body.push("\n")
+    }
+    Form {
+        board: b.clone(),
+        thread_id: thread_id,
+        subject: "",
+        name: "",
+        names: s.names,
+        icon: "",
+        icons: s.icons,
+        sticker: "",
+        stickers: s.stickers && !s.sticker_pack.is_empty(),
+        body: body,
+        sage: false,
+        captcha_id: captcha_id.clone(),
+        need_captcha: !captcha_id.is_empty(),
+        stamp: stamp.clone(),
+        is_staff: is_staff,
+        files: s.uploads && b.max_files > 0,
+        audio_video: s.audio_video,
+        url_uploads: s.url_uploads && s.uploads && s.audio_video && b.max_files > 0,
+        polls: s.polls,
+        video_url: "",
+        video_rotate: 0,
+        max_file_mb: s.max_file_mb,
+        error: "",
+    }
+}
+
+/// Wraps rendered HTML in a UTF-8 response with standard headers.
+pub fn html_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("text/html; charset=utf-8")
+        .with_added_header("X-Content-Type-Options", "nosniff")
+        .with_added_header("Referrer-Policy", "same-origin")
+        .with_added_header("Cache-Control", "private, no-cache")
+}
+
+/// Renders a standard message/error page response.
+pub fn render_message_page(status: u16, p: Page, heading: str, text: str) -> http.Response {
+    html_response(status, render_message(p, heading, text))
+}
+
+fn redirect_response(status: u16, location: str) -> http.Response {
+    let label = if status == 301 { "Moved Permanently" } else { "See Other" }
+    let escaped = markup.escape_html(location)
+    let body = "<a href=\"${escaped}\">${label}</a>.\n\n"
+    http.Response.text(status, move body)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Location", location)
+}
+
+fn not_found(base: Page) -> http.Response {
+    let p = base
+    p.title = tr(p.lang, "Not found")
+    render_message_page(404, p, "Not found", "This page does not exist. The thread may have been deleted.")
+}
+
+fn parse_i64_opt(s: str) -> Option<i64> {
+    if s.is_empty() { return .None }
+    let v = std.num.parse_i64(s) catch { _ => return .None }
+    .Some(v)
+}
+
+fn query_str(req: http.Request) -> str {
+    std.text.from_utf8_slice(req.query()) catch { _ => "" }
+}
+
+fn parse_pairs(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in raw.split("&") {
+        if part.is_empty() || part.contains(";") || !markup.valid_percent_escapes(part) { continue }
+        let eq = part.find("=") catch { _ => part.len() }
+        let .Some(key) = markup.unescape_component(part[0..eq], true) else { continue }
+        // Text that is not UTF-8 stays present and wrong: every reader refuses a zero byte.
+        let value = if eq == part.len() { "" } else { markup.unescape_component(part[eq + 1..part.len()], true) ?? "\0" }
+        out.push((key, value))
+    }
+    out
+}
+
+fn pair_get(pairs: [(str, str)], key: str) -> str {
+    for (k, v) in pairs {
+        if k == key { return v.clone() }
+    }
+    ""
+}
+
+fn pair_has(pairs: [(str, str)], key: str) -> bool {
+    for (k, _v) in pairs {
+        if k == key { return true }
+    }
+    false
+}
+
+fn find_eq(s: str) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == '=' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn query_param(raw: str, key: str) -> str {
+    pair_get(parse_pairs(raw).view_of(), key)
+}
+
+fn has_query_param(raw: str, key: str) -> bool {
+    pair_has(parse_pairs(raw).view_of(), key)
+}
+
+fn find_board_for(staff: Option<board.Staff>, boards: [store.Board], settings: store.Settings, slug: str) -> Option<store.Board> {
+    if slug == "all" {
+        return .Some(all_boards_entry())
+    }
+    if slug == "rooms" && settings.rooms {
+        return .Some(rooms_board_entry())
+    }
+    for b in boards {
+        if b.slug == slug && can_view_board_for(staff, b) {
+            return .Some(b.clone())
+        }
+    }
+    .None
+}
+
+fn can_post_in(staff: Option<board.Staff>, b: store.Board, settings: store.Settings) -> bool {
+    let role = board.role_on(staff, b.slug)
+    let rank = posts.role_rank(role)
+    let board_ok = !b.read_only || rank >= posts.role_rank(.Moderator)
+    board_ok && (settings.posting || rank >= posts.role_rank(.Janitor))
+}
+
+fn board_frame(move base: Page, b: store.Board) -> Page {
+    let p = base
+    p.title = "/${b.slug}/ ${b.title}"
+    p.accent = b.accent.clone()
+    p.current = b.slug.clone()
+    p.description = b.description.clone()
+    p
+}
+
+/// Handles `GET /`.
+pub fn web.home_page(v: web.Visitor, _req: http.Request) -> http.Response
+    needs { rooms.Service, web.Site, sql.Db, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    let cfg = web.Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let latest = store.catalog("all", 12, settings.mask_mentions)?
+    let upcoming: Vec<store.ReleaseRow> = []
+    let today = ""
+    if settings.releases && settings.releases_home {
+        let (rel, t) = store.next_releases(6)?
+        upcoming = rel
+        today = t
+    }
+    let site = make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let p = build_page(v, "", site, settings, move boards, watched_cards())
+    p.description = tr(p.lang, "Anonymous imageboard about K-pop and everything else")
+    html_response(200, render_home(p, latest.view_of(), upcoming.view_of(), today))
+}
+
+/// Handles `GET /{board}` (301 redirect to `/{board}/`).
+pub fn web.add_slash(v: web.Visitor, req: http.Request) -> http.Response
+    needs { sql.Db }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(slug) = req.param(0) else { fail board.Failure.NotFound }
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let b = find_board_for(v.staff, boards.view_of(), settings, slug) ?? fail board.Failure.NotFound
+    redirect_response(301, "/${b.slug}/")
+}
+
+/// Handles `GET /{board}/`.
+pub fn web.board_page(v: web.Visitor, req: http.Request) -> http.Response
+    needs { rooms.Service, web.Site, sql.Db, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    let cfg = web.Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let site = make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let base = build_page(v, "", site, settings, move boards, watched_cards())
+    let .Some(slug) = req.param(0) else { return not_found(base) }
+    let .Some(b) = find_board_for(v.staff, base.boards.view_of(), settings, slug) else { return not_found(base) }
+    let raw_q = query_str(req)
+    let page_q = query_param(raw_q, "page")
+    let number: i64 = if page_q.is_empty() {
+        1
+    } else {
+        let .Some(n) = parse_i64_opt(page_q) else { return not_found(base) }
+        n
+    }
+    let .Some(page) = store.board_page(b.slug, number, settings, cfg.timezone)? else { return not_found(base) }
+    let p = board_frame(move base, b)
+    p.reactions = settings.reactions
+    let can_post = b.slug != "all" && can_post_in(v.staff, b, settings)
+    let is_staff = posts.role_rank(board.role_on(v.staff, b.slug)) >= posts.role_rank(.Janitor)
+    let form = if can_post { make_form(b, 0, settings, 0, is_staff, "", "") } else { empty_form(b) }
+    html_response(200, render_board(p, b, page.number, page.total, page.threads.view_of(), can_post, form))
+}
+
+fn handle_catalog(v: web.Visitor, slug: str, move base: Page, settings: store.Settings) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(b) = find_board_for(v.staff, base.boards.view_of(), settings, slug) else { return not_found(base) }
+    let cards = store.catalog(b.slug, 200, settings.mask_mentions)?
+    let p = board_frame(move base, b)
+    html_response(200, render_catalog(p, b, cards.view_of()))
+}
+
+/// Handles `GET /{board}/{thread}` (also serves `/{board}/catalog` and `?post=` jumps).
+pub fn web.thread_page(v: web.Visitor, req: http.Request) -> http.Response
+    needs { rooms.Service, web.Site, sql.Db, std.sys.Fs }
+    fails { sql.Error, board.Failure }
+{
+    let cfg = web.Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let site = make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let base = build_page(v, "", site, settings, move boards, watched_cards())
+    let .Some(board_slug) = req.param(0) else { return not_found(base) }
+    let .Some(thread_param) = req.param(1) else { return not_found(base) }
+    if thread_param == "catalog" {
+        if board_slug == "rooms" {
+            return redirect_response(303, "/rooms/")
+        }
+        return handle_catalog(v, board_slug, move base, settings)?
+    }
+    let .Some(thread_id) = parse_i64_opt(thread_param) else { return not_found(base) }
+    if thread_id <= 0 {
+        return not_found(base)
+    }
+    let size = settings.thread_tail
+    let raw_q = query_str(req)
+    let pairs = parse_pairs(raw_q)
+    if pair_has(pairs.view_of(), "post") {
+        return handle_find_post(v, pairs.view_of(), thread_id, size, base, settings)?
+    }
+    let number: i64 = 0
+    if pair_has(pairs.view_of(), "page") {
+        let .Some(n) = parse_i64_opt(pair_get(pairs.view_of(), "page")) else { return not_found(base) }
+        if n < 1 { return not_found(base) }
+        number = n
+    }
+    let .Some(t) = store.thread_page(thread_id, number, size, settings, cfg.timezone)? else { return not_found(base) }
+    let .Some(b) = find_board_for(v.staff, base.boards.view_of(), settings, t.board) else { return not_found(base) }
+    if board_slug != b.slug {
+        return redirect_response(303, thread_page_path(b.slug, t.id, number))
+    }
+    let total_pages = store.thread_pages(t, size)
+    let p = base
+    p.title = "${t.subject} · /${b.slug}/"
+    p.thread_id = t.id
+    p.reactions = settings.reactions
+    p.accent = b.accent.clone()
+    p.current = b.slug.clone()
+    if !t.posts.is_empty() {
+        let op = t.posts[0]
+        p.description = markup.excerpt(op.body, 200)
+        if !b.nsfw && !op.files.is_empty() {
+            let f0 = op.files[0]
+            let tname = store.file_thumb_name(f0)
+            if !tname.is_empty() && !f0.spoiler {
+                p.image = "/thumb/${tname}"
+            }
+        }
+    }
+    let role = board.role_on(v.staff, b.slug)
+    let rank = posts.role_rank(role)
+    let can_post = can_post_in(v.staff, b, settings) && !t.archived && (!t.locked || rank >= posts.role_rank(.Moderator))
+    let reply_id = parse_i64_opt(pair_get(pairs.view_of(), "reply")) ?? 0
+    let is_staff = rank >= posts.role_rank(.Janitor)
+    let form = if can_post { make_form(b, t.id, settings, reply_id, is_staff, "", "") } else { empty_form(b) }
+    html_response(200, render_thread(p, b, t, number, size, total_pages, can_post, form, settings.live))
+}
+
+fn handle_find_post(v: web.Visitor, pairs: [(str, str)], thread_id: i64, size: i64, base: Page, settings: store.Settings) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(t) = store.thread_info(thread_id, settings.mask_mentions)? else { return not_found(base) }
+    if find_board_for(v.staff, base.boards.view_of(), settings, t.board).is_none() {
+        return not_found(base)
+    }
+    let .Some(post_id) = parse_i64_opt(pair_get(pairs, "post")) else { return not_found(base) }
+    match store.page_of(thread_id, post_id, size)? {
+        .Some(page_num) => {
+            let loc = thread_page_path(t.board, t.id, page_num)
+            loc.push("#p")
+            std.text.push_i64(mut loc, post_id)
+            redirect_response(303, loc)
+        }
+        .None => {
+            let loc = thread_page_path(t.board, t.id, 0)
+            loc.push("#content")
+            redirect_response(303, loc)
+        }
+    }
+}

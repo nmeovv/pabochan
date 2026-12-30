@@ -1,0 +1,21 @@
+/// Why a request could not be done. Database errors stay `sql.Error` beside it.
+namespace board
+
+@derive(Show)
+pub enum Failure {
+    /// A broken rule. The visitor sees this text, translated when `pages.tr` has it.
+    Invalid(str),
+    /// A broken rule with numbers, kept apart until the visitor's language is known.
+    Limit { format: str, values: Vec<i64> },
+    TooFast { seconds: i64 },
+    Banned { until_ms: i64, reason: str },
+    NotFound,
+    Forbidden,
+    CaptchaNeeded,
+    TooManyRequests,
+    Busy,
+    /// The same Telegram message or form came twice.
+    Duplicate,
+    /// Goes to the log only, so it must hold no address, token or password.
+    Internal(str),
+}

@@ -1,0 +1,554 @@
+/// URL validation, parsing, and media preview.
+namespace markup
+
+/// Media preview metadata extracted from a validated link.
+pub struct Preview {
+    pub kind: str,
+    pub id: str,
+    pub telegram: bool,
+}
+
+priv struct ParsedUrl {
+    scheme: str,
+    has_user: bool,
+    host: str,
+    hostname: str,
+    port: str,
+    path: str,
+    raw_query: str,
+}
+
+priv fn hex_val(b: u8) -> i64 {
+    let zero: u8 = '0'
+    let a: u8 = 'a'
+    let upper_a: u8 = 'A'
+    if b >= '0' && b <= '9' {
+        return (b - zero).to_i64()
+    }
+    if b >= 'a' && b <= 'f' {
+        return (b - a).to_i64() + 10
+    }
+    if b >= 'A' && b <= 'F' {
+        return (b - upper_a).to_i64() + 10
+    }
+    -1
+}
+
+priv fn is_ascii_ctl(b: u8) -> bool {
+    b < 32 || b == 127
+}
+
+priv fn has_ascii_ctl(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if is_ascii_ctl(s.byte(i)) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn all_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn valid_percent_escapes(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == '%' {
+            if i + 2 >= n || hex_val(s.byte(i + 1)) < 0 || hex_val(s.byte(i + 2)) < 0 {
+                return false
+            }
+            i += 3
+        } else {
+            i += 1
+        }
+    }
+    true
+}
+
+pub fn unescape_component(s: str, plus_is_space: bool) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 2 >= n {
+                return .None
+            }
+            let hi = hex_val(s.byte(i + 1))
+            let lo = hex_val(s.byte(i + 2))
+            if hi < 0 || lo < 0 {
+                return .None
+            }
+            out.push_byte(((hi << 4) | lo).to_u8())
+            i += 3
+        } else if plus_is_space && b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    .Some(out.to_str() catch { std.Malformed { .. } => return .None })
+}
+
+// Validates bracketed IPv6 literals, host escapes, and numeric ports.
+priv fn split_host_port(raw_host: str) -> Option<(str, str)> {
+    let n = raw_host.len()
+    if n == 0 {
+        return .Some(("", ""))
+    }
+    if raw_host.byte(0) == '[' {
+        let close = raw_host.find("]") catch { NotFound => return .None }
+        if close <= 1 {
+            return .None
+        }
+        let inner = raw_host[1..close].clone()
+        // Validate IPv6 zone escape if `%25` is present; reject other raw `%` escapes.
+        if inner.contains("%") {
+            let zone_at = inner.find("%25") catch { NotFound => return .None }
+            if !valid_percent_escapes(inner[0..zone_at]) {
+                return .None
+            }
+        }
+        let rest = raw_host[close + 1..n].clone()
+        if !rest.is_empty() {
+            if rest.byte(0) != ':' {
+                return .None
+            }
+            let port = rest[1..rest.len()].clone()
+            if !port.is_empty() && !all_ascii_digits(port) {
+                return .None
+            }
+            return .Some((move inner, move port))
+        }
+        return .Some((move inner, ""))
+    }
+    let colon = raw_host.find(":") catch { NotFound => n }
+    if colon < n {
+        // Reject unbracketed IPv6 or extra colons.
+        let rest = raw_host[colon + 1..n].clone()
+        if rest.contains(":") {
+            return .None
+        }
+        if !rest.is_empty() && !all_ascii_digits(rest) {
+            return .None
+        }
+        let hostname = raw_host[0..colon].clone()
+        if hostname.contains("[") || hostname.contains("]") || !valid_percent_escapes(hostname) {
+            return .None
+        }
+        if hostname.contains(" ") {
+            return .None
+        }
+        return .Some((move hostname, move rest))
+    }
+    if raw_host.contains("[") || raw_host.contains("]") || !valid_percent_escapes(raw_host) {
+        return .None
+    }
+    if raw_host.contains(" ") {
+        return .None
+    }
+    .Some((raw_host.clone(), ""))
+}
+
+priv fn parse_url(raw: str) -> Option<ParsedUrl> {
+    if raw.is_empty() || has_ascii_ctl(raw) {
+        return .None
+    }
+    let scheme_len: u64 = 0
+    let scheme = ""
+    if raw.starts_with("https://") {
+        scheme_len = 8
+        scheme = "https"
+    } else if raw.starts_with("http://") {
+        scheme_len = 7
+        scheme = "http"
+    } else {
+        return .None
+    }
+    let n = raw.len()
+    // The fragment goes first, it may hold any other mark.
+    let before_frag = raw.find_from("#", scheme_len) catch { NotFound => n }
+    let frag = if before_frag < n { raw[before_frag + 1..n].clone() } else { "" }
+    if !frag.is_empty() && !valid_percent_escapes(frag) {
+        return .None
+    }
+    // Split authority from path/query.
+    let auth_end = before_frag
+    let i = scheme_len
+    while i < before_frag {
+        let b = raw.byte(i)
+        if b == '/' || b == '?' {
+            auth_end = i
+            break
+        }
+        i += 1
+    }
+    let authority = raw[scheme_len..auth_end].clone()
+    let has_user = false
+    let host = authority.clone()
+    let at_pos: Option<u64> = .None
+    let j: u64 = 0
+    while j < authority.len() {
+        if authority.byte(j) == '@' {
+            at_pos = .Some(j)
+        }
+        j += 1
+    }
+    if at_pos is .Some(pos) {
+        has_user = true
+        let userinfo = authority[0..pos].clone()
+        if !valid_percent_escapes(userinfo) {
+            return .None
+        }
+        host = authority[pos + 1..authority.len()].clone()
+    }
+    let .Some((hostname, port)) = split_host_port(host) else {
+        return .None
+    }
+    let path_end = before_frag
+    let raw_query = ""
+    let q = auth_end
+    while q < before_frag {
+        if raw.byte(q) == '?' {
+            path_end = q
+            raw_query = raw[q + 1..before_frag].clone()
+            break
+        }
+        q += 1
+    }
+    let path = raw[auth_end..path_end].clone()
+    if !valid_percent_escapes(path) {
+        return .None
+    }
+    .Some(ParsedUrl {
+        scheme: move scheme,
+        has_user,
+        host: move host,
+        hostname: move hostname,
+        port: move port,
+        path: move path,
+        raw_query: move raw_query,
+    })
+}
+
+/// Reports whether `raw` is a valid HTTP/HTTPS URL with a non-empty host.
+pub fn is_valid_url(raw: str) -> bool {
+    if parse_url(raw) is .Some(u) {
+        return !u.host.is_empty()
+    }
+    false
+}
+
+priv fn is_alnum_ascii(b: u8) -> bool {
+    std.text.is_ascii_alnum(b)
+}
+
+priv fn is_ident_ascii(b: u8) -> bool {
+    is_alnum_ascii(b) || b == '_'
+}
+
+priv fn is_youtube_id(s: str) -> bool {
+    if s.len() != 11 {
+        return false
+    }
+    let i: u64 = 0
+    while i < 11 {
+        let b = s.byte(i)
+        if !is_alnum_ascii(b) && b != '_' && b != '-' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_spotify_id(s: str) -> bool {
+    if s.len() != 22 {
+        return false
+    }
+    let i: u64 = 0
+    while i < 22 {
+        if !is_alnum_ascii(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_imgur_id(s: str) -> bool {
+    let n = s.len()
+    if n < 5 || n > 12 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if !is_alnum_ascii(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_status_id(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || n > 20 {
+        return false
+    }
+    let first = s.byte(0)
+    if first < '1' || first > '9' {
+        return false
+    }
+    let i: u64 = 1
+    while i < n {
+        if !std.text.is_ascii_digit(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Validates a player preview ID for its kind, matching `board.ValidPlayerID`.
+pub fn valid_player_id(kind: str, id: str) -> bool {
+    if kind == "x" {
+        return is_status_id(id)
+    }
+    if kind == "imgur" {
+        return is_imgur_id(id)
+    }
+    if kind == "youtube" {
+        return is_youtube_id(id)
+    }
+    if kind == "track" || kind == "album" || kind == "playlist" {
+        return is_spotify_id(id)
+    }
+    false
+}
+
+priv fn query_get(raw_query: str, key: str) -> str {
+    let parts = raw_query.split("&")
+    let i: u64 = 0
+    while i < parts.len() {
+        let part = parts[i]
+        let eq = part.find("=") catch { NotFound => part.len() }
+        let raw_k = part[0..eq].clone()
+        let raw_v = if eq < part.len() { part[eq + 1..part.len()].clone() } else { "" }
+        if unescape_component(raw_k, true) is .Some(k) {
+            if k == key {
+                if unescape_component(raw_v, true) is .Some(v) {
+                    return v
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn strip_optional_trailing_slash(s: str) -> str {
+    let n = s.len()
+    if n > 0 && s.byte(n - 1) == '/' {
+        return s[0..n - 1].clone()
+    }
+    s.clone()
+}
+
+/// Matches `^/(?:intl-[a-z-]+/)?(?:embed/)?(track|album|playlist)/([a-zA-Z0-9]{22})/?$`.
+priv fn match_spotify_path(path: str) -> Option<(str, str)> {
+    if !path.starts_with("/") {
+        return .None
+    }
+    let rest = strip_optional_trailing_slash(path[1..path.len()].clone())
+    if rest.starts_with("intl-") {
+        let slash = rest.find("/") catch { NotFound => return .None }
+        if slash <= 5 {
+            return .None
+        }
+        let i: u64 = 5
+        while i < slash {
+            let b = rest.byte(i)
+            if (b < 'a' || b > 'z') && b != '-' {
+                return .None
+            }
+            i += 1
+        }
+        rest = rest[slash + 1..rest.len()].clone()
+    }
+    if rest.starts_with("embed/") {
+        rest = rest[6..rest.len()].clone()
+    }
+    let slash = rest.find("/") catch { NotFound => return .None }
+    let kind = rest[0..slash].clone()
+    let id = rest[slash + 1..rest.len()].clone()
+    if (kind == "track" || kind == "album" || kind == "playlist") && is_spotify_id(id) {
+        return .Some((move kind, move id))
+    }
+    .None
+}
+
+/// Matches `^/([a-zA-Z0-9]{5,12})(?:\.(?:jpg|jpeg|png|gif|gifv|mp4))?/?$`.
+priv fn match_imgur_path(path: str) -> Option<str> {
+    if !path.starts_with("/") {
+        return .None
+    }
+    let rest = strip_optional_trailing_slash(path[1..path.len()].clone())
+    let dot = rest.find(".") catch { NotFound => rest.len() }
+    if dot < rest.len() {
+        let ext = rest[dot + 1..rest.len()].clone()
+        if ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "gif" && ext != "gifv" && ext != "mp4" {
+            return .None
+        }
+    }
+    let id = rest[0..dot].clone()
+    if is_imgur_id(id) {
+        return .Some(move id)
+    }
+    .None
+}
+
+/// Matches `^/(?:shorts|embed|live)/([^/]+)/?$`.
+priv fn match_youtube_path(path: str) -> Option<str> {
+    if !path.starts_with("/") {
+        return .None
+    }
+    let rest = strip_optional_trailing_slash(path[1..path.len()].clone())
+    let id = ""
+    if rest.starts_with("shorts/") {
+        id = rest[7..rest.len()].clone()
+    } else if rest.starts_with("embed/") {
+        id = rest[6..rest.len()].clone()
+    } else if rest.starts_with("live/") {
+        id = rest[5..rest.len()].clone()
+    } else {
+        return .None
+    }
+    if !id.is_empty() && !id.contains("/") {
+        return .Some(move id)
+    }
+    .None
+}
+
+/// Matches `^(?:(?:www|mobile|m|g|d|c)\.)?(?:x|twitter|fxtwitter|fixupx|vxtwitter|fixvx|twittpr)\.com$`.
+priv fn is_x_host(host: str) -> bool {
+    let h = host.clone()
+    if h.starts_with("www.") {
+        h = h[4..h.len()].clone()
+    } else if h.starts_with("mobile.") {
+        h = h[7..h.len()].clone()
+    } else if h.starts_with("m.") || h.starts_with("g.") || h.starts_with("d.") || h.starts_with("c.") {
+        h = h[2..h.len()].clone()
+    }
+    h == "x.com"
+        || h == "twitter.com"
+        || h == "fxtwitter.com"
+        || h == "fixupx.com"
+        || h == "vxtwitter.com"
+        || h == "fixvx.com"
+        || h == "twittpr.com"
+}
+
+/// Matches `^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([1-9]\d{0,19})/?$`.
+priv fn match_x_path(path: str) -> Option<str> {
+    if !path.starts_with("/") {
+        return .None
+    }
+    let rest = strip_optional_trailing_slash(path[1..path.len()].clone())
+    let tail = ""
+    if rest.starts_with("i/web/status/") {
+        tail = rest[13..rest.len()].clone()
+    } else {
+        let marker = rest.find("/status/") catch { NotFound => return .None }
+        if marker == 0 || marker > 15 {
+            return .None
+        }
+        let i: u64 = 0
+        while i < marker {
+            if !is_ident_ascii(rest.byte(i)) {
+                return .None
+            }
+            i += 1
+        }
+        tail = rest[marker + 8..rest.len()].clone()
+    }
+    if is_status_id(tail) {
+        return .Some(move tail)
+    }
+    .None
+}
+
+priv fn empty_preview() -> Preview {
+    Preview { kind: "", id: "", telegram: false }
+}
+
+/// Extracts media preview metadata from a link, matching `board.MediaPreview`.
+pub fn media_preview(raw: str) -> Preview {
+    let .Some(u) = parse_url(raw) else {
+        return empty_preview()
+    }
+    if u.has_user || !u.port.is_empty() {
+        return empty_preview()
+    }
+    let host = std.text.ascii_lower_str(u.hostname)
+    let path = u.path
+    if host == "spotify.link" || host == "spotify.app.link" || host == "spoti.fi" {
+        return Preview { kind: "", id: "", telegram: true }
+    }
+    if host == "open.spotify.com" {
+        if match_spotify_path(path) is .Some((kind, id)) {
+            return Preview { kind: move kind, id: move id, telegram: true }
+        }
+        return empty_preview()
+    }
+    if host == "imgur.com" || host == "www.imgur.com" || host == "m.imgur.com" || host == "i.imgur.com" {
+        if match_imgur_path(path) is .Some(id) {
+            return Preview { kind: "imgur", id: move id, telegram: true }
+        }
+        return empty_preview()
+    }
+    if host == "youtube.com"
+        || host == "www.youtube.com"
+        || host == "m.youtube.com"
+        || host == "music.youtube.com"
+        || host == "www.youtube-nocookie.com"
+        || host == "youtu.be"
+    {
+        let id = ""
+        if host == "youtu.be" {
+            let trimmed = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+            id = strip_optional_trailing_slash(trimmed)
+        } else if path == "/watch" {
+            id = query_get(u.raw_query, "v")
+        } else if match_youtube_path(path) is .Some(found) {
+            id = move found
+        }
+        if is_youtube_id(id) {
+            return Preview { kind: "youtube", id: move id, telegram: true }
+        }
+        return empty_preview()
+    }
+    if is_x_host(host) {
+        if match_x_path(path) is .Some(id) {
+            return Preview { kind: "x", id: move id, telegram: false }
+        }
+    }
+    empty_preview()
+}

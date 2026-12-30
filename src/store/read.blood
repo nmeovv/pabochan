@@ -1,0 +1,797 @@
+namespace store
+
+// Typed row matching `boards` columns.
+@derive(sql.Row)
+pub struct Board {
+    pub slug: str,
+    pub title: str,
+    pub description: str,
+    pub position: i64,
+    pub accent: str,
+    pub bump_limit: i64,
+    pub thread_limit: i64,
+    pub max_files: i64,
+    pub nsfw: bool,
+    pub read_only: bool,
+    pub staff_only: bool,
+}
+
+
+
+@derive(sql.Row)
+priv struct ThreadRow {
+    id: i64,
+    board: str,
+    subject: str,
+    sticky: bool,
+    locked: bool,
+    archived: bool,
+    post_count: i64,
+    file_count: i64,
+    chat: bool,
+    topic: bool,
+    can_topic: bool,
+}
+
+@derive(sql.Row)
+priv struct CardRow {
+    id: i64,
+    board: str,
+    subject: str,
+    sticky: bool,
+    locked: bool,
+    archived: bool,
+    post_count: i64,
+    file_count: i64,
+    chat: bool,
+    topic: bool,
+    can_topic: bool,
+    body: str,
+}
+
+@derive(sql.Row)
+priv struct PostRow {
+    id: i64,
+    thread_id: i64,
+    board: str,
+    body: str,
+    rolls_csv: str,
+    sage: bool,
+    by_op: bool,
+    capcode: str,
+    author: str,
+    tripcode: str,
+    icon: str,
+    sticker_id: str,
+    source: str,
+    created_iso: str,
+    created_date: str,
+    created_dow: i64,
+    created_hm: str,
+    created_unix: i64,
+}
+
+@derive(sql.Row)
+pub struct File {
+    pub id: i64,
+    pub sha256: str,
+    pub kind: str,
+    pub ext: str,
+    pub size: i64,
+    pub width: i64,
+    pub height: i64,
+    pub thumb_ext: str,
+    pub thumb_width: i64,
+    pub thumb_height: i64,
+    pub duration_ms: i64,
+    pub codec: str,
+    pub has_audio: bool,
+    pub name: str,
+    pub spoiler: bool,
+}
+
+@derive(sql.Row)
+priv struct PostFileRow {
+    post_id: i64,
+    id: i64,
+    sha256: str,
+    kind: str,
+    ext: str,
+    size: i64,
+    width: i64,
+    height: i64,
+    thumb_ext: str,
+    thumb_width: i64,
+    thumb_height: i64,
+    duration_ms: i64,
+    codec: str,
+    has_audio: bool,
+    name: str,
+    spoiler: bool,
+}
+
+@derive(sql.Row)
+priv struct LinkRow {
+    owner: i64,
+    reply: bool,
+    post_id: i64,
+    thread_id: i64,
+    board: str,
+    staff_only: bool,
+}
+
+@derive(sql.Row)
+pub struct Reaction {
+    pub post_id: i64,
+    pub emoji: str,
+    pub total: i64,
+    pub telegram: i64,
+}
+
+@derive(sql.Row)
+priv struct PollRow {
+    poll_id: i64,
+    post_id: i64,
+    question: str,
+    option_id: i64,
+    position: i64,
+    label: str,
+    votes: i64,
+}
+
+@derive(sql.Row)
+pub struct Sticker {
+    pub id: str,
+    pub pack: str,
+    pub position: i64,
+    pub emoji: str,
+    pub telegram_file_id: str,
+    pub width: i64,
+    pub height: i64,
+}
+
+@derive(sql.Row)
+pub struct ReleaseRow {
+    pub post_id: i64,
+    pub day: str,
+    pub day_num: i64,
+    pub month_num: i64,
+    pub dow: i64,
+    pub at_iso: str,
+    pub at_kst: str,
+    pub artist: str,
+    pub first_artist_id: i64,
+    pub kind: str,
+    pub title: str,
+    pub track: str,
+    pub youtube: str,
+    pub spotify: str,
+    pub source_url: str,
+    pub cover: str,
+}
+
+@derive(sql.Row)
+priv struct CountRow {
+    total: i64,
+}
+
+@derive(sql.Row)
+priv struct PageOfRow {
+    before: i64,
+    after: i64,
+    found: bool,
+}
+
+@derive(sql.Row)
+pub struct RoomCard {
+    pub id: i64,
+    pub name: str,
+    pub host: str,
+    pub host_trip: str,
+    pub shared: bool,
+    pub viewers: i64,
+    pub playing_id: i64,
+    pub video: str,
+    pub title: str,
+    pub paused: bool,
+}
+
+@derive(sql.Row)
+priv struct TodayRow {
+    today: str,
+}
+
+pub struct PollOption {
+    pub id: i64,
+    pub position: i64,
+    pub label: str,
+    pub votes: i64,
+}
+
+pub struct Poll {
+    pub id: i64,
+    pub post_id: i64,
+    pub question: str,
+    pub options: Vec<PollOption>,
+    pub total: i64,
+}
+
+pub struct Post {
+    pub id: i64,
+    pub thread_id: i64,
+    pub board: str,
+    pub body: str,
+    pub rolls: Vec<i32>,
+    pub sage: bool,
+    pub by_op: bool,
+    pub capcode: str,
+    pub author: str,
+    pub tripcode: str,
+    pub icon: str,
+    pub sticker_id: str,
+    pub source: str,
+    pub created_iso: str,
+    pub created_date: str,
+    pub created_dow: i64,
+    pub created_hm: str,
+    pub created_unix: i64,
+    pub files: Vec<File>,
+    pub links: Map<i64, markup.PostLink>,
+    pub replies: Vec<markup.PostLink>,
+    pub reactions: Vec<Reaction>,
+    pub reactions_enabled: bool,
+    pub has_poll: bool,
+    pub poll: Poll,
+}
+
+pub struct Thread {
+    pub id: i64,
+    pub board: str,
+    pub subject: str,
+    pub sticky: bool,
+    pub locked: bool,
+    pub archived: bool,
+    pub post_count: i64,
+    pub file_count: i64,
+    pub chat: bool,
+    pub topic: bool,
+    pub can_topic: bool,
+    pub posts: Vec<Post>,
+}
+
+pub struct Card {
+    pub thread: Thread,
+    pub body: str,
+    pub has_cover: bool,
+    pub cover: File,
+}
+
+pub struct BoardPage {
+    pub threads: Vec<Thread>,
+    pub number: i64,
+    pub total: i64,
+}
+
+pub fn empty_file() -> File {
+    File {
+        id: 0,
+        sha256: "",
+        kind: "",
+        ext: "",
+        size: 0,
+        width: 0,
+        height: 0,
+        thumb_ext: "",
+        thumb_width: 0,
+        thumb_height: 0,
+        duration_ms: 0,
+        codec: "",
+        has_audio: false,
+        name: "",
+        spoiler: false,
+    }
+}
+
+pub fn empty_poll() -> Poll {
+    Poll { id: 0, post_id: 0, question: "", options: [], total: 0 }
+}
+
+
+pub fn thread_replies(t: Thread) -> i64 {
+    if t.post_count > 1 { t.post_count - 1 } else { 0 }
+}
+
+pub fn thread_omitted(t: Thread) -> i64 {
+    let shown = t.posts.len().to_i64()
+    if t.post_count > shown { t.post_count - shown } else { 0 }
+}
+
+pub fn thread_pages(t: Thread, size: i64) -> i64 {
+    if size <= 0 {
+        return 1
+    }
+    let replies = thread_replies(t)
+    (replies + size - 1) / size
+}
+
+pub fn file_source_name(f: File) -> str {
+    let s = f.sha256.clone()
+    s.push(".")
+    s.push(f.ext)
+    s.clone()
+}
+
+pub fn file_thumb_name(f: File) -> str {
+    if f.thumb_ext.is_empty() {
+        return ""
+    }
+    let s = f.sha256.clone()
+    s.push(".")
+    s.push(f.thumb_ext)
+    s.clone()
+}
+
+priv fn vis_expr(col_name: str, mask_mentions: bool) -> str {
+    if mask_mentions {
+        let s = "CASE WHEN strpos("
+        s.push(col_name)
+        s.push(", '@') > 0 THEN mask_mentions(")
+        s.push(col_name)
+        s.push(") ELSE ")
+        s.push(col_name)
+        s.push(" END")
+        s.clone()
+    } else {
+        col_name.clone()
+    }
+}
+
+priv fn thread_select_cols(mask_mentions: bool) -> str {
+    let s = "t.id, t.board, "
+    s.push(vis_expr("t.subject", mask_mentions))
+    s.push(" AS subject, t.sticky, t.locked, (t.archived_at IS NOT NULL) AS archived, t.post_count::bigint AS post_count, t.file_count::bigint AS file_count, ")
+    s.push("EXISTS (SELECT 1 FROM telegram_bridges WHERE thread_id = t.id AND chat_id IS NOT NULL) AS chat, ")
+    s.push("EXISTS (SELECT 1 FROM telegram_topics x WHERE x.thread_id = t.id AND x.enabled AND NOT x.broken) AS topic, ")
+    s.push("EXISTS (SELECT 1 FROM telegram_bridges b WHERE b.chat_id IS NOT NULL AND b.thread_id IS DISTINCT FROM t.id AND ((b.board = t.board AND b.thread_topics) OR (t.board = 'rooms' AND b.room_topics))) AS can_topic")
+    s
+}
+
+/// Fallback to UTC when the configured timezone string is empty.
+pub fn safe_tz(tz: str) -> str {
+    let t = tz.trim()
+    if t.is_empty() { "UTC" } else { t }
+}
+
+priv fn post_select_cols(mask_mentions: bool, tz_param: str) -> str {
+    let s = "p.id, p.thread_id, t.board, "
+    s.push(vis_expr("p.body", mask_mentions))
+    s.push(" AS body, coalesce(array_to_string(p.rolls, ','), '') AS rolls_csv, p.sage, p.by_op, p.capcode, ")
+    s.push(vis_expr("p.author", mask_mentions))
+    s.push(" AS author, p.tripcode, p.icon, p.sticker_id, p.source, ")
+    s.push("to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_iso, ")
+    s.push("to_char(p.created_at AT TIME ZONE ")
+    s.push(tz_param)
+    s.push(", 'DD/MM/YY') AS created_date, ")
+    s.push("extract(dow FROM p.created_at AT TIME ZONE ")
+    s.push(tz_param)
+    s.push(")::bigint AS created_dow, ")
+    s.push("to_char(p.created_at AT TIME ZONE ")
+    s.push(tz_param)
+    s.push(", 'HH24:MI') AS created_hm, ")
+    s.push("extract(epoch FROM p.created_at)::bigint AS created_unix")
+    s
+}
+
+priv fn file_from_post_file(r: PostFileRow) -> File {
+    File {
+        id: r.id,
+        sha256: r.sha256.clone(),
+        kind: r.kind.clone(),
+        ext: r.ext.clone(),
+        size: r.size,
+        width: r.width,
+        height: r.height,
+        thumb_ext: r.thumb_ext.clone(),
+        thumb_width: r.thumb_width,
+        thumb_height: r.thumb_height,
+        duration_ms: r.duration_ms,
+        codec: r.codec.clone(),
+        has_audio: r.has_audio,
+        name: r.name.clone(),
+        spoiler: r.spoiler,
+    }
+}
+
+priv fn parse_rolls(raw: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if raw.is_empty() {
+        return out
+    }
+    let parts = raw.split(",")
+    for p in parts {
+        let trimmed = p.trim()
+        if !trimmed.is_empty() {
+            let n = std.num.parse_i64(trimmed) catch { _ => 0 }
+            out.push(n.to_i32())
+        }
+    }
+    out
+}
+
+priv fn join_i64_csv(ids: [i64]) -> str {
+    let s = ""
+    for i in 0..ids.len() {
+        if i > 0 { s.push(",") }
+        std.text.push_i64(mut s, ids[i])
+    }
+    s
+}
+
+priv fn thread_from_row(r: ThreadRow) -> Thread {
+    Thread {
+        id: r.id,
+        board: r.board.clone(),
+        subject: r.subject.clone(),
+        sticky: r.sticky,
+        locked: r.locked,
+        archived: r.archived,
+        post_count: r.post_count,
+        file_count: r.file_count,
+        chat: r.chat,
+        topic: r.topic,
+        can_topic: r.can_topic,
+        posts: [],
+    }
+}
+
+priv fn post_from_row(r: PostRow, reactions_enabled: bool) -> Post {
+    Post {
+        id: r.id,
+        thread_id: r.thread_id,
+        board: r.board.clone(),
+        body: r.body.clone(),
+        rolls: parse_rolls(r.rolls_csv),
+        sage: r.sage,
+        by_op: r.by_op,
+        capcode: r.capcode.clone(),
+        author: r.author.clone(),
+        tripcode: r.tripcode.clone(),
+        icon: r.icon.clone(),
+        sticker_id: r.sticker_id.clone(),
+        source: r.source.clone(),
+        created_iso: r.created_iso.clone(),
+        created_date: r.created_date.clone(),
+        created_dow: r.created_dow,
+        created_hm: r.created_hm.clone(),
+        created_unix: r.created_unix,
+        files: [],
+        links: Map.new(),
+        replies: [],
+        reactions: [],
+        reactions_enabled: reactions_enabled,
+        has_poll: false,
+        poll: empty_poll(),
+    }
+}
+
+
+// List all non-room boards ordered by position, slug.
+pub fn boards() -> Vec<Board> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Board>(
+        "SELECT slug, title, description, position::bigint AS position, accent, bump_limit::bigint AS bump_limit, thread_limit::bigint AS thread_limit, max_files::bigint AS max_files, nsfw, read_only, staff_only FROM boards WHERE slug <> 'rooms' ORDER BY position, slug",
+        [],
+    )?
+}
+
+// Look up a single board by slug.
+pub fn board_by_slug(slug: str) -> Option<Board> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Board>(
+        "SELECT slug, title, description, position::bigint AS position, accent, bump_limit::bigint AS bump_limit, thread_limit::bigint AS thread_limit, max_files::bigint AS max_files, nsfw, read_only, staff_only FROM boards WHERE slug = $1",
+        [sql.Val.Text(slug.clone())],
+    )?
+}
+
+// Load a board page of live threads with opening post and 3 latest replies.
+pub fn board_page(slug: str, number: i64, settings: Settings, tz: str) -> Option<BoardPage> needs { sql.Db } fails { sql.Error } {
+    let per_page: i64 = 20
+    let count_sql = "SELECT count(*)::bigint AS total FROM threads t JOIN boards b ON b.slug = t.board WHERE t.archived_at IS NULL AND (t.board = $1 OR ($1 = 'all' AND NOT b.staff_only AND b.slug <> 'rooms'))"
+    let crow = sql.query_one<CountRow>(count_sql, [sql.Val.Text(slug.clone())])?
+    let total_calc = (crow.total + per_page - 1) / per_page
+    let total_pages: i64 = if total_calc < 1 { 1 } else { total_calc }
+    if number < 1 || number > total_pages {
+        return .None
+    }
+    let tsql = "SELECT "
+    tsql.push(thread_select_cols(settings.mask_mentions))
+    tsql.push(" FROM threads t JOIN boards b ON b.slug = t.board WHERE t.archived_at IS NULL AND (t.board = $1 OR ($1 = 'all' AND NOT b.staff_only AND b.slug <> 'rooms')) ORDER BY ($1 <> 'all' AND t.sticky) DESC, t.bumped_at DESC, t.id DESC LIMIT $2 OFFSET $3")
+    let trows = sql.query_as<ThreadRow>(
+        tsql,
+        [sql.Val.Text(slug.clone()), sql.Val.Int(per_page), sql.Val.Int((number - 1) * per_page)],
+    )?
+    let threads: Vec<Thread> = []
+    for r in trows {
+        threads.push(thread_from_row(r))
+    }
+    fill_threads(mut threads, 3, settings, tz)?
+    .Some(BoardPage { threads: threads, number: number, total: total_pages })
+}
+
+// Load catalog cards for a board or "all".
+pub fn catalog(slug: str, limit: i64, mask_mentions: bool) -> Vec<Card> needs { sql.Db } fails { sql.Error } {
+    let q = "WITH picked AS (SELECT t.* FROM threads t JOIN boards b ON b.slug = t.board WHERE t.archived_at IS NULL AND (t.board = $1 OR ($1 = 'all' AND NOT b.staff_only AND b.slug <> 'rooms')) ORDER BY ($1 <> 'all' AND t.sticky) DESC, t.bumped_at DESC, t.id DESC LIMIT $2) SELECT "
+    q.push(thread_select_cols(mask_mentions))
+    q.push(", ")
+    q.push(vis_expr("p.body", mask_mentions))
+    q.push(" AS body FROM picked t JOIN posts p ON p.id = t.id ORDER BY ($1 <> 'all' AND t.sticky) DESC, t.bumped_at DESC, t.id DESC")
+    let rows = sql.query_as<CardRow>(q, [sql.Val.Text(slug.clone()), sql.Val.Int(limit)])?
+    let cards: Vec<Card> = []
+    if rows.is_empty() {
+        return cards
+    }
+    let ids: Vec<i64> = []
+    let idx_map: Map<i64, u64> = Map.new()
+    for i in 0..rows.len() {
+        let r = rows[i]
+        idx_map.insert(r.id, i)
+        ids.push(r.id)
+        let t = Thread {
+            id: r.id,
+            board: r.board.clone(),
+            subject: r.subject.clone(),
+            sticky: r.sticky,
+            locked: r.locked,
+            archived: r.archived,
+            post_count: r.post_count,
+            file_count: r.file_count,
+            chat: r.chat,
+            topic: r.topic,
+            can_topic: r.can_topic,
+            posts: [],
+        }
+        cards.push(Card { thread: t, body: r.body.clone(), has_cover: false, cover: empty_file() })
+    }
+    let csv = join_i64_csv(ids.view_of())
+    let cover_sql = "SELECT DISTINCT ON (pf.post_id) pf.post_id, f.id, f.sha256, f.kind, f.ext, f.size, f.width::bigint AS width, f.height::bigint AS height, f.thumb_ext, f.thumb_width::bigint AS thumb_width, f.thumb_height::bigint AS thumb_height, f.duration_ms, f.codec, f.has_audio, pf.name, pf.spoiler FROM post_files pf JOIN files f ON f.id = pf.file_id WHERE pf.post_id = ANY(string_to_array($1, ',')::bigint[]) ORDER BY pf.post_id, pf.position"
+    let crows = sql.query_as<PostFileRow>(cover_sql, [sql.Val.Text(csv)])?
+    for cr in crows {
+        if idx_map.lookup(cr.post_id) is .Some(ci) {
+            cards[ci].has_cover = true
+            cards[ci].cover = file_from_post_file(cr)
+        }
+    }
+    cards
+}
+
+// Load thread metadata without posts.
+pub fn thread_info(id: i64, mask_mentions: bool) -> Option<Thread> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT "
+    q.push(thread_select_cols(mask_mentions))
+    q.push(" FROM threads t WHERE t.id = $1")
+    let opt = sql.query_opt<ThreadRow>(q, [sql.Val.Int(id)])?
+    match opt {
+        .Some(r) => .Some(thread_from_row(r)),
+        .None => .None,
+    }
+}
+
+// Load thread with OP and one reply page (number 0 holds newest replies).
+pub fn thread_page(id: i64, number: i64, size: i64, settings: Settings, tz: str) -> Option<Thread> needs { sql.Db } fails { sql.Error } {
+    let .Some(t) = thread_info(id, settings.mask_mentions)? else { return .None }
+    if number < 0 || number > thread_pages(t, size) {
+        return .None
+    }
+    if number == 0 {
+        let threads: Vec<Thread> = [t]
+        fill_threads(mut threads, size, settings, tz)?
+        return .Some(threads[0].clone())
+    }
+    let psql = "SELECT "
+    psql.push(post_select_cols(settings.mask_mentions, "$4"))
+    psql.push(" FROM threads t CROSS JOIN LATERAL ((SELECT * FROM posts WHERE id = t.id) UNION ALL (SELECT * FROM posts WHERE thread_id = t.id AND id <> t.id ORDER BY id LIMIT $2 OFFSET $3)) p WHERE t.id = $1 ORDER BY p.id")
+    let prows = sql.query_as<PostRow>(
+        psql,
+        [sql.Val.Int(id), sql.Val.Int(size), sql.Val.Int((number - 1) * size), sql.Val.Text(safe_tz(tz))],
+    )?
+    let posts: Vec<Post> = []
+    for r in prows {
+        posts.push(post_from_row(r, settings.reactions))
+    }
+    fill_posts(mut posts, settings)?
+    t.posts = posts
+    .Some(t)
+}
+
+// Return the thread page number that shows post_id (0 = newest page).
+pub fn page_of(thread_id: i64, post_id: i64, size: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT count(*) FILTER (WHERE id < $2 AND id <> $1)::bigint AS before, count(*) FILTER (WHERE id > $2)::bigint AS after, coalesce(bool_or(id = $2), false) AS found FROM posts WHERE thread_id = $1"
+    let r = sql.query_one<PageOfRow>(q, [sql.Val.Int(thread_id), sql.Val.Int(post_id)])?
+    if !r.found {
+        return .None
+    }
+    if post_id == thread_id || r.after < size {
+        return .Some(0)
+    }
+    .Some(r.before / size + 1)
+}
+
+// Load posts of a thread with id > after.
+pub fn posts_after(thread_id: i64, after: i64, limit: i64, settings: Settings, tz: str) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT "
+    q.push(post_select_cols(settings.mask_mentions, "$4"))
+    q.push(" FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.thread_id = $1 AND p.id > $2 ORDER BY p.id LIMIT $3")
+    let prows = sql.query_as<PostRow>(q, [sql.Val.Int(thread_id), sql.Val.Int(after), sql.Val.Int(limit), sql.Val.Text(safe_tz(tz))])?
+    let posts: Vec<Post> = []
+    for r in prows {
+        posts.push(post_from_row(r, settings.reactions))
+    }
+    fill_posts(mut posts, settings)?
+    posts
+}
+
+// Load a single post with its files, links, reactions, and poll.
+pub fn post(id: i64, settings: Settings, tz: str) -> Option<Post> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT "
+    q.push(post_select_cols(settings.mask_mentions, "$2"))
+    q.push(" FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1")
+    let .Some(r) = sql.query_opt<PostRow>(q, [sql.Val.Int(id), sql.Val.Text(safe_tz(tz))])? else { return .None }
+    let posts: Vec<Post> = [post_from_row(r, settings.reactions)]
+    fill_posts(mut posts, settings)?
+    .Some(posts[0].clone())
+}
+
+// Load reaction counts for one post.
+pub fn reactions(post_id: i64) -> Vec<Reaction> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Reaction>(
+        "SELECT post_id, emoji, sum(votes)::bigint AS total, coalesce(sum(votes) FILTER (WHERE message_id > 0), 0)::bigint AS telegram FROM post_reactions WHERE post_id = $1 GROUP BY post_id, emoji ORDER BY sum(votes) DESC, emoji",
+        [sql.Val.Int(post_id)],
+    )?
+}
+
+// Load a poll attached to a post.
+pub fn poll(post_id: i64, mask_mentions: bool) -> Option<Poll> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT p.id AS poll_id, p.post_id, "
+    q.push(vis_expr("p.question", mask_mentions))
+    q.push(" AS question, o.id AS option_id, o.position::bigint AS position, ")
+    q.push(vis_expr("o.label", mask_mentions))
+    q.push(" AS label, count(v.actor)::bigint AS votes FROM polls p JOIN poll_options o ON o.poll_id = p.id LEFT JOIN poll_votes v ON v.option_id = o.id WHERE p.post_id = $1 GROUP BY p.id, o.id ORDER BY o.position")
+    let rows = sql.query_as<PollRow>(q, [sql.Val.Int(post_id)])?
+    if rows.is_empty() {
+        return .None
+    }
+    let first = rows[0]
+    let out = Poll { id: first.poll_id, post_id: first.post_id, question: first.question.clone(), options: [], total: 0 }
+    for r in rows {
+        out.options.push(PollOption { id: r.option_id, position: r.position, label: r.label.clone(), votes: r.votes })
+        out.total += r.votes
+    }
+    .Some(out)
+}
+
+// Load upcoming releases from Korean today.
+pub fn next_releases(limit: i64) -> (Vec<ReleaseRow>, str) needs { sql.Db } fails { sql.Error } {
+    let trow = sql.query_one<TodayRow>("SELECT to_char(now() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS today", [])?
+    let today = trow.today
+    let q = "SELECT * FROM (SELECT DISTINCT ON (r.day, lower(r.title), p.artist_ids[1]) r.post_id, to_char(r.day, 'YYYY-MM-DD') AS day, extract(day FROM r.day)::bigint AS day_num, extract(month FROM r.day)::bigint AS month_num, extract(dow FROM r.day)::bigint AS dow, coalesce(to_char(r.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS at_iso, coalesce(to_char(r.at AT TIME ZONE 'Asia/Seoul', 'HH24:MI'), '') AS at_kst, r.artist, coalesce(p.artist_ids[1], 0)::bigint AS first_artist_id, r.kind, r.title, r.track, r.youtube, r.spotify, p.source_url, p.cover FROM releases r JOIN release_posts p ON p.id = r.post_id WHERE EXISTS (SELECT 1 FROM release_artists a WHERE a.enabled AND a.id = ANY(p.artist_ids)) AND r.day >= $1::date ORDER BY r.day, lower(r.title), p.artist_ids[1], r.position, r.at NULLS LAST, r.post_id) found ORDER BY day, NULLIF(at_iso, '') NULLS LAST, artist LIMIT $2"
+    let rows = sql.query_as<ReleaseRow>(q, [sql.Val.Text(today.clone()), sql.Val.Int(limit)])?
+    (rows, today)
+}
+
+// List stickers in a synced pack ordered by position.
+pub fn stickers(pack: str) -> Vec<Sticker> needs { sql.Db } fails { sql.Error } {
+    if pack.is_empty() {
+        return []
+    }
+    sql.query_as<Sticker>(
+        "SELECT id, pack, position::bigint AS position, emoji, telegram_file_id, width::bigint AS width, height::bigint AS height FROM stickers WHERE pack = $1 ORDER BY position",
+        [sql.Val.Text(pack.clone())],
+    )?
+}
+
+// Look up a single sticker by id.
+pub fn sticker(id: str) -> Option<Sticker> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Sticker>(
+        "SELECT id, pack, position::bigint AS position, emoji, telegram_file_id, width::bigint AS width, height::bigint AS height FROM stickers WHERE id = $1",
+        [sql.Val.Text(id.clone())],
+    )?
+}
+
+priv fn fill_threads(mut threads: Vec<Thread>, replies: i64, settings: Settings, tz: str) needs { sql.Db } fails { sql.Error } {
+    if threads.is_empty() {
+        return
+    }
+    let ids: Vec<i64> = []
+    let idx_map: Map<i64, u64> = Map.new()
+    for i in 0..threads.len() {
+        let tid = threads[i].id
+        idx_map.insert(tid, i)
+        ids.push(tid)
+    }
+    let csv = join_i64_csv(ids.view_of())
+    let q = "SELECT "
+    q.push(post_select_cols(settings.mask_mentions, "$3"))
+    q.push(" FROM threads t CROSS JOIN LATERAL ((SELECT * FROM posts WHERE id = t.id) UNION ALL (SELECT * FROM posts WHERE thread_id = t.id AND id <> t.id ORDER BY id DESC LIMIT $2)) p WHERE t.id = ANY(string_to_array($1, ',')::bigint[]) ORDER BY p.id")
+    let rows = sql.query_as<PostRow>(q, [sql.Val.Text(csv), sql.Val.Int(replies), sql.Val.Text(safe_tz(tz))])?
+    let posts: Vec<Post> = []
+    for r in rows {
+        posts.push(post_from_row(r, settings.reactions))
+    }
+    fill_posts(mut posts, settings)?
+    for p in posts {
+        if idx_map.lookup(p.thread_id) is .Some(ti) {
+            threads[ti].posts.push(p.clone())
+        }
+    }
+}
+
+priv fn fill_posts(mut posts: Vec<Post>, settings: Settings) needs { sql.Db } fails { sql.Error } {
+    if posts.is_empty() {
+        return
+    }
+    let ids: Vec<i64> = []
+    let idx_map: Map<i64, u64> = Map.new()
+    for i in 0..posts.len() {
+        let pid = posts[i].id
+        idx_map.insert(pid, i)
+        ids.push(pid)
+    }
+    let csv = join_i64_csv(ids.view_of())
+
+    if settings.reactions {
+        let rrows = sql.query_as<Reaction>(
+            "SELECT post_id, emoji, sum(votes)::bigint AS total, coalesce(sum(votes) FILTER (WHERE message_id > 0), 0)::bigint AS telegram FROM post_reactions WHERE post_id = ANY(string_to_array($1, ',')::bigint[]) GROUP BY post_id, emoji ORDER BY post_id, sum(votes) DESC, emoji",
+            [sql.Val.Text(csv.clone())],
+        )?
+        for rr in rrows {
+            if idx_map.lookup(rr.post_id) is .Some(pi) {
+                posts[pi].reactions.push(rr.clone())
+            }
+        }
+    }
+
+    if settings.polls {
+        let psql = "SELECT p.id AS poll_id, p.post_id, "
+        psql.push(vis_expr("p.question", settings.mask_mentions))
+        psql.push(" AS question, o.id AS option_id, o.position::bigint AS position, ")
+        psql.push(vis_expr("o.label", settings.mask_mentions))
+        psql.push(" AS label, count(v.actor)::bigint AS votes FROM polls p JOIN poll_options o ON o.poll_id = p.id LEFT JOIN poll_votes v ON v.option_id = o.id WHERE p.post_id = ANY(string_to_array($1, ',')::bigint[]) GROUP BY p.id, o.id ORDER BY p.id, o.position")
+        let prows = sql.query_as<PollRow>(psql, [sql.Val.Text(csv.clone())])?
+        for pr in prows {
+            if idx_map.lookup(pr.post_id) is .Some(pi) {
+                if !posts[pi].has_poll {
+                    posts[pi].has_poll = true
+                    posts[pi].poll = Poll { id: pr.poll_id, post_id: pr.post_id, question: pr.question.clone(), options: [], total: 0 }
+                }
+                posts[pi].poll.options.push(PollOption { id: pr.option_id, position: pr.position, label: pr.label.clone(), votes: pr.votes })
+                posts[pi].poll.total += pr.votes
+            }
+        }
+    }
+
+    let frows = sql.query_as<PostFileRow>(
+        "SELECT pf.post_id, f.id, f.sha256, f.kind, f.ext, f.size, f.width::bigint AS width, f.height::bigint AS height, f.thumb_ext, f.thumb_width::bigint AS thumb_width, f.thumb_height::bigint AS thumb_height, f.duration_ms, f.codec, f.has_audio, pf.name, pf.spoiler FROM post_files pf JOIN files f ON f.id = pf.file_id WHERE pf.post_id = ANY(string_to_array($1, ',')::bigint[]) ORDER BY pf.post_id, pf.position",
+        [sql.Val.Text(csv.clone())],
+    )?
+    for fr in frows {
+        if idx_map.lookup(fr.post_id) is .Some(pi) {
+            posts[pi].files.push(file_from_post_file(fr))
+        }
+    }
+
+    let lrows = sql.query_as<LinkRow>(
+        "WITH links AS (SELECT source AS owner, target AS other, false AS reply FROM post_links WHERE source = ANY(string_to_array($1, ',')::bigint[]) UNION ALL SELECT target, source, true FROM post_links WHERE target = ANY(string_to_array($1, ',')::bigint[])) SELECT l.owner, l.reply, p.id AS post_id, p.thread_id, t.board, b.staff_only FROM links l JOIN posts p ON p.id = l.other JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board ORDER BY p.id",
+        [sql.Val.Text(csv)],
+    )?
+    for lr in lrows {
+        if idx_map.lookup(lr.owner) is .Some(pi) {
+            if lr.staff_only && posts[pi].board != lr.board {
+                continue
+            }
+            let lnk = markup.PostLink { post_id: lr.post_id, thread_id: lr.thread_id, board: lr.board.clone() }
+            if lr.reply {
+                posts[pi].replies.push(lnk)
+            } else {
+                posts[pi].links.insert(lr.post_id, move lnk)
+            }
+        }
+    }
+}

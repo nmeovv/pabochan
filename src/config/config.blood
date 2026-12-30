@@ -1,0 +1,118 @@
+/// The environment: secrets, addresses and paths. Everything else is in the site settings.
+namespace config
+
+pub const MIN_SECRET: u64 = 32
+
+pub struct Config {
+    pub host: u32,
+    pub port: u16,
+    pub database_url: str,
+    pub data_dir: str,
+    pub site_name: str,
+    pub origin: str,
+    priv secret: str,
+    pub client_ip_header: str,
+    pub trusted_proxies: Vec<identity.IpPrefix>,
+    pub timezone: str,
+    pub telegram_token: str,
+    pub telegram_api: str,
+    pub preview_user_agent: str,
+    pub youtube_key: str,
+}
+
+/// Every wrong variable at once.
+@derive(Show)
+pub struct Invalid { pub problems: Vec<str> }
+
+/// Returns the keyed HMAC hasher built from `SECRET` without exposing the raw secret.
+pub fn Config.hasher(c: Config) -> identity.Hasher {
+    identity.new_hasher(c.secret)
+}
+
+/// Returns the client IP resolver configured from `CLIENT_IP_HEADER` and `TRUSTED_PROXIES`.
+pub fn Config.resolver(c: Config) -> identity.Resolver {
+    identity.Resolver {
+        header: c.client_ip_header.clone(),
+        trusted: c.trusted_proxies.clone(),
+    }
+}
+
+/// True when `BASE_URL` uses HTTPS, used to mark cookies `Secure`.
+pub fn Config.is_https(c: Config) -> bool {
+    c.origin.starts_with("https://")
+}
+
+/// Reads and checks the environment.
+pub fn load() -> Config needs { std.sys.Env } fails { Invalid } {
+    let problems: Vec<str> = []
+    let (host, port): (u32, u16) = match parse_addr(env("ADDR", ":8080")) {
+        .Some(a) => a,
+        .None => {
+            problems.push("ADDR: must look like :8080 or 127.0.0.1:8080")
+            (http.LOOPBACK, 8080)
+        },
+    }
+    let database_url = env("DATABASE_URL", "")
+    if database_url.is_empty() { problems.push("DATABASE_URL: must be set") }
+    let secret = env("SECRET", "")
+    if secret.len() < MIN_SECRET { problems.push("SECRET: must have at least $MIN_SECRET characters") }
+    let origin = match parse_origin(env("BASE_URL", "http://localhost:8080")) {
+        .Some(o) => o,
+        .None => {
+            problems.push("BASE_URL: must be a full http or https url")
+            ""
+        },
+    }
+    let trusted_proxies: Vec<identity.IpPrefix> = []
+    for part in env("TRUSTED_PROXIES", "").split(",") {
+        let part = part.trim().clone()
+        if part.is_empty() { continue }
+        match try identity.parse_prefix(part) {
+            .Ok(p) => trusted_proxies.push(p),
+            .Err(_) => problems.push("TRUSTED_PROXIES: $part is not a network"),
+        }
+    }
+    if !problems.is_empty() { fail Invalid { problems } }
+    let api = env("TELEGRAM_API_URL", "https://api.telegram.org")
+    Config {
+        host,
+        port,
+        database_url,
+        data_dir: env("DATA_DIR", "data"),
+        site_name: env("SITE_NAME", "pabochan"),
+        origin,
+        secret,
+        client_ip_header: env("CLIENT_IP_HEADER", "X-Forwarded-For"),
+        trusted_proxies,
+        timezone: env("TIMEZONE", "Europe/Moscow"),
+        telegram_token: env("TELEGRAM_BOT_TOKEN", ""),
+        telegram_api: if api.ends_with("/") { api[0..api.len() - 1].clone() } else { api },
+        preview_user_agent: env("PREVIEW_USER_AGENT", ""),
+        youtube_key: env("YOUTUBE_API_KEY", ""),
+    }
+}
+
+priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) if !v.is_empty() => v,
+        _ => fallback.clone(),
+    }
+}
+
+priv fn parse_addr(addr: str) -> Option<(u32, u16)> {
+    let at = addr.find(":") catch { NotFound {} => return .None }
+    let port = std.num.parse_u64(addr[at + 1..addr.len()]) catch { _ => return .None }
+    if port > 65535 { return .None }
+    if at == 0 { return .Some((http.ANY_ADDR, port.to_u16())) }
+    match try identity.parse_ip(addr[0..at]) {
+        .Ok(.V4(ip)) => .Some((ip, port.to_u16())),
+        _ => .None,
+    }
+}
+
+priv fn parse_origin(url: str) -> Option<str> {
+    let scheme: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return .None }
+    let end = url.find_from("/", scheme) catch { NotFound {} => url.len() }
+    if end == scheme { return .None }
+    .Some(url[0..end].clone())
+}

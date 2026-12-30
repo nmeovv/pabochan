@@ -1,0 +1,140 @@
+/// A staff account, its per-board roles, and moderation display records.
+namespace board
+
+pub const ROOMS_SLUG: str = "rooms"
+
+pub struct BoardRole {
+    pub board: str,
+    pub role: posts.Role,
+}
+
+pub struct Staff {
+    pub id: i64,
+    pub name: str,
+    pub is_admin: bool,
+    pub roles: Vec<BoardRole>,
+}
+
+/// `.None` is an ordinary visitor.
+pub fn role_on(staff: Option<Staff>, slug: str) -> posts.Role {
+    match staff {
+        .None => .Visitor,
+        .Some(s) => if s.is_admin { .Admin } else {
+            for r in s.roles {
+                if r.board == slug { return r.role }
+            }
+            .Visitor
+        },
+    }
+}
+
+pub fn role_name(r: posts.Role) -> str {
+    match r {
+        .Visitor => "",
+        .Janitor => "Janitor",
+        .Moderator => "Moderator",
+        .Owner => "Board owner",
+        .Admin => "Admin",
+    }
+}
+
+pub fn role_from_i64(n: i64) -> Option<posts.Role> {
+    match n {
+        0 => .Some(.Visitor),
+        1 => .Some(.Janitor),
+        2 => .Some(.Moderator),
+        3 => .Some(.Owner),
+        4 => .Some(.Admin),
+        _ => .None,
+    }
+}
+
+pub fn board_roles() -> Vec<posts.Role> {
+    [.Janitor, .Moderator, .Owner]
+}
+
+/// Returns the boards where the role is at least minimum; `.None` means all (admin).
+pub fn boards_with(staff: Staff, minimum: posts.Role) -> Option<Vec<str>> {
+    if staff.is_admin {
+        return .None
+    }
+    let min_rank = posts.role_rank(minimum)
+    let out: Vec<str> = []
+    for r in staff.roles {
+        if posts.role_rank(r.role) >= min_rank {
+            out.push(r.board.clone())
+        }
+    }
+    .Some(out)
+}
+
+/// Returns the board roles of a staff member sorted by slug.
+pub fn sorted_roles(staff: Staff) -> Vec<BoardRole> {
+    let out: Vec<BoardRole> = []
+    for r in staff.roles {
+        out.push(BoardRole { board: r.board.clone(), role: r.role })
+    }
+    out.sort_by { a, b =>
+        if a.board < b.board {
+            .Less
+        } else if a.board > b.board {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    out
+}
+
+pub fn can_view_board(staff: Option<Staff>, staff_only: bool, slug: str) -> bool {
+    !staff_only || posts.role_rank(role_on(staff, slug)) >= posts.role_rank(.Janitor)
+}
+
+pub fn can_post_board(staff: Option<Staff>, staff_only: bool, read_only: bool, slug: str) -> bool {
+    can_view_board(staff, staff_only, slug)
+        && (!read_only || posts.role_rank(role_on(staff, slug)) >= posts.role_rank(.Moderator))
+}
+
+pub fn rooms_board() -> store.Board {
+    store.Board {
+        slug: ROOMS_SLUG,
+        title: "Rooms",
+        description: "Watch YouTube together and chat",
+        position: 0,
+        accent: "violet",
+        bump_limit: 5000,
+        thread_limit: 200,
+        max_files: 5,
+        nsfw: false,
+        read_only: false,
+        staff_only: false,
+    }
+}
+
+pub struct Ban {
+    pub id: i64,
+    pub board: Option<str>,
+    pub reason: str,
+    pub created_by: str,
+    pub created_at: str,
+    pub expires_at: str,
+    pub post_id: Option<i64>,
+}
+
+pub struct Report {
+    pub post_id: i64,
+    pub thread_id: i64,
+    pub board: str,
+    pub body: str,
+    pub reasons: Vec<str>,
+    pub created_at: str,
+}
+
+pub struct LogEntry {
+    pub staff: str,
+    pub action: str,
+    pub board: Option<str>,
+    pub post_id: Option<i64>,
+    pub detail: str,
+    pub created_at: str,
+}

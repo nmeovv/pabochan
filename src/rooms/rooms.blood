@@ -1,0 +1,742 @@
+/// Room types, rules, clock, commands, and background tick loop.
+namespace rooms
+
+pub const SLUG: str = "rooms"
+pub const SHARED_ROOM_NAME: str = "Shared room"
+pub const SHARED_ROOM_TEXT: str = "In the shared room everyone takes turns adding videos, up to 15 minutes each."
+pub const SHARED_ROOM_SECONDS: i64 = 900
+pub const PLAYLIST_LIMIT: i64 = 1000
+pub const QUEUE_PAGE: i64 = 50
+pub const QUEUE_MAX_ROWS: i64 = 2000
+pub const HISTORY_SECONDS: i64 = 86_400
+pub const DEFAULT_ROOM_TIME: i64 = 3600
+
+pub const TICK_NS: u64 = 1_000_000_000
+pub const GRACE_NS: u64 = 30_000_000_000
+pub const TOUCH_EVERY_NS: u64 = 60_000_000_000
+pub const PLAYER_LAG: f64 = 1.0
+
+pub const LENGTHS: [i64; 3] = [600, 3600, 14_400]
+pub const REPEATS: [i64; 6] = [0, 1800, 3600, 10_800, 43_200, 86_400]
+
+pub const MAX_SUBJECT: u64 = 100
+pub const CATALOG_SIZE: i64 = 150
+
+/// Video facts returned by YouTube lookups and stored in room queues.
+@derive(Eq, Show)
+pub struct Video {
+    pub video: str,
+    pub title: str,
+    pub channel: str,
+    pub seconds: i64,
+}
+
+/// Settings chosen when creating or updating a room.
+pub struct NewRoom {
+    pub host_only: bool,
+    pub max_seconds: i64,
+    pub repeat_seconds: i64,
+}
+
+/// Who is acting in a room.
+pub struct RoomActor {
+    pub actor: Vec<u8>,
+    pub poster: Option<Vec<u8>>,
+    pub staff: Option<board.Staff>,
+}
+
+/// Room state read from PostgreSQL plus live viewer count.
+pub struct Room {
+    pub id: i64,
+    pub name: str,
+    pub shared: bool,
+    pub host_poster: Option<Vec<u8>>,
+    pub host_only: bool,
+    pub max_seconds: i64,
+    pub repeat_seconds: i64,
+    pub paused: bool,
+    pub idle: bool,
+    pub active_at: str,
+    pub host: str,
+    pub host_trip: str,
+    pub queued: i64,
+    pub newest_queued: i64,
+    pub playing_id: i64,
+    pub video: str,
+    pub title: str,
+    pub seconds: i64,
+    pub elapsed: f64,
+    pub author: str,
+    pub tripcode: str,
+    pub ups: i64,
+    pub skips: i64,
+    pub plays_from: f64,
+    pub gone: bool,
+    pub viewers: i64,
+}
+
+pub fn room_active(r: Room) -> bool {
+    r.viewers > 0 && r.playing_id != 0
+}
+
+/// One queued video entry in room playback order.
+pub struct QueuedVideo {
+    pub id: i64,
+    pub video: str,
+    pub title: str,
+    pub seconds: i64,
+    pub author: str,
+    pub tripcode: str,
+    pub mine: bool,
+    pub prev_id: i64,
+    pub next_id: i64,
+}
+
+/// Room state tailored to one visitor.
+pub struct RoomView {
+    pub room: Room,
+    pub queue: Vec<QueuedVideo>,
+    pub own_queued: i64,
+    pub is_host: bool,
+    pub manages: bool,
+    pub can_skip: bool,
+    pub upped: bool,
+    pub voted: bool,
+    pub need_skip: i64,
+}
+
+pub fn own_shown(v: RoomView) -> i64 {
+    let n: i64 = 0
+    for q in v.queue {
+        if q.mine { n += 1 }
+    }
+    n
+}
+
+/// Who has the room open, seen by one visitor.
+pub struct Audience {
+    pub viewers: i64,
+    pub watching: bool,
+}
+
+pub fn skips_needed(a: Audience) -> i64 {
+    if a.viewers <= 1 {
+        return 1
+    }
+    let half = (a.viewers + 1) / 2
+    if half < 2 { 2 } else if half > 5 { 5 } else { half }
+}
+
+/// Format a length in seconds as 2:58 or 1:02:58.
+pub fn clock_fmt(seconds: i64) -> str {
+    let s = if seconds < 0 { 0 } else { seconds }
+    let out = ""
+    if s >= 3600 {
+        std.text.push_i64(mut out, s / 3600)
+        out.push(":")
+        let m = (s / 60) % 60
+        if m < 10 { out.push("0") }
+        std.text.push_i64(mut out, m)
+        out.push(":")
+        let sec = s % 60
+        if sec < 10 { out.push("0") }
+        std.text.push_i64(mut out, sec)
+        return out
+    }
+    std.text.push_i64(mut out, s / 60)
+    out.push(":")
+    let sec = s % 60
+    if sec < 10 { out.push("0") }
+    std.text.push_i64(mut out, sec)
+    out
+}
+
+pub fn check_options(opts: NewRoom) fails { board.Failure } {
+    let ok_len = false
+    for n in LENGTHS {
+        if n == opts.max_seconds { ok_len = true; break }
+    }
+    if !ok_len {
+        fail .Invalid("Pick a video length from the list.")
+    }
+    let ok_rep = false
+    for n in REPEATS {
+        if n == opts.repeat_seconds { ok_rep = true; break }
+    }
+    if !ok_rep {
+        fail .Invalid("Choose how often a video may repeat from the list.")
+    }
+}
+
+pub fn playlist_id(raw_link: str, strict: bool) -> str {
+    let link = normalize_line(raw_link)
+    if link.is_empty() { return "" }
+    let full = if link.contains("://") { link } else { "https://$link" }
+    let scheme_end = if full.starts_with("https://") {
+        8u64
+    } else if full.starts_with("http://") {
+        7u64
+    } else {
+        return ""
+    }
+    let rest: view str = full[scheme_end..full.len()]
+    let path_at = find_any_delim(rest, "/?#")
+    let authority: str = rest[0..path_at].clone()
+    // Reject userinfo or explicit ports.
+    if authority.contains("@") || authority.contains(":") { return "" }
+    let host = ascii_lower(authority)
+    let valid_host = match host {
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" | "www.youtube-nocookie.com" | "youtu.be" => true,
+        _ => false,
+    }
+    if !valid_host { return "" }
+    let tail: view str = rest[path_at..rest.len()]
+    let q_at = tail.find("?") catch { NotFound {} => return "" }
+    let path: view str = tail[0..q_at]
+    if strict && path != "/playlist" { return "" }
+    let after_q: view str = tail[q_at + 1..tail.len()]
+    let frag_at = after_q.find("#") catch { NotFound {} => after_q.len() }
+    let query: str = after_q[0..frag_at].clone()
+    let id = query_value(query, "list")
+    if !is_playlist_id(id) { return "" }
+    id.clone()
+}
+
+pub fn video_id(raw_link: str) -> str {
+    let link = normalize_line(raw_link)
+    if link.is_empty() { return "" }
+    let full = if link.contains("://") { link } else { "https://$link" }
+    let p = markup.media_preview(full)
+    if p.kind == "youtube" { p.id } else { "" }
+}
+
+priv fn is_playlist_id(s: str) -> bool {
+    let n = s.len()
+    if n < 10 || n > 64 { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn find_any_delim(s: str, delims: str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        for j in 0..delims.len() {
+            if b == delims.byte(j) { return i }
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn query_value(query: str, key: str) -> str {
+    for pair in query.split("&") {
+        let eq = pair.find("=") catch { NotFound {} => continue }
+        let k: view str = pair[0..eq]
+        if k == key {
+            return pair[eq + 1..pair.len()].clone()
+        }
+    }
+    ""
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            b.push_byte(c + 32)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.to_str() catch { _ => s.clone() }
+}
+
+pub fn normalize_line(s: str) -> str {
+    let out = ""
+    let in_space = true
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        if is_ws_char(d.c) {
+            if !in_space {
+                out.push(" ")
+                in_space = true
+            }
+        } else {
+            out.push(s[pos..pos + d.len])
+            in_space = false
+        }
+        pos += d.len
+    }
+    out.trim().clone()
+}
+
+priv fn is_ws_char(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c || c == 0xa0
+}
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        n += 1
+        pos += d.len
+    }
+    n
+}
+
+pub fn cut_query(s: str) -> str {
+    let clean = normalize_line(s)
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < clean.len() {
+        if count >= 100 {
+            return clean[0..pos].trim().clone()
+        }
+        let d = std.text.decode_char(clean, pos)
+        pos += d.len
+        count += 1
+    }
+    clean
+}
+
+/// Shareable room coordinator holding cached open rooms and pending viewer notifications.
+pub struct State {
+    rooms: Vec<Room>,
+    changed: Vec<i64>,
+    seen: Map<i64, RoomSnap>,
+    empty_since_ns: Map<i64, u64>,
+    touched_ns: u64,
+    watched: i64,
+}
+
+struct RoomSnap {
+    viewers: i64,
+    playing_id: i64,
+    plays_from: f64,
+    paused: bool,
+    queued: i64,
+    newest_queued: i64,
+    ups: i64,
+    skips: i64,
+}
+
+pub fn new_state() -> State {
+    State {
+        rooms: [],
+        changed: [],
+        seen: Map.new(),
+        empty_since_ns: Map.new(),
+        touched_ns: 0,
+        watched: 0,
+    }
+}
+
+pub fn mark_changed(mut st: State, id: i64) {
+    for existing in st.changed {
+        if existing == id { return }
+    }
+    st.changed.push(id)
+}
+
+pub shareable service Service {
+    fn ready() -> bool;
+    fn all() -> Vec<Room>;
+    fn watched() -> i64;
+    fn take_changed() -> Vec<i64>;
+    fn mark_changed(id: i64);
+    fn apply_tick_snapshot(rooms: Vec<Room>, now_ns: u64) -> TickPlan;
+}
+
+pub struct TickPlan {
+    pub viewer_updates: Vec<(i64, i64)>,
+    pub changed_ids: Vec<i64>,
+    pub active_count: Option<i64>,
+    pub to_end: Vec<Room>,
+    pub to_wake: Vec<i64>,
+    pub to_rest: Vec<i64>,
+    pub to_touch: Vec<i64>,
+}
+
+pub layer Service.Live(shared: std.sync.Shared<std.sync.Mutex<State>>, yt_ready: bool): Service {
+    fn ready() -> bool { yt_ready }
+
+    fn all() -> Vec<Room> {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            clone_rooms(st.rooms)
+        }
+    }
+
+    fn watched() -> i64 {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            active_viewers(st.rooms)
+        }
+    }
+
+    fn take_changed() -> Vec<i64> {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            std.mem.take(mut st.changed)
+        }
+    }
+
+    fn mark_changed(id: i64) {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            mark_changed(mut st, id)
+        }
+    }
+
+    fn apply_tick_snapshot(rooms_in: Vec<Room>, now_ns: u64) -> TickPlan {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            let changed_ids = std.mem.take(mut st.changed)
+            let viewer_updates: Vec<(i64, i64)> = []
+            let to_end: Vec<Room> = []
+            let to_wake: Vec<i64> = []
+            let to_rest: Vec<i64> = []
+            let playing: Vec<i64> = []
+            let next_seen: Map<i64, RoomSnap> = Map.new()
+            let live_ids: Set<i64> = Set.new()
+
+            for r in rooms_in {
+                let _ = live_ids.insert(r.id)
+                if room_active(r) && !r.paused {
+                    playing.push(r.id)
+                }
+                let snap = RoomSnap {
+                    viewers: r.viewers,
+                    playing_id: r.playing_id,
+                    plays_from: r.plays_from,
+                    paused: r.paused,
+                    queued: r.queued,
+                    newest_queued: r.newest_queued,
+                    ups: r.ups,
+                    skips: r.skips,
+                }
+                match st.seen.get_view(r.id) {
+                    .None => {
+                        viewer_updates.push((r.id, r.viewers))
+                    },
+                    .Some(old) => {
+                        if old.viewers != r.viewers {
+                            viewer_updates.push((r.id, r.viewers))
+                        }
+                        let diff = old.playing_id != r.playing_id
+                            || old.plays_from != r.plays_from
+                            || old.paused != r.paused
+                            || old.queued != r.queued
+                            || old.newest_queued != r.newest_queued
+                            || old.ups != r.ups
+                            || old.skips != r.skips
+                        if diff {
+                            push_unique(mut changed_ids, r.id)
+                        }
+                    },
+                }
+                next_seen.insert(r.id, snap)
+
+                if r.playing_id != 0 && (r.gone || (!r.paused && r.elapsed >= r.seconds.to_f64() + PLAYER_LAG)) {
+                    to_end.push(clone_room(r))
+                } else if r.viewers > 0 {
+                    let _ = st.empty_since_ns.remove(r.id)
+                    if r.idle {
+                        to_wake.push(r.id)
+                    }
+                } else {
+                    match st.empty_since_ns.get_view(r.id) {
+                        .None => {
+                            st.empty_since_ns.insert(r.id, now_ns)
+                        },
+                        .Some(since) => {
+                            if !r.paused && now_ns >= since && now_ns - since >= GRACE_NS {
+                                to_rest.push(r.id)
+                            }
+                        },
+                    }
+                }
+            }
+
+            let watched_now = active_viewers(rooms_in)
+            let active_count: Option<i64> = if watched_now != st.watched {
+                st.watched = watched_now
+                .Some(watched_now)
+            } else {
+                .None
+            }
+
+            st.seen = next_seen
+            // Drop empty timers for rooms that are no longer open.
+            let stale_empty: Vec<i64> = []
+            st.empty_since_ns.for_each { k, _v =>
+                if !live_ids.contains(k) { stale_empty.push(k) }
+            }
+            for id in stale_empty {
+                let _ = st.empty_since_ns.remove(id)
+            }
+
+            let sorted = clone_rooms(rooms_in)
+            sorted.sort_by { a, b =>
+                if a.shared != b.shared {
+                    if a.shared { Ordering.Less } else { Ordering.Greater }
+                } else if a.viewers > b.viewers {
+                    Ordering.Less
+                } else if a.viewers < b.viewers {
+                    Ordering.Greater
+                } else if a.id > b.id {
+                    Ordering.Less
+                } else if a.id < b.id {
+                    Ordering.Greater
+                } else {
+                    Ordering.Equal
+                }
+            }
+            st.rooms = sorted
+
+            let to_touch: Vec<i64> = []
+            if !playing.is_empty() && (st.touched_ns == 0 || (now_ns >= st.touched_ns && now_ns - st.touched_ns >= TOUCH_EVERY_NS)) {
+                st.touched_ns = now_ns
+                to_touch = playing
+            }
+
+            TickPlan {
+                viewer_updates,
+                changed_ids,
+                active_count,
+                to_end,
+                to_wake,
+                to_rest,
+                to_touch,
+            }
+        }
+    }
+}
+
+priv fn push_unique(mut xs: Vec<i64>, id: i64) {
+    for x in xs {
+        if x == id { return }
+    }
+    xs.push(id)
+}
+
+pub fn active_viewers(xs: [Room]) -> i64 {
+    let n: i64 = 0
+    for r in xs {
+        if room_active(r) {
+            n += r.viewers
+        }
+    }
+    n
+}
+
+pub fn clone_room(r: Room) -> Room {
+    Room {
+        id: r.id,
+        name: r.name.clone(),
+        shared: r.shared,
+        host_poster: match r.host_poster { .Some(b) => .Some(b.clone()), .None => .None },
+        host_only: r.host_only,
+        max_seconds: r.max_seconds,
+        repeat_seconds: r.repeat_seconds,
+        paused: r.paused,
+        idle: r.idle,
+        active_at: r.active_at.clone(),
+        host: r.host.clone(),
+        host_trip: r.host_trip.clone(),
+        queued: r.queued,
+        newest_queued: r.newest_queued,
+        playing_id: r.playing_id,
+        video: r.video.clone(),
+        title: r.title.clone(),
+        seconds: r.seconds,
+        elapsed: r.elapsed,
+        author: r.author.clone(),
+        tripcode: r.tripcode.clone(),
+        ups: r.ups,
+        skips: r.skips,
+        plays_from: r.plays_from,
+        gone: r.gone,
+        viewers: r.viewers,
+    }
+}
+
+pub fn clone_rooms(xs: [Room]) -> Vec<Room> {
+    let out: Vec<Room> = Vec.with_capacity(xs.len())
+    for r in xs {
+        out.push(clone_room(r))
+    }
+    out
+}
+
+pub fn list() -> (Vec<Room>, Vec<Room>) needs { Service, sql.Db } fails { sql.Error } {
+    let settings = store.load_settings()?
+    let archived = store.archived_rooms(settings.mask_mentions)?
+    let all = Service.all()
+    let open: Vec<Room> = []
+    for r in all {
+        let is_arch = false
+        for a in archived {
+            if a.id == r.id { is_arch = true; break }
+        }
+        if !is_arch { open.push(r.clone()) }
+    }
+    (open, archived)
+}
+
+pub fn view(id: i64, by: RoomActor, rows: i64) -> RoomView needs { live.HubControl, sql.Db } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    let v = store.room_view(id, by, rows, settings.mask_mentions)?
+    let (viewers, watching) = live.HubControl.audience(id, web.bytes_key(by.actor.view_of()))
+    let aud = Audience { viewers, watching }
+    RoomView {
+        room: Room {
+            id: v.room.id,
+            name: v.room.name,
+            shared: v.room.shared,
+            host_poster: v.room.host_poster,
+            host_only: v.room.host_only,
+            max_seconds: v.room.max_seconds,
+            repeat_seconds: v.room.repeat_seconds,
+            paused: v.room.paused,
+            idle: v.room.idle,
+            active_at: v.room.active_at,
+            host: v.room.host,
+            host_trip: v.room.host_trip,
+            queued: v.room.queued,
+            newest_queued: v.room.newest_queued,
+            playing_id: v.room.playing_id,
+            video: v.room.video,
+            title: v.room.title,
+            seconds: v.room.seconds,
+            elapsed: v.room.elapsed,
+            author: v.room.author,
+            tripcode: v.room.tripcode,
+            ups: v.room.ups,
+            skips: v.room.skips,
+            plays_from: v.room.plays_from,
+            gone: v.room.gone,
+            viewers,
+        },
+        queue: v.queue,
+        own_queued: v.own_queued,
+        is_host: v.is_host,
+        manages: v.manages,
+        can_skip: v.can_skip,
+        upped: v.upped,
+        voted: v.voted,
+        need_skip: skips_needed(aud),
+    }
+}
+
+/// Runs one tick of the room clock: reads DB, updates in-memory state, executes transitions, broadcasts events.
+pub fn tick(now_ns: u64) needs { live.HubControl, Service, live.Hub, sql.Db } fails { sql.Error } {
+    let settings = store.load_settings()?
+    let list_rooms: Vec<Room> = if settings.rooms {
+        store.rooms_list(settings.mask_mentions)?
+    } else {
+        []
+    }
+    for i in 0..list_rooms.len() {
+        let (viewers, _) = live.HubControl.audience(list_rooms[i].id, "")
+        list_rooms[i].viewers = viewers
+    }
+    let plan = Service.apply_tick_snapshot(list_rooms, now_ns)
+    for (id, n) in plan.viewer_updates {
+        live.Hub.room_viewers(id, n)
+    }
+    if plan.active_count is .Some(n) {
+        live.Hub.active_rooms(n)
+    }
+    // Viewers hear about their changes even when the database refuses the next step.
+    let moved = try move_rooms(plan)
+    for id in plan.changed_ids {
+        live.Hub.room_changed(id)
+    }
+    if moved is .Err(e) { fail e }
+}
+
+priv fn move_rooms(plan: TickPlan) needs { sql.Db } fails { sql.Error } {
+    for r in plan.to_end {
+        store.end_video(r)?
+    }
+    for id in plan.to_wake {
+        store.wake_room(id)?
+    }
+    for id in plan.to_rest {
+        store.rest_room(id)?
+    }
+    if !plan.to_touch.is_empty() {
+        store.touch_rooms(plan.to_touch)?
+    }
+}
+
+/// Background clock loop; exits promptly when stop flag is set or token is cancelled.
+pub fn run(token: std.tasks.CancelToken) needs { live.HubControl, Service, live.Hub, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    while !token.is_cancelled() {
+        let now_ns = std.sys.Clock.now()
+        if (try tick(now_ns)) is .Err(e) {
+            std.sys.Stdio.eprintln("rooms: $e")
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: TICK_NS.to_i64() })
+    }
+}
+
+pub fn clear_queue(id: i64, by: RoomActor) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.clear_queue(id, by)?
+    Service.mark_changed(id)
+}
+
+pub fn shuffle_own_videos(id: i64, by: RoomActor) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.shuffle_own_videos(id, by)?
+    Service.mark_changed(id)
+}
+
+pub fn up(id: i64, video: i64, by: RoomActor) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.up_video(id, video, by)?
+    Service.mark_changed(id)
+}
+
+pub fn move_video(id: i64, video: i64, by: RoomActor, dir: str, own: bool) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.move_video(id, video, by, dir, own)?
+    Service.mark_changed(id)
+}
+
+pub fn skip(id: i64, video: i64, by: RoomActor) needs { live.HubControl, Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let (viewers, watching) = live.HubControl.audience(id, web.bytes_key(by.actor.view_of()))
+    let aud = Audience { viewers, watching }
+    store.skip_video(id, video, by, aud)?
+    Service.mark_changed(id)
+}
+
+pub fn control(id: i64, by: RoomActor, action: str, seconds: i64) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.control_room(id, by, action, seconds)?
+    Service.mark_changed(id)
+}
+
+pub fn update(id: i64, by: RoomActor, name: str, opts: NewRoom) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    check_options(opts)?
+    if name.is_empty() {
+        fail .Invalid("Enter a room name.")
+    }
+    if char_count(name) > MAX_SUBJECT {
+        fail .Invalid("The name is longer than 100 characters.")
+    }
+    let settings = store.load_settings()?
+    store.update_room(id, by, name, opts, settings.mask_mentions)?
+    Service.mark_changed(id)
+}
+
+pub fn archive(id: i64, by: RoomActor) needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    store.archive_room(id, by)?
+    Service.mark_changed(id)
+}
+
+pub fn enqueue(n: store.NewPost, videos: [Video], playlist: bool) -> i64 needs { Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let added = store.add_videos(n, videos, playlist)?
+    Service.mark_changed(n.thread_id)
+    added
+}

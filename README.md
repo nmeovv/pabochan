@@ -1,6 +1,6 @@
 # pabochan
 
-An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
+An anonymous imageboard. One [Blood](https://github.com/anomalyco/blood) program, PostgreSQL and ffmpeg.
 
 - Threads with pictures, video and audio, live updates, a catalog and archives. Reading, posting and reacting work without JavaScript.
 - Long threads open on the newest replies. The number is a setting, and earlier replies load in place or by page.
@@ -116,7 +116,7 @@ Enable “Now watching” to pin one message in the shared room’s topic. The b
 
 ## Develop
 
-You need Go 1.27, ffmpeg, golangci-lint and PostgreSQL 18 with pg_trgm. The migration enables the extension. On managed databases, ask the database owner to enable it if the app role lacks permission.
+You need Linux on x86-64, Blood 0.0.26, Clang 16 or newer, ffmpeg and PostgreSQL 18 with pg_trgm. The program loads libcurl, libcrypto 3 and libargon2 at run time. The migration enables pg_trgm. On managed databases, ask the database owner to enable it if the app role lacks permission.
 
 ```sh
 make dev ARGS="admin yourname"
@@ -125,16 +125,10 @@ make dev
 
 The first command creates an admin and asks for a password, run it once. `make dev` starts PostgreSQL in Docker on port 5440 and serves the site at http://127.0.0.1:8080. It works without `.env`. All checkouts share this database and the files in `~/.cache/pabochan-dev`. A new database has no boards, create them at `/staff/boards`.
 
-```sh
-docker run -d --name chan-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:5439:5432 postgres:18-alpine
-export TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:5439/postgres?sslmode=disable'
-make test lint
-```
+`make run` needs `DATABASE_URL` in `.env`. `make test lint` needs no database. The program reads `static/`, `migrations/` and the captcha sounds from the folder it starts in, so run it from the root of the repository. The code layout and rules are in [AGENTS.md](AGENTS.md).
 
-`make run` needs `DATABASE_URL` in `.env`. The code layout and rules are in [AGENTS.md](AGENTS.md).
-
-The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](internal/web/static/google-sans-license.txt).
+The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](static/google-sans-license.txt).
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](LICENSE). Parts taken from other projects are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

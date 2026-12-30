@@ -1,0 +1,538 @@
+/// Release calendar types, filter parsing, Korean date math, and background scheduler.
+namespace releases
+
+pub const RELEASE_LIMIT: i64 = 500
+pub const POLL_INTERVAL_NS: u64 = 60_000_000_000
+pub const RETRY_AFTER_SECS: i64 = 3600
+pub const COVER_BATCH: u64 = 25
+pub const MAX_COVER_ERRORS: u64 = 5
+pub const KST_OFFSET_SECS: i64 = 9 * 3600
+
+/// One parsed release row shown on the calendar and home page.
+@derive(Eq, Show)
+pub struct Release {
+    pub post_id: i64,
+    pub day: str,
+    pub at: str,
+    pub artist: str,
+    pub kind: str,
+    pub title: str,
+    pub track: str,
+    pub youtube: str,
+    pub spotify: str,
+    pub source_url: str,
+    pub cover: str,
+    pub artist_ids: Vec<i64>,
+}
+
+/// One WordPress post from the release source with its parsed releases.
+pub struct ReleasePost {
+    pub id: i64,
+    pub modified: str,
+    pub source_url: str,
+    pub cover_url: str,
+    pub artist_ids: Vec<i64>,
+    pub releases: Vec<Release>,
+}
+
+/// Artist entry controlling calendar visibility.
+pub struct ReleaseArtist {
+    pub id: i64,
+    pub name: str,
+    pub enabled: bool,
+    pub posts: i64,
+}
+
+/// Query filter for `/releases/`.
+@derive(Eq, Show)
+pub struct ReleaseFilter {
+    pub year: i64,
+    pub month: i64,
+    pub artist_id: i64,
+    pub query: str,
+}
+
+pub fn is_one_month(f: ReleaseFilter) -> bool {
+    f.year != 0 && f.month != 0
+}
+
+pub fn filter_path(f: ReleaseFilter) -> str {
+    let parts: Vec<str> = []
+    if f.artist_id != 0 {
+        let p = "artist="
+        std.text.push_i64(mut p, f.artist_id)
+        parts.push(p)
+    }
+    if f.month != 0 {
+        let p = "month="
+        std.text.push_i64(mut p, f.month)
+        parts.push(p)
+    }
+    if !f.query.is_empty() {
+        let p = "q="
+        p.push(rooms.url_encode(f.query))
+        parts.push(p)
+    }
+    if f.year != 0 {
+        let p = "year="
+        std.text.push_i64(mut p, f.year)
+        parts.push(p)
+    }
+    let out = "/releases/?"
+    out.push(std.text.join(parts, "&"))
+    out
+}
+
+pub fn shift_month(f: ReleaseFilter, by: i64) -> ReleaseFilter {
+    let total = f.year * 12 + (f.month - 1) + by
+    let y = floor_div(total, 12)
+    let m = (total - y * 12) + 1
+    ReleaseFilter {
+        year: y,
+        month: m,
+        artist_id: f.artist_id,
+        query: f.query.clone(),
+    }
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a - q * b
+    if r < 0 { q - 1 } else { q }
+}
+
+/// Parse `/releases/` query parameters; an empty filter defaults to today's year and month.
+pub fn parse_filter(raw_query: str, today_year: i64, today_month: i64) -> ReleaseFilter fails { board.Failure } {
+    let has_year = query_has(raw_query, "year")
+    let has_month = query_has(raw_query, "month")
+    let has_artist = query_has(raw_query, "artist")
+    let q = rooms.cut_query(query_get(raw_query, "q"))
+    if !has_year && !has_month && !has_artist && q.is_empty() {
+        return ReleaseFilter { year: today_year, month: today_month, artist_id: 0, query: "" }
+    }
+    let year = read_filter_int(raw_query, "year", 1990, 2100)?
+    let month = read_filter_int(raw_query, "month", 1, 12)?
+    let artist_id = read_filter_int(raw_query, "artist", 1, 9_007_199_254_740_992)?
+    ReleaseFilter { year, month, artist_id, query: q }
+}
+
+priv fn read_filter_int(raw: str, key: str, low: i64, high: i64) -> i64 fails { board.Failure } {
+    let v = query_get(raw, key)
+    if v.is_empty() { return 0 }
+    let n = std.num.parse_i64(v) catch { _ => fail .NotFound }
+    if n < low || n > high { fail .NotFound }
+    n
+}
+
+pub fn query_has(raw: str, key: str) -> bool {
+    if raw.is_empty() { return false }
+    for pair in raw.split("&") {
+        if pair.is_empty() { continue }
+        match (try pair.find("=")) {
+            .Ok(eq) => {
+                if pair[0..eq] == key { return true }
+            },
+            .Err(_) => {
+                if pair == key { return true }
+            },
+        }
+    }
+    false
+}
+
+pub fn query_get(raw: str, key: str) -> str {
+    if raw.is_empty() { return "" }
+    for pair in raw.split("&") {
+        if pair.is_empty() { continue }
+        match (try pair.find("=")) {
+            .Ok(eq) => {
+                if pair[0..eq] == key {
+                    return url_decode(pair[eq + 1..pair.len()].clone())
+                }
+            },
+            .Err(_) => {
+                if pair == key { return "" }
+            },
+        }
+    }
+    ""
+}
+
+pub fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < s.len() {
+            match (hex_val(s.byte(i + 1)), hex_val(s.byte(i + 2))) {
+                (.Some(hi), .Some(lo)) => {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                },
+                _ => {
+                    out.push_byte(b)
+                    i += 1
+                },
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else { .None }
+}
+
+pub struct CalendarStatus {
+    pub ready: bool,
+    pub finished_at: str,
+    pub finished_date: str,
+    pub finished_dow: i64,
+    pub finished_hm: str,
+}
+
+pub struct ReleaseStatus {
+    pub started_at: str,
+    pub started_epoch: i64,
+    pub has_started: bool,
+    pub finished_at: str,
+    pub finished_date: str,
+    pub finished_dow: i64,
+    pub finished_hm: str,
+    pub error: str,
+    pub posts: i64,
+    pub covers: i64,
+}
+
+pub struct ReleasePatch {
+    pub releases: bool,
+    pub releases_home: bool,
+    pub release_covers: bool,
+    pub release_new_artists: bool,
+    pub release_hours: i64,
+}
+
+/// Returns today's date in KST as (year, month, day, "YYYY-MM-DD").
+pub fn korean_today() -> (i64, i64, i64, str) needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let unix_secs = ts.ns / 1_000_000_000
+    let kst_secs = unix_secs + KST_OFFSET_SECS
+    let days = floor_div(kst_secs, 86_400)
+    let (y, m, d) = civil_from_days(days)
+    (y, m, d, format_ymd(y, m, d))
+}
+
+/// Howard Hinnant's civil_from_days algorithm converting Unix epoch day count to (year, month, day).
+pub fn civil_from_days(z_in: i64) -> (i64, i64, i64) {
+    let z = z_in + 719_468
+    let era = floor_div(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    (year, m, d)
+}
+
+/// Howard Hinnant's days_from_civil algorithm converting (year, month, day) to Unix epoch day count.
+pub fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y_in - 1 } else { y_in }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+/// Day of week where 0 = Sunday .. 6 = Saturday.
+pub fn day_of_week(y: i64, m: i64, d: i64) -> i64 {
+    let days = days_from_civil(y, m, d)
+    let r = (days + 4) % 7
+    if r < 0 { r + 7 } else { r }
+}
+
+pub fn format_ymd(y: i64, m: i64, d: i64) -> str {
+    let out = ""
+    if y < 1000 { out.push("0") }
+    if y < 100 { out.push("0") }
+    if y < 10 { out.push("0") }
+    std.text.push_i64(mut out, y)
+    out.push("-")
+    if m < 10 { out.push("0") }
+    std.text.push_i64(mut out, m)
+    out.push("-")
+    if d < 10 { out.push("0") }
+    std.text.push_i64(mut out, d)
+    out
+}
+
+pub fn parse_ymd(s: str) -> Option<(i64, i64, i64)> {
+    if s.len() < 10 || s.byte(4) != '-' || s.byte(7) != '-' { return .None }
+    if !s.is_char_boundary(4) || !s.is_char_boundary(5) || !s.is_char_boundary(7) || !s.is_char_boundary(8) || !s.is_char_boundary(10) { return .None }
+    let y = std.num.parse_i64(s[0..4]) catch { _ => return .None }
+    let m = std.num.parse_i64(s[5..7]) catch { _ => return .None }
+    let d = std.num.parse_i64(s[8..10]) catch { _ => return .None }
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    .Some((y, m, d))
+}
+
+pub fn due(status: ReleaseStatus, hours: i64, now_epoch_secs: i64) -> bool {
+    if !status.has_started { return true }
+    let wait_secs = hours * 3600
+    let eff = if !status.error.is_empty() && wait_secs > RETRY_AFTER_SECS { RETRY_AFTER_SECS } else { wait_secs }
+    now_epoch_secs - status.started_epoch >= eff
+}
+
+pub struct SchedulerState {
+    wake: bool,
+    running: bool,
+}
+
+pub fn new_scheduler_state() -> SchedulerState {
+    SchedulerState { wake: false, running: false }
+}
+
+pub shareable service Service {
+    fn refresh();
+    fn running() -> bool;
+    fn take_wake() -> bool;
+    fn set_running(on: bool);
+}
+
+pub layer Service.Live(shared: std.sync.Shared<std.sync.Mutex<SchedulerState>>): Service {
+    fn refresh() {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            st.wake = true
+        }
+    }
+
+    fn running() -> bool {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            st.running || st.wake
+        }
+    }
+
+    fn take_wake() -> bool {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            let w = st.wake
+            st.wake = false
+            w
+        }
+    }
+
+    fn set_running(on: bool) {
+        std.sync.Shared.with_mutex(shared) { mut st =>
+            st.running = on
+        }
+    }
+}
+
+/// Run one full source check (index, artists, changed posts, cancellations, covers).
+pub fn check(src: SourceConfig) needs { Service, store.Changes, sql.Db, http.Client, media.Library, std.sys.Clock, std.sys.Stdio } {
+    Service.set_running(true)
+    defer Service.set_running(false)
+    let err_msg = ""
+    if (try store.start_release_check()) is .Err(e) {
+        err_msg = "$e"
+    } else if (try scan(src)) is .Err(e) {
+        err_msg = e.msg
+    }
+    if (try store.finish_release_check(err_msg)) is .Err(e) {
+        std.sys.Stdio.eprintln("releases: finish check: $e")
+    }
+    if (try store.load_settings()) is .Ok(settings) {
+        if settings.release_covers {
+            if (try sync_covers(src)) is .Err(e) {
+                std.sys.Stdio.eprintln("releases: covers: ${e.msg}")
+            }
+        }
+    }
+    if !err_msg.is_empty() {
+        std.sys.Stdio.eprintln("releases: $err_msg")
+    }
+}
+
+priv fn scan(src: SourceConfig) needs { store.Changes, sql.Db, http.Client, std.sys.Clock, std.sys.Stdio } fails { SourceError } {
+    let entries = source_index(src)?
+    let known = store.release_index() catch { e => fail SourceError { msg: "$e" } }
+    sync_artists(src, entries)?
+    let stale: Vec<SourceEntry> = []
+    for e in entries {
+        match known.lookup(e.id) {
+            .Some(mod_gmt) if mod_gmt == e.modified_gmt => continue,
+            _ => stale.push(e.clone()),
+        }
+    }
+    let i: u64 = 0
+    while i < stale.len() {
+        let end = if i + DETAIL_PAGE < stale.len() { i + DETAIL_PAGE } else { stale.len() }
+        let chunk: Vec<SourceEntry> = []
+        for j in i..end {
+            chunk.push(stale[j].clone())
+        }
+        let posts = load_posts(src, chunk)?
+        store.save_release_posts(posts) catch { e => fail SourceError { msg: "$e" } }
+        i = end
+    }
+    let present: Vec<i64> = Vec.with_capacity(entries.len())
+    for e in entries {
+        present.push(e.id)
+    }
+    let (_, _, _, today_iso) = korean_today()
+    store.drop_cancelled_releases(present, today_iso) catch { e => fail SourceError { msg: "$e" } }
+}
+
+priv fn sync_artists(src: SourceConfig, entries: [SourceEntry]) needs { store.Changes, sql.Db, http.Client, std.sys.Clock } fails { SourceError } {
+    let groups: Vec<i64> = []
+    let soloists: Vec<i64> = []
+    for e in entries {
+        for gid in e.groups { groups.push(gid) }
+        for sid in e.soloists { soloists.push(sid) }
+    }
+    let all: Vec<ReleaseArtist> = []
+    let g_unique = sort_unique_i64(mut groups)
+    let found_g = source_artists(src, "group", g_unique)?
+    for a in found_g { all.push(a.clone()) }
+    let s_unique = sort_unique_i64(mut soloists)
+    let found_s = source_artists(src, "artist_solo", s_unique)?
+    for a in found_s { all.push(a.clone()) }
+    let settings = store.load_settings() catch { e => fail SourceError { msg: "$e" } }
+    store.save_release_artists(all, settings.release_new_artists) catch { e => fail SourceError { msg: "$e" } }
+}
+
+priv fn load_posts(src: SourceConfig, entries: [SourceEntry]) -> Vec<ReleasePost> needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { SourceError } {
+    let by_id: Map<i64, u64> = Map.new()
+    let ids: Vec<i64> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        by_id.insert(entries[i].id, i)
+        ids.push(entries[i].id)
+    }
+    let details = source_details(src, ids)?
+    let out: Vec<ReleasePost> = []
+    for d in details {
+        let .Some(idx) = by_id.lookup(d.id) else { continue }
+        let e = entries[idx]
+        let found = parse(d.title, d.content, d.excerpt)
+        if found.is_empty() {
+            std.sys.Stdio.eprintln("releases: no dates in a post: ${d.link}")
+        }
+        let artist_ids: Vec<i64> = []
+        for gid in e.groups { artist_ids.push(gid) }
+        for sid in e.soloists { artist_ids.push(sid) }
+        out.push(ReleasePost {
+            id: d.id,
+            modified: e.modified_gmt.clone(),
+            source_url: source_link(src, d.link),
+            cover_url: d.cover_url.clone(),
+            artist_ids,
+            releases: found,
+        })
+    }
+    out
+}
+
+priv fn sync_covers(src: SourceConfig) needs { store.Changes, sql.Db, http.Client, media.Library, std.sys.Clock } fails { SourceError } {
+    let stale = store.stale_covers() catch { e => fail SourceError { msg: "$e" } }
+    if stale.is_empty() { return }
+    let failed: u64 = 0
+    let last_err = ""
+    let i: u64 = 0
+    while i < stale.len() {
+        let settings = store.load_settings() catch { e => fail SourceError { msg: "$e" } }
+        if !settings.releases || !settings.release_covers {
+            if !last_err.is_empty() { fail SourceError { msg: last_err } }
+            return
+        }
+        let end = if i + COVER_BATCH < stale.len() { i + COVER_BATCH } else { stale.len() }
+        let ids: Vec<i64> = []
+        let froms: Vec<str> = []
+        let names: Vec<str> = []
+        for j in i..end {
+            if failed >= MAX_COVER_ERRORS { break }
+            let p = stale[j]
+            match (try fetch_and_save_cover(src, p.cover_url)) {
+                .Ok(name) => {
+                    failed = 0
+                    ids.push(p.id)
+                    froms.push(p.cover_url.clone())
+                    names.push(name)
+                },
+                .Err(e) => {
+                    failed += 1
+                    last_err = "cover of post ${p.id}: ${e.msg}"
+                },
+            }
+        }
+        if !ids.is_empty() {
+            store.set_release_covers(ids, froms, names) catch { e => fail SourceError { msg: "$e" } }
+        }
+        if failed >= MAX_COVER_ERRORS {
+            fail SourceError { msg: last_err }
+        }
+        i = end
+    }
+    let used = store.release_covers() catch { e => fail SourceError { msg: "$e" } }
+    media.Library.keep_covers(used) catch { e => fail SourceError { msg: "$e" } }
+    if !last_err.is_empty() { fail SourceError { msg: last_err } }
+}
+
+priv fn fetch_and_save_cover(src: SourceConfig, address: str) -> str needs { http.Client, media.Library, std.sys.Clock } fails { SourceError } {
+    let data = source_cover(src, address)?
+    media.Library.save_cover(data) catch { e => fail SourceError { msg: "$e" } }
+}
+
+priv fn sort_unique_i64(mut xs: Vec<i64>) -> Vec<i64> {
+    if xs.is_empty() { return [] }
+    xs.sort()
+    let out: Vec<i64> = [xs[0]]
+    for i in 1..xs.len() {
+        if xs[i] != xs[i - 1] {
+            out.push(xs[i])
+        }
+    }
+    out
+}
+
+/// Background release calendar loop; stops when `token` is cancelled.
+pub fn run(src: SourceConfig, token: std.tasks.CancelToken) needs { Service, store.Changes, sql.Db, http.Client, media.Library, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let check_now = true
+    while !token.is_cancelled() {
+        if (try store.load_settings()) is .Ok(settings) {
+            if settings.releases {
+                match (try store.release_status()) {
+                    .Ok(status) => {
+                        let now_epoch = std.sys.Clock.wall().ns / 1_000_000_000
+                        if check_now || due(status, settings.release_hours, now_epoch) {
+                            check(src)
+                        }
+                    },
+                    .Err(e) => std.sys.Stdio.eprintln("releases: $e"),
+                }
+            }
+        }
+        // Sleep in short slices so refresh() and cancellation respond quickly.
+        let waited_ns: u64 = 0
+        check_now = false
+        while waited_ns < POLL_INTERVAL_NS && !token.is_cancelled() {
+            if Service.take_wake() {
+                check_now = true
+                break
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+            waited_ns += 250_000_000
+        }
+    }
+}

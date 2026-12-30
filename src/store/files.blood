@@ -1,0 +1,230 @@
+/// File persistence, duplicate/similar ban checks, cleanup queue and alias lookup.
+namespace store
+
+@derive(sql.Row)
+priv struct FileIdRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct FileRecordRow {
+    id: i64,
+    changed: i64,
+}
+
+@derive(sql.Row)
+priv struct FileBoolRow {
+    ok: bool,
+}
+
+@derive(sql.Row)
+priv struct FileAliasRow {
+    val: str,
+}
+
+@derive(sql.Row)
+priv struct CleanupQueueRow {
+    ticket: i64,
+    id: i64,
+    sha256: str,
+    ext: str,
+    thumb_ext: str,
+}
+
+pub fn save_file(staged: media.Staged, similar_bans: bool) -> i64 needs { sql.Db, Changes, media.Library } fails { sql.Error, board.Failure } {
+    let f = staged.file.clone()
+    let ticket = queue_upload(f.sha256, f.ext, f.thumb_ext)?
+    let saved_id: i64 = 0
+    let changed = false
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let rec = record_file(ticket, f, staged.fingerprint.to_i64()) catch {
+                sql.Error.Connection => return .Err(.Connection),
+                sql.Error.Busy => return .Err(.Busy),
+                sql.Error.Timeout => return .Err(.Timeout),
+                sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                sql.Error.Constraint => return .Err(.Constraint),
+                sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                sql.Error.NotFound => return .Err(.NotFound),
+                sql.Error.Decode => return .Err(.Decode),
+                sql.Error.Transaction => return .Err(.Transaction),
+                sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                sql.Error.Usage => return .Err(.Usage),
+                sql.Error.Internal => return .Err(.Internal),
+                bf => fail bf,
+            }
+            check_file_ban([rec.id], staged.original_sha, similar_bans) catch {
+                sql.Error.Connection => return .Err(.Connection),
+                sql.Error.Busy => return .Err(.Busy),
+                sql.Error.Timeout => return .Err(.Timeout),
+                sql.Error.UniqueViolation => return .Err(.UniqueViolation),
+                sql.Error.ForeignKeyViolation => return .Err(.ForeignKeyViolation),
+                sql.Error.Constraint => return .Err(.Constraint),
+                sql.Error.Syntax { at } => return .Err(.Syntax { at: at }),
+                sql.Error.NotFound => return .Err(.NotFound),
+                sql.Error.Decode => return .Err(.Decode),
+                sql.Error.Transaction => return .Err(.Transaction),
+                sql.Error.MigrationMismatch { version } => return .Err(.MigrationMismatch { version: version }),
+                sql.Error.Usage => return .Err(.Usage),
+                sql.Error.Internal => return .Err(.Internal),
+                bf => fail bf,
+            }
+            // Before the commit, so a row never points to a file that is not there.
+            media.Library.keep(staged)?
+            saved_id = rec.id
+            changed = rec.changed != 0
+            .Ok(())
+        }
+    }?
+    if changed {
+        Changes.raise()
+    }
+    saved_id
+}
+
+pub fn queue_upload(sha256: str, ext: str, thumb_ext: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let row = sql.query_one<FileIdRow>(
+        "INSERT INTO media_cleanup_queue (sha256, ext, thumb_ext, ready_at) VALUES ($1, $2, $3, now() + interval '1 hour') RETURNING id",
+        [sql.Val.Text(sha256.clone()), sql.Val.Text(ext.clone()), sql.Val.Text(thumb_ext.clone())],
+    )?
+    row.id
+}
+
+pub fn claim_media(ticket: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let affected = sql.exec(
+        "DELETE FROM media_cleanup_queue WHERE id = $1 RETURNING pg_advisory_xact_lock(hashtextextended(sha256, 1))",
+        [sql.Val.Int(ticket)],
+    )?
+    affected > 0
+}
+
+priv fn record_file(ticket: i64, f: File, fingerprint: i64) -> FileRecordRow needs { sql.Db } fails { sql.Error, board.Failure } {
+    if !claim_media(ticket)? {
+        fail board.Failure.NotFound
+    }
+    sql.query_one<FileRecordRow>(
+        "INSERT INTO files (sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint, codec, has_audio) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint = excluded.fingerprint, clean_after = NULL, codec = excluded.codec, has_audio = excluded.has_audio, width = excluded.width, height = excluded.height, duration_ms = excluded.duration_ms, thumb_ext = excluded.thumb_ext, thumb_width = excluded.thumb_width, thumb_height = excluded.thumb_height RETURNING id, (old.id IS NOT NULL AND (old.width, old.height, old.thumb_ext, old.thumb_width, old.thumb_height, old.duration_ms, old.codec, old.has_audio) IS DISTINCT FROM (new.width, new.height, new.thumb_ext, new.thumb_width, new.thumb_height, new.duration_ms, new.codec, new.has_audio))::int::bigint AS changed",
+        [
+            sql.Val.Text(f.sha256.clone()),
+            sql.Val.Text(f.kind.clone()),
+            sql.Val.Text(f.ext.clone()),
+            sql.Val.Int(f.size),
+            sql.Val.Int(f.width),
+            sql.Val.Int(f.height),
+            sql.Val.Text(f.thumb_ext.clone()),
+            sql.Val.Int(f.thumb_width),
+            sql.Val.Int(f.thumb_height),
+            sql.Val.Int(f.duration_ms),
+            sql.Val.Int(fingerprint),
+            sql.Val.Text(f.codec.clone()),
+            sql.Val.Bool(f.has_audio),
+        ],
+    )?
+}
+
+pub fn check_file_ban(ids: [i64], original_sha: str, similar: bool) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let csv = join_i64_csv(ids)
+    let row = sql.query_one<FileBoolRow>(
+        "SELECT (EXISTS (SELECT FROM banned_files WHERE sha256 = $2 OR sha256 IN (SELECT sha256 FROM files WHERE id = ANY(string_to_array($1, ',')::bigint[]))) OR ($3 AND EXISTS (SELECT FROM files f JOIN banned_files b ON bit_count((f.fingerprint # b.fingerprint)::bit(64)) <= 8 WHERE f.id = ANY(string_to_array($1, ',')::bigint[]) AND f.fingerprint <> 0 AND b.fingerprint <> 0))) AS ok",
+        [sql.Val.Text(csv), sql.Val.Text(original_sha.clone()), sql.Val.Bool(similar)],
+    )?
+    if row.ok {
+        fail .Invalid("This file is banned.")
+    }
+}
+
+pub fn media_alias(name: str, thumb: bool) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let q = if thumb {
+        "SELECT f.sha256 || '.' || f.thumb_ext AS val FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.thumbnail = $1"
+    } else {
+        "SELECT f.sha256 || '.' || f.ext AS val FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.original = $1"
+    }
+    let row = sql.query_opt<FileAliasRow>(q, [sql.Val.Text(name.clone())])?
+    match row {
+        .Some(r) => .Some(r.val),
+        .None => .None,
+    }
+}
+
+priv fn queue_unused_files() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            try {
+                let rows = sql.query_as<FileIdRow>(
+                    "SELECT f.id FROM files f WHERE f.touched_at < now() - interval '1 hour' AND NOT EXISTS (SELECT FROM post_files pf WHERE pf.file_id = f.id) LIMIT 1000 FOR UPDATE SKIP LOCKED",
+                    [],
+                )?
+                if rows.is_empty() {
+                    return .Ok(())
+                }
+                let ids: Vec<i64> = []
+                for r in rows {
+                    ids.push(r.id)
+                }
+                let csv = join_i64_csv(ids.view_of())
+                let _ = sql.exec(
+                    "WITH gone AS (DELETE FROM files f WHERE f.id = ANY(string_to_array($1, ',')::bigint[]) AND f.touched_at < now() - interval '1 hour' AND NOT EXISTS (SELECT FROM post_files pf WHERE pf.file_id = f.id) RETURNING id, sha256, ext, thumb_ext) INSERT INTO media_cleanup_queue (file_id, sha256, ext, thumb_ext) SELECT id, sha256, ext, thumb_ext FROM gone",
+                    [sql.Val.Text(csv)],
+                )?
+                ()
+            }
+        }
+    }?
+}
+
+pub fn drop_unused_files() needs { sql.Db, media.Library } fails { sql.Error, board.Failure } {
+    queue_unused_files()?
+    let pending = sql.query_as<CleanupQueueRow>(
+        "SELECT id AS ticket, coalesce(file_id, 0)::bigint AS id, sha256, ext, thumb_ext FROM media_cleanup_queue WHERE ready_at <= now() ORDER BY ready_at, id LIMIT 1000",
+        [],
+    )?
+    let first_err: Option<board.Failure> = .None
+    for item in pending {
+        let ticket = item.ticket
+        let item_id = item.id
+        let item_sha = item.sha256.clone()
+        let item_ext = item.ext.clone()
+        let item_thumb = item.thumb_ext.clone()
+        let kept = false
+        let step_res = try {
+            sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    try {
+                        if !claim_media(ticket)? {
+                            return .Ok(())
+                        }
+                        let used = sql.query_one<FileBoolRow>(
+                            "SELECT EXISTS (SELECT FROM files WHERE sha256 = $1) AS ok",
+                            [sql.Val.Text(item_sha.clone())],
+                        )?
+                        if used.ok {
+                            return .Ok(())
+                        }
+                        let f = empty_file()
+                        f.id = item_id
+                        f.sha256 = item_sha.clone()
+                        f.ext = item_ext.clone()
+                        f.thumb_ext = item_thumb.clone()
+                        let rm_res = try { media.Library.remove(f)? }
+                        if rm_res is .Err(e) {
+                            if first_err.is_none() {
+                                first_err = .Some(e)
+                            }
+                            // The rollback keeps the ticket, so the next run tries again.
+                            kept = true
+                            return .Err(sql.Error.Internal)
+                        }
+                        ()
+                    }
+                }
+            }?
+        }
+        if step_res is .Err(se) {
+            if !kept { fail se }
+        }
+    }
+    if first_err is .Some(e) {
+        fail e
+    }
+}

@@ -1,0 +1,113 @@
+/// Poll directive parser and vote percentage rounding.
+namespace posts
+
+pub const MIN_POLL_OPTIONS: u64 = 2
+pub const MAX_POLL_OPTIONS: u64 = 10
+pub const MAX_POLL_QUESTION: u64 = 200
+pub const MAX_POLL_OPTION: u64 = 100
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Poll {
+    pub question: str
+    pub options: Vec<str>
+}
+
+pub struct ParsedPoll {
+    pub body: str
+    pub poll: Option<Poll>
+}
+
+pub fn poll_percent(votes: i64, total: i64) -> i64 {
+    if total <= 0 || votes <= 0 {
+        return 0
+    }
+    (votes * 100 + total / 2) / total
+}
+
+priv fn is_ascii_poll_prefix(s: str) -> bool {
+    if s.len() < 5 {
+        return false
+    }
+    let b0 = s.byte(0)
+    let b1 = s.byte(1)
+    let b2 = s.byte(2)
+    let b3 = s.byte(3)
+    let b4 = s.byte(4)
+    b0 == '#'
+        && (b1 == 'p' || b1 == 'P')
+        && (b2 == 'o' || b2 == 'O')
+        && (b3 == 'l' || b3 == 'L')
+        && (b4 == 'l' || b4 == 'L')
+}
+
+priv fn cut_poll_directive(line: str) -> Option<str> {
+    let trimmed = trim_unicode_space(line)
+    if !is_ascii_poll_prefix(trimmed) {
+        return .None
+    }
+    let rest = trimmed[5..trimmed.len()].clone()
+    if !rest.is_empty() && rest.byte(0) != ' ' && rest.byte(0) != '\t' {
+        return .None
+    }
+    .Some(trim_unicode_space(rest))
+}
+
+priv fn parse_poll_spec(spec: str) -> Poll fails { board.Failure } {
+    let parts = spec.split("|")
+    let question = normalize_line(parts[0])
+    if question.is_empty() {
+        fail .Invalid("Enter a poll question.")
+    }
+    if char_count(question) > MAX_POLL_QUESTION {
+        fail board.Failure.Limit {
+            format: "The poll question is longer than %d characters."
+            values: [MAX_POLL_QUESTION.to_i64()]
+        }
+    }
+    let opt_count = parts.len() - 1
+    if opt_count < MIN_POLL_OPTIONS || opt_count > MAX_POLL_OPTIONS {
+        fail board.Failure.Limit {
+            format: "A poll must have between %d and %d options."
+            values: [MIN_POLL_OPTIONS.to_i64(), MAX_POLL_OPTIONS.to_i64()]
+        }
+    }
+    let options: Vec<str> = Vec.with_capacity(opt_count)
+    for i in 1..parts.len() {
+        let label = normalize_line(parts[i])
+        if label.is_empty() {
+            fail .Invalid("A poll option cannot be empty.")
+        }
+        if char_count(label) > MAX_POLL_OPTION {
+            fail board.Failure.Limit {
+                format: "A poll option is longer than %d characters."
+                values: [MAX_POLL_OPTION.to_i64()]
+            }
+        }
+        options.push(move label)
+    }
+    Poll { question: question, options: options }
+}
+
+pub fn parse_poll(body: str) -> ParsedPoll fails { board.Failure } {
+    let lines = body.split("\n")
+    let kept: Vec<str> = []
+    let poll: Option<Poll> = .None
+    for i in 0..lines.len() {
+        let line = lines[i]
+        match cut_poll_directive(line) {
+            .None => kept.push(line.clone())
+            .Some(rest) => {
+                if poll.is_some() {
+                    fail .Invalid("A post can have only one poll.")
+                }
+                let parsed = parse_poll_spec(rest)?
+                poll = .Some(move parsed)
+            }
+        }
+    }
+    if poll.is_none() {
+        return ParsedPoll { body: body.clone(), poll: .None }
+    }
+    let joined = std.text.join(kept, "\n")
+    ParsedPoll { body: normalize_body(joined), poll: poll }
+}

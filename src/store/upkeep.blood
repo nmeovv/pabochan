@@ -1,0 +1,167 @@
+/// Scheduled upkeep: expire stale rows, archive idle rooms, clean legacy media and drop unused files.
+namespace store
+
+@derive(sql.Row)
+priv struct CleanFileRow {
+    id: i64,
+    sha256: str,
+    kind: str,
+    ext: str,
+    size: i64,
+    width: i64,
+    height: i64,
+    thumb_ext: str,
+    thumb_width: i64,
+    thumb_height: i64,
+    duration_ms: i64,
+    codec: str,
+    has_audio: bool,
+}
+
+pub const ROOM_HISTORY_SECONDS: i64 = 86400
+
+pub fn expire() needs { sql.Db, Changes } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM sessions WHERE expires_at < now()", [])?
+    let _ = sql.exec("DELETE FROM passes WHERE expires_at < now()", [])?
+    let _ = sql.exec("DELETE FROM bans WHERE expires_at < now()", [])?
+    let _ = sql.exec("UPDATE reports SET actor = NULL WHERE actor IS NOT NULL AND created_at < now() - interval '7 days'", [])?
+    let _ = sql.exec("DELETE FROM post_rates WHERE posted_at < now() - interval '1 day'", [])?
+    let _ = sql.exec("DELETE FROM mod_log WHERE created_at < now() - interval '90 days'", [])?
+    let _ = sql.exec("UPDATE telegram_bridges SET link_code = NULL, code_expires_at = NULL WHERE code_expires_at < now()", [])?
+    let _ = sql.exec("DELETE FROM telegram_inbox WHERE failed_at < now() - interval '30 days'", [])?
+    let _ = sql.exec("DELETE FROM room_votes WHERE created_at < now() - interval '7 days'", [])?
+    let _ = sql.exec(
+        "DELETE FROM room_videos WHERE tripcode = '' AND (room_id IS NULL OR (state NOT IN ('queued', 'playing') AND coalesce(plays_from, created_at) < now() - make_interval(secs => $1::bigint::double precision) AND NOT EXISTS (SELECT FROM threads t WHERE t.id = room_id AND (t.archived_at IS NOT NULL OR (state = 'played' AND NOT t.sticky)))))",
+        [sql.Val.Int(ROOM_HISTORY_SECONDS)],
+    )?
+
+    let changed: i64 = 0
+    changed += sql.exec("UPDATE room_videos SET actor = NULL, poster = NULL WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)", [])?
+    changed += sql.exec("UPDATE posts SET actor = NULL, poster = NULL WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)", [])?
+    changed += sql.exec("DELETE FROM threads WHERE archived_at < now() - interval '7 days' AND board <> 'rooms'", [])?
+
+    let settings = load_settings()?
+    changed += sql.exec(
+        "WITH closed AS (UPDATE threads t SET archived_at = now() FROM rooms r WHERE r.id = t.id AND t.archived_at IS NULL AND NOT t.sticky AND greatest(r.active_at, t.bumped_at) < now() - make_interval(hours => $1::bigint::int) RETURNING t.id) UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id IN (SELECT id FROM closed)",
+        [sql.Val.Int(settings.room_hours)],
+    )?
+    if changed > 0 {
+        Changes.raise()
+    }
+}
+
+// Re-encode up to 8 legacy files per upkeep run without holding DB locks during media staging.
+pub fn clean_media(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs } fails { sql.Error } {
+    let rows = sql.query_as<CleanFileRow>(
+        "SELECT id, sha256, kind, ext, size, width::bigint AS width, height::bigint AS height, thumb_ext, thumb_width::bigint AS thumb_width, thumb_height::bigint AS thumb_height, duration_ms, codec, has_audio FROM files WHERE clean_after <= now() ORDER BY clean_after, id LIMIT 8",
+        [],
+    )?
+    for old in rows {
+        let stop = false
+        clean_one_file(data_dir, old) catch {
+            board.Failure.Busy => { stop = true },
+            _ => {
+                let _ = sql.exec(
+                    "UPDATE files SET clean_after = now() + interval '1 day' WHERE id = $1 AND clean_after IS NOT NULL",
+                    [sql.Val.Int(old.id)],
+                )?
+            },
+        }
+        if stop {
+            break
+        }
+    }
+}
+
+priv fn clean_one_file(data_dir: str, old: CleanFileRow) needs { sql.Db, Changes, media.Library, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let source_name = old.sha256.clone()
+    source_name.push(".")
+    source_name.push(old.ext)
+    let thumb_name = ""
+    if !old.thumb_ext.is_empty() {
+        thumb_name = old.sha256.clone()
+        thumb_name.push(".")
+        thumb_name.push(old.thumb_ext)
+    }
+    let path = media.shard_path(data_dir, "media", source_name)
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { fail board.Failure.Internal("missing stored file") }
+    let s = Settings {}
+    s.max_file_mb = 2000
+    let staged = media.Library.stage_file(source_name, path, s, 0)?
+    if staged.original_sha != old.sha256 {
+        media.Library.discard(staged)
+        fail board.Failure.Internal("stored content does not match its name")
+    }
+    let ticket = queue_upload(staged.file.sha256, staged.file.ext, staged.file.thumb_ext) catch { e => {
+        media.Library.discard(staged)
+        fail e
+    } }
+    let _ = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let locked = sql.exec(
+                "SELECT FROM files WHERE id = $1 AND clean_after IS NOT NULL FOR UPDATE",
+                [sql.Val.Int(old.id)],
+            ) catch { e => return .Err(e) }
+            if locked == 0 {
+                return .Ok(())
+            }
+            let claimed = claim_media(ticket) catch { e => return .Err(e) }
+            if !claimed {
+                return .Ok(())
+            }
+            let f = staged.file.clone()
+            let rec = sql.query_one<FileIdRow>(
+                "INSERT INTO files (sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms, fingerprint, codec, has_audio) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (sha256) DO UPDATE SET touched_at = now(), fingerprint = excluded.fingerprint, clean_after = NULL, codec = excluded.codec, has_audio = excluded.has_audio, width = excluded.width, height = excluded.height, duration_ms = excluded.duration_ms, thumb_ext = excluded.thumb_ext, thumb_width = excluded.thumb_width, thumb_height = excluded.thumb_height RETURNING id",
+                [
+                    sql.Val.Text(f.sha256.clone()),
+                    sql.Val.Text(f.kind.clone()),
+                    sql.Val.Text(f.ext.clone()),
+                    sql.Val.Int(f.size),
+                    sql.Val.Int(f.width),
+                    sql.Val.Int(f.height),
+                    sql.Val.Text(f.thumb_ext.clone()),
+                    sql.Val.Int(f.thumb_width),
+                    sql.Val.Int(f.thumb_height),
+                    sql.Val.Int(f.duration_ms),
+                    sql.Val.Int(staged.fingerprint.to_i64()),
+                    sql.Val.Text(f.codec.clone()),
+                    sql.Val.Bool(f.has_audio),
+                ],
+            ) catch { e => return .Err(e) }
+            let id = rec.id
+            if id != old.id {
+                let _ = sql.exec("UPDATE post_files SET file_id = $1 WHERE file_id = $2", [sql.Val.Int(id), sql.Val.Int(old.id)]) catch { e => return .Err(e) }
+                let _ = sql.exec("UPDATE media_aliases SET file_id = $1 WHERE file_id = $2", [sql.Val.Int(id), sql.Val.Int(old.id)]) catch { e => return .Err(e) }
+                let thumb_param = if thumb_name.is_empty() { sql.Val.Null } else { sql.Val.Text(thumb_name.clone()) }
+                let _ = sql.exec(
+                    "INSERT INTO media_aliases(original, thumbnail, file_id) VALUES ($1, $2, $3) ON CONFLICT (original) DO UPDATE SET file_id = excluded.file_id, thumbnail = excluded.thumbnail",
+                    [sql.Val.Text(source_name.clone()), thumb_param, sql.Val.Int(id)],
+                ) catch { e => return .Err(e) }
+                let _ = sql.exec("UPDATE files SET clean_after = NULL, touched_at = '-infinity' WHERE id = $1", [sql.Val.Int(old.id)]) catch { e => return .Err(e) }
+            }
+            let banned = sql.exec(
+                "INSERT INTO banned_files (sha256, created_by, fingerprint) SELECT $1, created_by, $3 FROM banned_files WHERE sha256 IN ($1, $2) LIMIT 1 ON CONFLICT (sha256) DO UPDATE SET fingerprint = excluded.fingerprint",
+                [sql.Val.Text(f.sha256.clone()), sql.Val.Text(old.sha256.clone()), sql.Val.Int(staged.fingerprint.to_i64())],
+            ) catch { e => return .Err(e) }
+            if banned > 0 {
+                let _ = detach_files([id]) catch { e => return .Err(e) }
+                let _ = sql.exec("UPDATE files SET touched_at = '-infinity' WHERE id = $1", [sql.Val.Int(id)]) catch { e => return .Err(e) }
+            } else {
+                media.Library.keep(staged)?
+            }
+            .Ok(())
+        }
+    } catch { e => {
+        media.Library.discard(staged)
+        fail e
+    } }
+    media.Library.discard(staged)
+    Changes.raise()
+}
+
+// One entry point for main.blood to run every 10 minutes.
+pub fn run_upkeep(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs } fails { sql.Error, board.Failure } {
+    expire()?
+    clean_media(data_dir)?
+    drop_unused_files()?
+}

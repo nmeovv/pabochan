@@ -1,0 +1,155 @@
+/// Tests for release calendar HTML parsing and filter parsing.
+namespace releases
+
+priv fn test_block(key: str, value: str, lines: str) -> str {
+    let out = "<div><div><div class=\"gspb_text\">$key</div></div><div><div><span class=\"gspb_meta_value\">$value</span></div></div>"
+    if !lines.is_empty() {
+        out.push("<div><div class=\"gspb_text\">$lines</div></div>")
+    }
+    out.push("</div>")
+    out
+}
+
+test "parse reads every known page layout" {
+    // 1. blocks
+    let c1 = ""
+    c1.push(test_block("Artist", "ATEEZ", ""))
+    c1.push(test_block("Release Date", "November 13, 2026 · Friday · 2 PM KST", ""))
+    c1.push(test_block("Album", "15th Mini Album – GOLDEN HOUR", ""))
+    c1.push(test_block("Tracklist", "Title – “Up”", ""))
+    let r1 = parse("ATEEZ 15th Mini Album – GOLDEN HOUR (2026)", c1, "")
+    assert r1.len() == 1
+    assert r1[0].day == "2026-11-13"
+    assert r1[0].at == "2026-11-13T05:00:00Z"
+    assert r1[0].artist == "ATEEZ"
+    assert r1[0].kind == "15th Mini Album"
+    assert r1[0].title == "GOLDEN HOUR"
+    assert r1[0].track == "Up"
+
+    // 2. hour only in excerpt
+    let c2 = ""
+    c2.push(test_block("Artist", "YVES", ""))
+    c2.push(test_block("Release Date", "November 20, 2026", ""))
+    c2.push(test_block("Album", "5th EP – Cute", ""))
+    let r2 = parse("YVES 5th EP – Cute (2026)", c2, "<p>November 20, 2026 · Friday · 12 AM KST</p>")
+    assert r2.len() == 1
+    assert r2[0].day == "2026-11-20"
+    assert r2[0].at == "2026-11-19T15:00:00Z"
+    assert r2[0].artist == "YVES"
+    assert r2[0].kind == "5th EP"
+    assert r2[0].title == "Cute"
+
+    // 3. no hour
+    let r3 = parse("YVES 5th EP – Cute (2026)", c2, "")
+    assert r3.len() == 1
+    assert r3[0].day == "2026-11-20"
+    assert r3[0].at == ""
+
+    // 4. table with two dates
+    let c4 = "<table><tr><td>Artist</td><td>IVE</td></tr><tr><td>Album</td><td>2nd Album – Wave</td></tr><tr><td>Title Track</td><td>“Sea”</td></tr><tr><td>Pre-release</td><td>August 25, 2025 at 6 PM KST</td></tr><tr><td>Release Date</td><td>September 1, 2025 at 18:00 JST</td></tr></table>"
+    let r4 = parse("IVE 2nd Album – Wave (2025)", c4, "")
+    assert r4.len() == 2
+    assert r4[0].day == "2025-08-25"
+    assert r4[0].at == "2025-08-25T09:00:00Z"
+    assert r4[0].artist == "IVE"
+    assert r4[0].kind == "Pre-release"
+    assert r4[0].title == "Wave"
+    assert r4[0].track == ""
+    assert r4[1].day == "2025-09-01"
+    assert r4[1].at == "2025-09-01T09:00:00Z"
+    assert r4[1].kind == "2nd Album"
+    assert r4[1].track == "Sea"
+
+    // 5. extra date next to the album
+    let c5 = ""
+    c5.push(test_block("Artist", "TXT", ""))
+    c5.push(test_block("Release Date", "November 16, 2026 · 6 PM KST", ""))
+    c5.push(test_block("Album", "9th Mini Album – STORM", ""))
+    c5.push(test_block("Release", "", "November 2, 2026 at 6 PM KST<br>Pre-release “Bite”"))
+    let r5 = parse("TXT 9th Mini Album – STORM (2026)", c5, "")
+    assert r5.len() == 2
+    assert r5[0].day == "2026-11-16"
+    assert r5[0].at == "2026-11-16T09:00:00Z"
+    assert r5[0].kind == "9th Mini Album"
+    assert r5[0].title == "STORM"
+    assert r5[1].day == "2026-11-02"
+    assert r5[1].at == "2026-11-02T09:00:00Z"
+    assert r5[1].kind == "STORM"
+    assert r5[1].title == "Pre-release “Bite”"
+
+    // 6. only excerpt
+    let r6 = parse("CL Digital Single – ICONIC (2026)", "<p>Soon.</p>", "<p>November 20, 2026 · 1 PM ET</p>")
+    assert r6.len() == 1
+    assert r6[0].day == "2026-11-20"
+    assert r6[0].at == "2026-11-20T18:00:00Z"
+    assert r6[0].artist == "CL Digital Single"
+    assert r6[0].title == "ICONIC"
+
+    // 7. no date
+    let r7 = parse("CL – ICONIC (2026)", "<p>Soon.</p>", "")
+    assert r7.is_empty()
+}
+
+test "parse_filter defaults and rejects invalid params" {
+    let f0 = parse_filter("", 2026, 12)?
+    assert f0.year == 2026 && f0.month == 12 && f0.artist_id == 0 && f0.query == ""
+    let f1 = parse_filter("year=&month=3&artist=12&q=title%20track", 2026, 12)?
+    assert f1.year == 0 && f1.month == 3 && f1.artist_id == 12 && f1.query == "title track"
+    assert (try parse_filter("month=13", 2026, 12)) is .Err(board.Failure.NotFound)
+    assert (try parse_filter("year=abc", 2026, 12)) is .Err(board.Failure.NotFound)
+}
+
+test "source client fetches index, artists, details, and refuses off-site covers" {
+    let src = source_with_base("http://127.0.0.1:9998", 0)
+    let idx_headers = http.ClientHeaders.new()
+    idx_headers.append("X-WP-TotalPages", "1")?
+    idx_headers.append("X-WP-Total", "1")?
+    let idx_json = "[{\"id\":42,\"modified_gmt\":\"2026-12-01T00:00:00\",\"group\":[11],\"artist_solo\":[]}]"
+    let art_json = "[{\"id\":11,\"name\":\"IVE\"}]"
+    let det_json = "[{\"id\":42,\"link\":\"http://127.0.0.1:9998/album/ive/\",\"title\":{\"rendered\":\"IVE – Wave (2026)\"},\"content\":{\"rendered\":\"<p>Soon.</p>\"},\"excerpt\":{\"rendered\":\"<p>December 20, 2026 · 6 PM KST</p>\"},\"_embedded\":{\"wp:featuredmedia\":[{\"source_url\":\"http://127.0.0.1:9998/cover.jpg\"}]}}]"
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: .Some(.Get),
+                matcher: .Prefix { prefix: "/wp-json/wp/v2/group" },
+                reply: http.StubReply.Ok { status: 200, body: std.bytes.of_str(art_json) },
+            },
+            http.StubRoute {
+                method: .Some(.Get),
+                matcher: .Exact { path: "/cover.jpg" },
+                reply: http.StubReply.Ok { status: 200, body: std.bytes.of_str("JPEGDATA") },
+            },
+            http.StubRoute {
+                method: .Some(.Get),
+                matcher: .Prefix { prefix: "/wp-json/wp/v2/album" },
+                reply: http.StubReply.Ok { status: 200, headers: idx_headers, body: std.bytes.of_str(idx_json) },
+            },
+        ],
+        chunk_size: 0,
+        default_reply: .None,
+    }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(stub) } {
+        let entries = source_index(src)?
+        assert entries.len() == 1 && entries[0].id == 42
+        let artists = source_artists(src, "group", [11])?
+        assert artists.len() == 1 && artists[0].name == "IVE"
+        let cov = source_cover(src, "http://127.0.0.1:9998/cover.jpg")?
+        assert cov.len() == 8
+        assert (try source_cover(src, "https://evil.example/cover.jpg")) is .Err(_)
+    }
+    let det_stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: .Some(.Get),
+                matcher: .Prefix { prefix: "/wp-json/wp/v2/album" },
+                reply: http.StubReply.Ok { status: 200, body: std.bytes.of_str(det_json) },
+            },
+        ],
+        chunk_size: 0,
+        default_reply: .None,
+    }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(det_stub) } {
+        let details = source_details(src, [42])?
+        assert details.len() == 1 && details[0].cover_url == "http://127.0.0.1:9998/cover.jpg"
+    }
+}

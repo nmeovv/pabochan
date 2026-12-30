@@ -1,0 +1,371 @@
+/// PostgreSQL queries and updates for the K-pop release calendar.
+namespace store
+
+const SHOWN_POST: str = "EXISTS (SELECT 1 FROM release_artists a WHERE a.enabled AND a.id = ANY(p.artist_ids))"
+const RELEASE_ORDER: str = "day, at NULLS LAST, artist"
+
+@derive(sql.Row)
+priv struct RelRow {
+    post_id: i64,
+    day: str,
+    at: Option<str>,
+    artist: str,
+    kind: str,
+    title: str,
+    track: str,
+    youtube: str,
+    spotify: str,
+    source_url: str,
+    cover: str,
+    artist_ids_csv: str,
+}
+
+@derive(sql.Row)
+priv struct RelYearRow {
+    year: i64,
+}
+
+@derive(sql.Row)
+priv struct RelArtistRow {
+    id: i64,
+    name: str,
+    enabled: bool,
+    posts: i64,
+}
+
+@derive(sql.Row)
+priv struct RelIndexRow {
+    id: i64,
+    modified: str,
+}
+
+@derive(sql.Row)
+priv struct RelCoverRow {
+    id: i64,
+    cover_url: str,
+}
+
+@derive(sql.Row)
+priv struct RelCalStatusRow {
+    ready: bool,
+    finished_iso: Option<str>,
+    finished_date: Option<str>,
+    finished_dow: Option<i64>,
+    finished_hm: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct RelStatusRow {
+    started_iso: Option<str>,
+    started_epoch: Option<i64>,
+    finished_iso: Option<str>,
+    finished_date: Option<str>,
+    finished_dow: Option<i64>,
+    finished_hm: Option<str>,
+    error: str,
+    posts: i64,
+    covers: i64,
+}
+
+priv fn to_release(r: RelRow) -> releases.Release {
+    releases.Release {
+        post_id: r.post_id,
+        day: r.day.clone(),
+        at: match r.at { .Some(a) => a.clone(), .None => "" },
+        artist: r.artist.clone(),
+        kind: r.kind.clone(),
+        title: r.title.clone(),
+        track: r.track.clone(),
+        youtube: r.youtube.clone(),
+        spotify: r.spotify.clone(),
+        source_url: r.source_url.clone(),
+        cover: r.cover.clone(),
+        artist_ids: parse_i64_csv(r.artist_ids_csv),
+    }
+}
+
+priv fn parse_i64_csv(s: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if s.is_empty() { return out }
+    for part in s.split(",") {
+        let v = std.num.parse_i64(part) catch { _ => continue }
+        out.push(v)
+    }
+    out
+}
+
+/// Saves only the release fields inside `settings.data` JSONB under a row lock so other site settings stay intact.
+pub fn save_release_patch(staff: Option<board.Staff>, next: releases.ReleasePatch) -> bool needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    if next.release_hours < 1 || next.release_hours > 168 {
+        fail .Invalid("Hours between checks must be between 1 and 168.")
+    }
+    write { mut tx =>
+        let raw = provide { sql.InTx(tx.id()) } {
+            sql.scalar_opt<str>("SELECT data::text FROM settings LIMIT 1 FOR UPDATE", [])?
+        } ?? "{}"
+        let cur = std.json.decode<Settings>(raw) catch { _ => fail sql.Error.Decode }
+        let started = !cur.releases && next.releases
+        cur.releases = next.releases
+        cur.releases_home = next.releases_home
+        cur.release_covers = next.release_covers
+        cur.release_new_artists = next.release_new_artists
+        cur.release_hours = next.release_hours
+        let encoded = std.json.encode<Settings>(cur)
+        let _ = provide { sql.InTx(tx.id()) } {
+            sql.exec("UPDATE settings SET data = $1::jsonb", [sql.Val.Text(encoded)])?
+        }
+        log_action_tx(tx, staff, "Release settings", .None, .None, "releases=${next.releases}, hours=${next.release_hours}")?
+        .Ok(started)
+    }?
+}
+
+pub fn releases_list(f: releases.ReleaseFilter) -> Vec<releases.Release> needs { sql.Db } fails { sql.Error } {
+    let order = if releases.is_one_month(f) { RELEASE_ORDER } else { "day DESC, at DESC NULLS LAST, artist" }
+    let from_val: sql.Val = sql.Val.Null
+    let to_val: sql.Val = sql.Val.Null
+    let month_only: i64 = 0
+    if f.year != 0 {
+        if f.month != 0 {
+            from_val = sql.Val.Text(releases.format_ymd(f.year, f.month, 1))
+            let ny = if f.month == 12 { f.year + 1 } else { f.year }
+            let nm = if f.month == 12 { 1 } else { f.month + 1 }
+            to_val = sql.Val.Text(releases.format_ymd(ny, nm, 1))
+        } else {
+            from_val = sql.Val.Text(releases.format_ymd(f.year, 1, 1))
+            to_val = sql.Val.Text(releases.format_ymd(f.year + 1, 1, 1))
+        }
+    } else if f.month != 0 {
+        month_only = f.month
+    }
+    let q = "SELECT * FROM (SELECT DISTINCT ON (r.day, lower(r.title), p.artist_ids[1]) r.post_id, r.day::text AS day, to_char(r.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS at, r.artist, r.kind, r.title, r.track, r.youtube, r.spotify, p.source_url, p.cover, array_to_string(p.artist_ids, ',') AS artist_ids_csv FROM releases r JOIN release_posts p ON p.id = r.post_id WHERE "
+    q.push(SHOWN_POST)
+    q.push(" AND ($1::date IS NULL OR (r.day >= $1::date AND r.day < $2::date)) AND ($3 = 0 OR extract(month FROM r.day) = $3) AND ($4 = 0 OR $4 = ANY(p.artist_ids)) AND ($5 = '' OR strpos(lower(r.artist), lower($5)) > 0 OR strpos(lower(r.title), lower($5)) > 0 OR strpos(lower(r.track), lower($5)) > 0) ORDER BY r.day, lower(r.title), p.artist_ids[1], r.position, r.at NULLS LAST, r.post_id) found ORDER BY ")
+    q.push(order)
+    q.push(" LIMIT ")
+    std.text.push_i64(mut q, releases.RELEASE_LIMIT)
+    let rows = sql.query_as<RelRow>(q, [from_val, to_val, sql.Val.Int(month_only), sql.Val.Int(f.artist_id), sql.Val.Text(f.query.clone())])?
+    let out: Vec<releases.Release> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(to_release(r))
+    }
+    out
+}
+
+/// A text search reads every release, so the database stops it after 3 seconds.
+pub fn search_releases(f: releases.ReleaseFilter) -> Vec<releases.Release> needs { sql.Db } fails { sql.Error } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec("SET LOCAL statement_timeout = 3000", [])?
+            releases_list(f)?
+        }
+    }?
+}
+
+pub fn release_years() -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT DISTINCT extract(year FROM r.day)::bigint AS year FROM releases r JOIN release_posts p ON p.id = r.post_id WHERE "
+    q.push(SHOWN_POST)
+    q.push(" ORDER BY year DESC")
+    let rows = sql.query_as<RelYearRow>(q, [])?
+    let out: Vec<i64> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(r.year) }
+    out
+}
+
+pub fn release_artists() -> Vec<releases.ReleaseArtist> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<RelArtistRow>(
+        "SELECT a.id, a.name, a.enabled, count(*)::bigint AS posts FROM release_artists a JOIN release_posts p ON a.id = ANY(p.artist_ids) GROUP BY a.id ORDER BY lower(a.name), a.id",
+        [],
+    )?
+    let out: Vec<releases.ReleaseArtist> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(releases.ReleaseArtist { id: r.id, name: r.name.clone(), enabled: r.enabled, posts: r.posts })
+    }
+    out
+}
+
+pub fn set_release_artists(staff: Option<board.Staff>, shown: [i64], enabled: [i64]) needs { sql.Db, Changes } fails { sql.Error } {
+    if shown.is_empty() { return }
+    write { mut tx =>
+        let rows = provide { sql.InTx(tx.id()) } { sql.query_as<RoomBoolRow>(
+            "UPDATE release_artists SET enabled = NOT enabled WHERE id = ANY(string_to_array($1, ',')::bigint[]) AND enabled <> (id = ANY(CASE WHEN $2 = '' THEN '{}'::bigint[] ELSE string_to_array($2, ',')::bigint[] END)) RETURNING enabled AS val",
+            [sql.Val.Text(ids_csv(shown)), sql.Val.Text(ids_csv(enabled))],
+        )? }
+        if rows.is_empty() { return .Ok(()) }
+        let on: i64 = 0
+        for r in rows {
+            if r.val { on += 1 }
+        }
+        let off = rows.len().to_i64() - on
+        log_action_tx(tx, staff, "Release artists", .None, .None, "on: $on, off: $off")?
+        .Ok(())
+    }?
+}
+
+pub fn release_index() -> Map<i64, str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<RelIndexRow>(
+        "SELECT id, to_char(modified AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') AS modified FROM release_posts",
+        [],
+    )?
+    let out: Map<i64, str> = Map.new()
+    for r in rows {
+        out.insert(r.id, r.modified.clone())
+    }
+    out
+}
+
+pub fn save_release_artists(artists: [releases.ReleaseArtist], enabled: bool) needs { sql.Db, Changes } fails { sql.Error } {
+    if artists.is_empty() { return }
+    let json = artists_to_json(artists)
+    let changed = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        let n = provide { sql.InTx(tx.id()) } { sql.exec(
+            "INSERT INTO release_artists (id, name, enabled) SELECT DISTINCT ON (id) id, name, $2::bool FROM jsonb_to_recordset($1::jsonb) AS t(id bigint, name text) ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE release_artists.name <> excluded.name",
+            [sql.Val.Text(json.clone()), sql.Val.Bool(enabled)],
+        )? }
+        .Ok(n)
+    }?
+    if changed > 0 { Changes.raise() }
+}
+
+pub fn save_release_posts(posts: [releases.ReleasePost]) needs { sql.Db, Changes } fails { sql.Error } {
+    if posts.is_empty() { return }
+    write { mut tx =>
+        for p in posts {
+            let aid_csv = ids_csv(p.artist_ids)
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                "INSERT INTO release_posts (id, modified, source_url, artist_ids, cover_url) VALUES ($1, $2::timestamptz, $3, CASE WHEN $4 = '' THEN '{}'::bigint[] ELSE string_to_array($4, ',')::bigint[] END, $5) ON CONFLICT (id) DO UPDATE SET modified = excluded.modified, source_url = excluded.source_url, artist_ids = excluded.artist_ids, cover_url = excluded.cover_url",
+                [sql.Val.Int(p.id), sql.Val.Text(p.modified.clone()), sql.Val.Text(p.source_url.clone()), sql.Val.Text(aid_csv), sql.Val.Text(p.cover_url.clone())],
+            )? }
+            let _ = provide { sql.InTx(tx.id()) } { sql.exec("DELETE FROM releases WHERE post_id = $1", [sql.Val.Int(p.id)])? }
+            for i in 0..p.releases.len() {
+                let r = p.releases[i]
+                let at_val: sql.Val = if r.at.is_empty() { sql.Val.Null } else { sql.Val.Text(r.at.clone()) }
+                let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+                    "INSERT INTO releases (post_id, position, day, at, artist, kind, title, track, youtube, spotify) VALUES ($1, $2, $3::date, $4::timestamptz, $5, $6, $7, $8, $9, $10)",
+                    [sql.Val.Int(p.id), sql.Val.Int(i.to_i64()), sql.Val.Text(r.day.clone()), at_val, sql.Val.Text(r.artist.clone()), sql.Val.Text(r.kind.clone()), sql.Val.Text(r.title.clone()), sql.Val.Text(r.track.clone()), sql.Val.Text(r.youtube.clone()), sql.Val.Text(r.spotify.clone())],
+                )? }
+            }
+        }
+        .Ok(())
+    }?
+}
+
+pub fn drop_cancelled_releases(present: [i64], today_iso: str) needs { sql.Db, Changes } fails { sql.Error } {
+    let changed = sql.tx_retry(TX_ATTEMPTS) { mut tx =>
+        let n = provide { sql.InTx(tx.id()) } { sql.exec(
+            "DELETE FROM release_posts p WHERE NOT id = ANY(CASE WHEN $1 = '' THEN '{}'::bigint[] ELSE string_to_array($1, ',')::bigint[] END) AND EXISTS (SELECT 1 FROM releases r WHERE r.post_id = p.id AND r.day >= $2::date)",
+            [sql.Val.Text(ids_csv(present)), sql.Val.Text(today_iso.clone())],
+        )? }
+        .Ok(n)
+    }?
+    if changed > 0 { Changes.raise() }
+}
+
+pub fn stale_covers() -> Vec<releases.ReleasePost> needs { sql.Db } fails { sql.Error } {
+    let q = "SELECT id, cover_url FROM release_posts p WHERE cover_url <> '' AND cover_url <> cover_from AND "
+    q.push(SHOWN_POST)
+    q.push(" ORDER BY id DESC")
+    let rows = sql.query_as<RelCoverRow>(q, [])?
+    let out: Vec<releases.ReleasePost> = Vec.with_capacity(rows.len())
+    for r in rows {
+        out.push(releases.ReleasePost {
+            id: r.id,
+            modified: "",
+            source_url: "",
+            cover_url: r.cover_url.clone(),
+            artist_ids: [],
+            releases: [],
+        })
+    }
+    out
+}
+
+pub fn set_release_covers(ids: [i64], froms: [str], names: [str]) needs { sql.Db, Changes } fails { sql.Error } {
+    let b = std.bytes.Bytes.with_capacity(ids.len() * 64 + 2)
+    b.push_byte('[')
+    for i in 0..ids.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str("{\"id\":")
+        b.push_i64(ids[i])
+        b.push_str(",\"source\":")
+        std.json.push_str_with(mut b, froms[i], std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        b.push_str(",\"name\":")
+        std.json.push_str_with(mut b, names[i], std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        b.push_byte('}')
+    }
+    b.push_byte(']')
+    let json = b.to_str() catch { _ => "[]" }
+    write { mut tx =>
+        let _ = provide { sql.InTx(tx.id()) } { sql.exec(
+            "UPDATE release_posts p SET cover = t.name, cover_from = t.source FROM jsonb_to_recordset($1::jsonb) AS t(id bigint, source text, name text) WHERE p.id = t.id",
+            [sql.Val.Text(json.clone())],
+        )? }
+        .Ok(())
+    }?
+}
+
+pub fn release_covers() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<RoomTextRow>("SELECT DISTINCT cover AS val FROM release_posts WHERE cover <> ''", [])?
+    let out: Vec<str> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(r.val.clone()) }
+    out
+}
+
+pub fn calendar_status() -> releases.CalendarStatus needs { sql.Db } fails { sql.Error } {
+    let r = sql.query_one<RelCalStatusRow>(
+        "SELECT EXISTS (SELECT FROM release_posts) AS ready, to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_iso, to_char(finished_at AT TIME ZONE 'Europe/Moscow', 'DD/MM/YY') AS finished_date, extract(dow FROM finished_at AT TIME ZONE 'Europe/Moscow')::bigint AS finished_dow, to_char(finished_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS finished_hm FROM release_checks",
+        [],
+    )?
+    releases.CalendarStatus {
+        ready: r.ready,
+        finished_at: r.finished_iso ?? "",
+        finished_date: r.finished_date ?? "",
+        finished_dow: r.finished_dow ?? 0,
+        finished_hm: r.finished_hm ?? "",
+    }
+}
+
+pub fn release_status() -> releases.ReleaseStatus needs { sql.Db } fails { sql.Error } {
+    let r = sql.query_one<RelStatusRow>(
+        "SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_iso, extract(epoch FROM started_at)::bigint AS started_epoch, to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_iso, to_char(finished_at AT TIME ZONE 'Europe/Moscow', 'DD/MM/YY') AS finished_date, extract(dow FROM finished_at AT TIME ZONE 'Europe/Moscow')::bigint AS finished_dow, to_char(finished_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS finished_hm, error, (SELECT count(*)::bigint FROM release_posts) AS posts, (SELECT count(*)::bigint FROM release_posts WHERE cover <> '') AS covers FROM release_checks",
+        [],
+    )?
+    let has_started = match r.started_iso { .Some(_) => true, .None => false }
+    releases.ReleaseStatus {
+        started_at: r.started_iso ?? "",
+        started_epoch: r.started_epoch ?? 0,
+        has_started,
+        finished_at: r.finished_iso ?? "",
+        finished_date: r.finished_date ?? "",
+        finished_dow: r.finished_dow ?? 0,
+        finished_hm: r.finished_hm ?? "",
+        error: r.error,
+        posts: r.posts,
+        covers: r.covers,
+    }
+}
+
+pub fn start_release_check() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE release_checks SET started_at = now(), error = 'interrupted'", [])?
+}
+
+pub fn finish_release_check(failure: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE release_checks SET error = $1, finished_at = CASE WHEN $1 = '' THEN now() ELSE finished_at END",
+        [sql.Val.Text(failure.clone())],
+    )?
+}
+
+priv fn artists_to_json(artists: [releases.ReleaseArtist]) -> str {
+    let b = std.bytes.Bytes.with_capacity(artists.len() * 48 + 2)
+    b.push_byte('[')
+    for i in 0..artists.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str("{\"id\":")
+        b.push_i64(artists[i].id)
+        b.push_str(",\"name\":")
+        std.json.push_str_with(mut b, artists[i].name, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        b.push_byte('}')
+    }
+    b.push_byte(']')
+    b.to_str() catch { _ => "[]" }
+}

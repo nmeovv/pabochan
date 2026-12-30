@@ -1,0 +1,466 @@
+/// Telegram entities to board markup and back. Telegram counts offsets in UTF-16 units.
+namespace telegram
+
+const MAX_QUOTES: u64 = 5
+
+pub fn to_markup(text: str, entities: [Entity]) -> str {
+    if entities.len() == 0 {
+        return text.clone()
+    }
+    let units = encode_utf16(text)
+    let before: Map<u64, str> = Map.new()
+    let after: Map<u64, str> = Map.new()
+
+    // Apply blockquotes first so ">" always opens the line.
+    for e in entities {
+        if e.kind.ends_with("blockquote") {
+            apply_entity(units, e, mut before, mut after)
+        }
+    }
+    for e in entities {
+        if !e.kind.ends_with("blockquote") {
+            apply_entity(units, e, mut before, mut after)
+        }
+    }
+
+    if before.len() == 0 && after.len() == 0 {
+        return text.clone()
+    }
+
+    let cuts = collect_cuts(before, after)
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let last: u64 = 0
+    for i in cuts {
+        push_utf16_slice(mut out, units, last, i)
+        if after.get_view(i) is .Some(a) {
+            out.push_str(a)
+        }
+        if before.get_view(i) is .Some(b) {
+            out.push_str(b)
+        }
+        last = i
+    }
+    push_utf16_slice(mut out, units, last, units.len())
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn apply_entity(units: [u16], e: Entity, mut before: Map<u64, str>, mut after: Map<u64, str>) {
+    let len_u = units.len().to_i64()
+    if e.offset < 0 || e.length <= 0 || e.offset >= len_u {
+        return
+    }
+    if e.length > len_u - e.offset {
+        return
+    }
+    let start = e.offset.to_u64()
+    let end = start + e.length.to_u64()
+
+    if e.kind == "blockquote" || e.kind == "expandable_blockquote" {
+        for line in split_lines(units, start, end) {
+            append_at(mut before, line.from, ">")
+        }
+        return
+    }
+    if e.kind == "pre" {
+        append_at(mut before, start, fence_before(units, start))
+        prepend_at(mut after, end, fence_after(units, end))
+        return
+    }
+    if e.kind == "text_link" {
+        let link = e.url
+        prepend_at(mut after, end, " ($link)")
+        return
+    }
+    let mark = mark_of(e.kind)
+    if mark.is_empty() {
+        return
+    }
+    for line in split_lines(units, start, end) {
+        let span = trim_spaces(units, line.from, line.to)
+        if span.from < span.to {
+            append_at(mut before, span.from, mark)
+            prepend_at(mut after, span.to, mark)
+        }
+    }
+}
+
+priv fn mark_of(kind: str) -> str {
+    match kind {
+        "bold" => "**",
+        "italic" => "*",
+        "strikethrough" => "~~",
+        "spoiler" => "||",
+        "code" => "`",
+        _ => "",
+    }
+}
+
+priv fn append_at(mut m: Map<u64, str>, idx: u64, s: str) {
+    if m.lookup(idx) is .Some(cur) {
+        let next = cur
+        next.push(s)
+        m.insert(idx, next)
+    } else {
+        m.insert(idx, s.clone())
+    }
+}
+
+priv fn prepend_at(mut m: Map<u64, str>, idx: u64, s: str) {
+    if m.lookup(idx) is .Some(cur) {
+        let next = s.clone()
+        next.push(cur)
+        m.insert(idx, next)
+    } else {
+        m.insert(idx, s.clone())
+    }
+}
+
+priv fn collect_cuts(before: Map<u64, str>, after: Map<u64, str>) -> Vec<u64> {
+    let cuts = Vec.with_capacity(before.len() + after.len())
+    for k in before.keys_view() {
+        cuts.push(k)
+    }
+    for k in after.keys_view() {
+        if !before.contains(k) {
+            cuts.push(k)
+        }
+    }
+    cuts.sort()
+    cuts
+}
+
+@derive(Copy)
+priv struct Span {
+    from: u64,
+    to: u64,
+}
+
+priv fn split_lines(units: [u16], start: u64, end: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from = start
+    for i in start..end {
+        if units[i] == 10 {
+            out.push(Span { from: from, to: i })
+            from = i + 1
+        }
+    }
+    if from < end {
+        out.push(Span { from: from, to: end })
+    }
+    out
+}
+
+priv fn trim_spaces(units: [u16], start: u64, end: u64) -> Span {
+    let from = start
+    let to = end
+    while from < to && units[from] == 32 {
+        from += 1
+    }
+    while from < to && units[to - 1] == 32 {
+        to -= 1
+    }
+    Span { from: from, to: to }
+}
+
+priv fn fence_before(units: [u16], at: u64) -> str {
+    if at > 0 && units[at - 1] != 10 {
+        "\n```\n"
+    } else {
+        "```\n"
+    }
+}
+
+priv fn fence_after(units: [u16], at: u64) -> str {
+    if at < units.len() && units[at] != 10 {
+        "\n```\n"
+    } else {
+        "\n```"
+    }
+}
+
+priv fn encode_utf16(text: str) -> Vec<u16> {
+    let out = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        if c <= 0xFFFF {
+            out.push(c.to_u16())
+        } else {
+            let v = c - 0x10000
+            out.push((0xD800 + (v >> 10)).to_u16())
+            out.push((0xDC00 + (v & 0x3FF)).to_u16())
+        }
+    }
+    out
+}
+
+priv fn push_utf16_slice(mut out: std.bytes.Bytes, units: [u16], from: u64, to: u64) {
+    let i = from
+    while i < to {
+        let u = units[i].to_u32()
+        if u >= 0xD800 && u <= 0xDBFF && i + 1 < to {
+            let lo = units[i + 1].to_u32()
+            if lo >= 0xDC00 && lo <= 0xDFFF {
+                let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+                push_utf8(mut out, cp)
+                i += 2
+                continue
+            }
+        }
+        if u >= 0xD800 && u <= 0xDFFF {
+            push_utf8(mut out, 0xFFFD)
+        } else {
+            push_utf8(mut out, u)
+        }
+        i += 1
+    }
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7F {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FF {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp <= 0xFFFF {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+pub fn utf16_len(s: str) -> i64 {
+    let n: i64 = 0
+    for c in s.chars() {
+        n += if c > 0xFFFF { 2 } else { 1 }
+    }
+    n
+}
+
+/// A message text with its entities.
+pub struct Rich {
+    pub text: str,
+    pub size: i64,
+    pub entities: Vec<Entity>,
+}
+
+pub fn Rich.new() -> Rich {
+    Rich { text: "", size: 0, entities: [] }
+}
+
+pub fn Rich.write(mut r: Rich, s: str) {
+    r.text.push(s)
+    r.size += utf16_len(s)
+}
+
+priv fn Rich.open(mut r: Rich, kind: str, url: str) -> u64 {
+    r.entities.push(Entity { kind: kind.clone(), offset: r.size, url: url.clone() })
+    r.entities.len() - 1
+}
+
+priv fn Rich.close(mut r: Rich, at: u64) {
+    let e = r.entities[at].clone()
+    e.length = r.size - e.offset
+    r.entities[at] = e
+}
+
+pub fn Rich.span(mut r: Rich, kind: str, url: str, s: str) {
+    let at = r.open(kind, url)
+    r.write(s)
+    r.close(at)
+}
+
+pub fn Rich.custom_emoji(mut r: Rich, id: str, fallback: str) {
+    let start = r.size
+    r.write(fallback)
+    r.entities.push(Entity { kind: "custom_emoji", offset: start, length: r.size - start, custom_emoji_id: id.clone() })
+}
+
+/// Turns board posts into addresses: a message of the same chat when it has the post, the site otherwise.
+pub struct Linker {
+    pub origin: str,
+    pub chat_id: i64,
+    pub in_chat: Map<i64, i64>,
+}
+
+pub fn Linker.url(l: Linker, to: markup.PostLink) -> str {
+    let here = message_url(l.chat_id, l.in_chat.lookup(to.post_id) ?? 0)
+    if here.is_empty() { "${l.origin}${to.path()}" } else { here }
+}
+
+/// Works in supergroups only. Their ids start with -100, which the link leaves out.
+priv fn message_url(chat_id: i64, message_id: i64) -> str {
+    let first: i64 = -1_000_000_000_000
+    if chat_id >= first || message_id == 0 { return "" }
+    "https://t.me/c/${first - chat_id}/$message_id"
+}
+
+pub fn Rich.nodes(mut r: Rich, p: store.Post, nodes: [markup.Node], linker: Linker) {
+    for n in nodes {
+        match n {
+            .Text(t) => r.write(t),
+            .Break => r.write("\n"),
+            .Code(t) => r.span("code", "", t),
+            .CodeBlock(t) => r.span("pre", "", t),
+            .Url(t) => r.span("url", "", t),
+            .Ref(id) => match p.links.lookup(id) {
+                .Some(to) => r.span("text_link", linker.url(to), ">>$id"),
+                .None => r.write(">>$id"),
+            },
+            .Roll { text, id } => r.write(roll_text(p, text, id, false)),
+            .Flip { text, id } => r.write(roll_text(p, text, id, true)),
+            .Quote(c) => r.nested("blockquote", p, c.view_of(), linker),
+            .Bold(c) => r.nested("bold", p, c.view_of(), linker),
+            .Italic(c) => r.nested("italic", p, c.view_of(), linker),
+            .Strike(c) => r.nested("strikethrough", p, c.view_of(), linker),
+            .Spoiler(c) => r.nested("spoiler", p, c.view_of(), linker),
+        }
+    }
+}
+
+priv fn Rich.nested(mut r: Rich, kind: str, p: store.Post, nodes: [markup.Node], linker: Linker) {
+    let at = r.open(kind, "")
+    r.nodes(p, nodes, linker)
+    r.close(at)
+}
+
+priv fn roll_text(p: store.Post, text: str, id: i64, flip: bool) -> str {
+    if id < 0 { return text.clone() }
+    let .Some(result) = p.rolls.get_view(id.to_u64()) else { return text.clone() }
+    if !flip { return "[dice] $text: $result" }
+    if result == 1 { "[dice] $text: hit" } else { "[dice] $text: miss" }
+}
+
+/// A piece of a post with the references that open it.
+pub struct Section {
+    pub to: Vec<i64>,
+    pub nodes: Vec<markup.Node>,
+}
+
+/// A section starts at a line that opens with existing references. Inline or missing ones stay in the text.
+pub fn split_sections(nodes: [markup.Node], links: Map<i64, markup.PostLink>) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let cur = Section { to: [], nodes: [] }
+    let opening = true
+    for n in nodes {
+        if opening {
+            if n is .Ref(id) {
+                if links.contains(id) {
+                    if !cur.nodes.is_empty() {
+                        out.push(trim_breaks(cur))
+                        cur = Section { to: [], nodes: [] }
+                    }
+                    if !cur.to.contains(id) { cur.to.push(id) }
+                    continue
+                }
+            }
+        }
+        if cur.nodes.is_empty() {
+            if n is .Break { continue }
+            if n is .Text(t) {
+                let rest = t.clone()
+                while rest.starts_with(" ") { rest = rest[1..rest.len()].clone() }
+                if rest.is_empty() { continue }
+                opening = false
+                cur.nodes.push(.Text(rest))
+                continue
+            }
+        }
+        opening = n is .Break
+        cur.nodes.push(n.clone())
+    }
+    out.push(trim_breaks(cur))
+    out
+}
+
+priv fn trim_breaks(s: Section) -> Section {
+    let end = s.nodes.len()
+    while end > 0 {
+        if s.nodes[end - 1] is .Break { end -= 1 } else { break }
+    }
+    Section { to: s.to.clone(), nodes: s.nodes.slice(0, end) }
+}
+
+/// Writes the sections with links to every answered post above its answer.
+pub fn Rich.sections(mut r: Rich, p: store.Post, sections: [Section], linker: Linker) {
+    for i in 0..sections.len() {
+        let s = sections[i]
+        if i > 0 { r.write("\n") }
+        if !s.to.is_empty() {
+            r.write("\n")
+            for k in 0..s.to.len() {
+                if k >= MAX_QUOTES { break }
+                if k > 0 { r.write(" ") }
+                let id = s.to[k]
+                if p.links.lookup(id) is .Some(to) { r.span("text_link", linker.url(to), ">>$id") }
+            }
+            if s.to.len() > MAX_QUOTES { r.write(" and ${s.to.len() - MAX_QUOTES} more") }
+        }
+        if !s.nodes.is_empty() {
+            r.write("\n")
+            r.nodes(p, s.nodes.view_of(), linker)
+        }
+    }
+}
+
+/// Shortens the text to `limit` units and adds a link to the rest.
+pub fn Rich.cut(mut r: Rich, limit: i64, url: str) {
+    let more = "\nRead on the board"
+    if r.size <= limit { return }
+    let room = limit - utf16_len(more)
+    let kept = ""
+    let size: i64 = 0
+    for c in r.text.chars() {
+        let w: i64 = if c > 0xFFFF { 2 } else { 1 }
+        if size + w > room { break }
+        size += w
+        std.text.push_scalar(mut kept, c)
+    }
+    let entities: Vec<Entity> = []
+    for e in r.entities {
+        if e.offset >= size || (e.kind == "url" && e.offset + e.length > size) { continue }
+        let short = e.clone()
+        if short.length > size - short.offset { short.length = size - short.offset }
+        entities.push(short)
+    }
+    r.text = kept
+    r.size = size
+    r.entities = entities
+    r.span("text_link", url, more)
+}
+
+/// Leaves out the entities that make Telegram refuse the whole message.
+pub fn Rich.entities_json(r: Rich) -> str {
+    let kept: Vec<Entity> = []
+    for e in r.entities {
+        if e.length > 0 && (e.kind != "text_link" || linkable(e.url)) { kept.push(e.clone()) }
+    }
+    std.json.encode(kept)
+}
+
+/// False for hosts without a dot, such as localhost.
+pub fn linkable(address: str) -> bool {
+    let u = std.url.parse(address) catch { _ => return false }
+    u.host.contains(".")
+}
+
+/// The first link Telegram can preview. Generated post links and links under spoilers do not count.
+pub fn Rich.preview_url(r: Rich) -> str {
+    let units = encode_utf16(r.text)
+    for e in r.entities {
+        if e.kind != "url" || e.offset + e.length > units.len().to_i64() { continue }
+        let hidden = false
+        for o in r.entities {
+            if o.kind == "spoiler" && o.offset <= e.offset && e.offset < o.offset + o.length { hidden = true }
+        }
+        if hidden { continue }
+        let buf = std.bytes.Bytes.new()
+        push_utf16_slice(mut buf, units, e.offset.to_u64(), (e.offset + e.length).to_u64())
+        let raw = buf.to_str() catch { _ => continue }
+        if markup.media_preview(raw).telegram { return raw }
+    }
+    ""
+}

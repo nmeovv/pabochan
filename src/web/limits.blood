@@ -1,0 +1,223 @@
+/// Bounded token-bucket rate limiters.
+namespace web
+
+const LIMITER_SWEEP_MS: i64 = 600_000
+const MAX_BUCKETS: u64 = 32_768
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() / 1_000_000).to_i64()
+}
+
+// For times that outlive this process, such as the stamp of a form.
+priv fn unix_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+priv fn sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 })
+}
+
+priv struct Bucket {
+    tokens: f64,
+    last_ms: i64,
+}
+
+priv struct LimiterState {
+    every_ms: f64,
+    burst: f64,
+    buckets: std.SecureMap<str, Bucket>,
+    swept_ms: i64,
+}
+
+priv fn new_limiter_state(every_ms: i64, burst: i64, at_ms: i64) -> LimiterState needs { std.sys.Random } fails { std.sys.IoError } {
+    LimiterState {
+        every_ms: every_ms.to_f64(),
+        burst: burst.to_f64(),
+        buckets: std.SecureMap.new()?,
+        swept_ms: at_ms,
+    }
+}
+
+priv fn limiter_allow(mut st: LimiterState, actor_key: str, at_ms: i64) -> bool {
+    let since = at_ms - st.swept_ms
+    if since > LIMITER_SWEEP_MS || (st.buckets.len() >= MAX_BUCKETS && since >= 1000) {
+        st.swept_ms = at_ms
+        let drop: Vec<str> = []
+        let keys = st.buckets.keys()
+        for k in keys {
+            if st.buckets.get_view_str(k) is .Some(b) {
+                let elapsed = (at_ms - b.last_ms).to_f64()
+                let refilled = if elapsed > 0.0 { b.tokens + elapsed / st.every_ms } else { b.tokens }
+                if refilled >= st.burst {
+                    drop.push(k.clone())
+                }
+            }
+        }
+        for k in drop {
+            let _ = st.buckets.remove(k)
+        }
+    }
+    let current: Bucket = match st.buckets.get_cloned_str(actor_key) {
+        .Some(b) => b,
+        .None => {
+            if st.buckets.len() >= MAX_BUCKETS {
+                return false
+            }
+            Bucket { tokens: st.burst, last_ms: at_ms }
+        },
+    }
+    let elapsed = (at_ms - current.last_ms).to_f64()
+    let filled = if elapsed > 0.0 { current.tokens + elapsed / st.every_ms } else { current.tokens }
+    let capped = if filled > st.burst { st.burst } else { filled }
+    if capped < 1.0 {
+        st.buckets.insert(actor_key.clone(), Bucket { tokens: capped, last_ms: at_ms })
+        return false
+    }
+    st.buckets.insert(actor_key.clone(), Bucket { tokens: capped - 1.0, last_ms: at_ms })
+    true
+}
+
+priv struct AllLimiters {
+    previews: LimiterState,
+    covers: LimiterState,
+    searches: LimiterState,
+    posts: LimiterState,
+    global_posts: LimiterState,
+    replies: LimiterState,
+    captchas: LimiterState,
+    logins: LimiterState,
+    lookups: LimiterState,
+    yandex: LimiterState,
+}
+
+priv fn new_limiters_mutex() -> std.sync.Mutex<AllLimiters> needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let t = now_ms()
+    std.sync.Mutex.new(AllLimiters {
+        previews: new_limiter_state(500, 40, t)?,
+        covers: new_limiter_state(100, 80, t)?,
+        searches: new_limiter_state(1000, 12, t)?,
+        posts: new_limiter_state(1000, 20, t)?,
+        global_posts: new_limiter_state(100, 120, t)?,
+        replies: new_limiter_state(333, 3, t)?,
+        captchas: new_limiter_state(500, 30, t)?,
+        logins: new_limiter_state(30_000, 5, t)?,
+        lookups: new_limiter_state(10_000, 10, t)?,
+        yandex: new_limiter_state(10_000, 10, t)?,
+    })
+}
+
+/// Shareable rate limiters.
+pub shareable service Limiters {
+    fn allow_post(actor: [u8]) -> bool;
+    fn allow_global_post() -> bool;
+    fn allow_reply(actor: [u8]) -> bool;
+    fn allow_captcha(actor: [u8]) -> bool;
+    fn allow_preview(actor: [u8]) -> bool;
+    fn allow_cover(actor: [u8]) -> bool;
+    fn allow_search(actor: [u8]) -> bool;
+    fn allow_login(actor: [u8]) -> bool;
+    fn allow_lookup(actor: [u8]) -> bool;
+    fn allow_yandex(actor: [u8]) -> bool;
+}
+
+pub layer Limiters.Memory: Limiters needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let st: std.sync.Mutex<AllLimiters> = new_limiters_mutex()?
+
+    fn allow_post(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.posts, k, t))
+    }
+    fn allow_global_post() -> bool {
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.global_posts, "", t))
+    }
+    fn allow_reply(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.replies, k, t))
+    }
+    fn allow_captcha(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.captchas, k, t))
+    }
+    fn allow_preview(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.previews, k, t))
+    }
+    fn allow_cover(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.covers, k, t))
+    }
+    fn allow_search(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.searches, k, t))
+    }
+    fn allow_login(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.logins, k, t))
+    }
+    fn allow_lookup(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.lookups, k, t))
+    }
+    fn allow_yandex(actor: [u8]) -> bool {
+        let k = bytes_key(actor)
+        let t = now_ms()
+        st.with(|mut a: AllLimiters| limiter_allow(mut a.yandex, k, t))
+    }
+}
+
+/// Request bodies are held in memory whole, so together they get a fixed share of it.
+const BODIES_IN_MEMORY: u64 = 400_000_000
+/// Slow uploads from one network must not take the share of everyone else.
+const BODIES_PER_NETWORK: u64 = 200_000_000
+/// Bodies up to this size are not counted, so text posts and buttons work while uploads fill the share.
+const SMALL_BODY: u64 = 100_000
+
+priv struct BookedBody {
+    gen: u32,
+    network: identity.IpPrefix,
+    bytes: u64,
+}
+
+pub shareable service BodyBudget {
+    /// Books `bytes` for the request that starts on `conn`. False when a share is used up.
+    fn claim(conn: http.ConnId, network: identity.IpPrefix, bytes: u64) -> bool;
+    fn release(conn: http.ConnId);
+}
+
+pub layer BodyBudget.Memory: BodyBudget needs { Peers } {
+    let booked: std.sync.Mutex<Map<u32, BookedBody>> = std.sync.Mutex.new(Map.new())
+
+    fn claim(conn: http.ConnId, network: identity.IpPrefix, bytes: u64) -> bool {
+        booked.with(|mut m: Map<u32, BookedBody>| {
+            let _ = m.remove(conn.slot)
+            if bytes <= SMALL_BODY { return true }
+            let sum = bytes
+            let near = bytes
+            let gone: Vec<u32> = []
+            for (slot, b) in m.entries() {
+                // An upload cut off in the middle gives no notice.
+                if !Peers.is_open(http.ConnId { slot, gen: b.gen }) { gone.push(slot); continue }
+                sum += b.bytes
+                if b.network == network { near += b.bytes }
+            }
+            for slot in gone { let _ = m.remove(slot) }
+            if sum > BODIES_IN_MEMORY || near > BODIES_PER_NETWORK { return false }
+            m.insert(conn.slot, BookedBody { gen: conn.gen, network, bytes })
+            true
+        })
+    }
+    fn release(conn: http.ConnId) {
+        booked.with(|mut m: Map<u32, BookedBody>| {
+            if m.lookup(conn.slot) is .Some(b) { if b.gen == conn.gen { let _ = m.remove(conn.slot) } }
+        })
+    }
+}

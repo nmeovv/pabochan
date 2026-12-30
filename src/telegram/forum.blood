@@ -1,0 +1,114 @@
+/// What the staff panel asks of the bot.
+namespace telegram
+
+/// The running bot. Without a token it answers like `Forum.None`.
+pub layer Forum.Live(cfg: config.Config, pool: sql.pg.Pool): Forum
+    needs {
+        Api, store.Changes, media.Library, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    // Two clicks at once must not create two topics for one thread.
+    let one_by_one: std.sync.Shared<std.sync.Mutex<i64>> = std.sync.Shared.new_mutex(0)
+
+    fn enabled() -> bool { !cfg.telegram_token.is_empty() }
+
+    /// Empty until Telegram has accepted the token.
+    fn name() -> str {
+        if Api.me() is .Some(me) { me.username.clone() } else { "" }
+    }
+
+    fn check_forum(chat_id: i64) fails { board.Failure } {
+        provide { sql.pg.Pooled(pool) } { check_rights(chat_id)? }
+    }
+
+    fn set_topic(staff_id: i64, thread_id: i64, on: bool) fails { board.Failure } {
+        provide { sql.pg.Pooled(pool) } {
+            one_by_one.with_mutex { mut _n =>
+                change_topic(staff_id, thread_id, on) catch {
+                    sql.Error.Busy | sql.Error.Timeout => fail board.Failure.Busy,
+                    board.Failure.Invalid(text) => fail board.Failure.Invalid(text),
+                    board.Failure.NotFound => fail board.Failure.NotFound,
+                    board.Failure.Forbidden => fail board.Failure.Forbidden,
+                    _ => fail board.Failure.Internal("switch a Telegram topic"),
+                }
+            }
+        }
+    }
+
+    fn sync_stickers(pack: str) -> i64 fails { board.Failure } {
+        if cfg.telegram_token.is_empty() || pack.is_empty() {
+            fail .Invalid("The bot is not connected, or the sticker pack name is empty.")
+        }
+        provide { sql.pg.Pooled(pool) } {
+            load_stickers(pack) catch {
+                Error.Refused { code, text, .. } => {
+                    log("WARN", "sync stickers", "telegram $code: $text")
+                    fail board.Failure.Internal("telegram $code: $text")
+                },
+                Error.Network(what) => fail board.Failure.Internal("telegram: $what"),
+                board.Failure.Invalid(text) => fail board.Failure.Invalid(text),
+                _ => fail board.Failure.Internal("sync the sticker pack"),
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ChatJson {
+    is_forum: bool = false,
+}
+
+@derive(std.Json)
+priv struct TopicJson {
+    message_thread_id: i64 = 0,
+}
+
+/// Fails unless the bot can create topics in the chat.
+priv fn check_rights(chat_id: i64) needs { Api, sql.Db } fails { board.Failure } {
+    let .Some(me) = Api.me() else { fail .Invalid("Turn on the Telegram bot first.") }
+    if mode() != board.TELEGRAM_ON { fail .Invalid("Turn on the Telegram bot first.") }
+    let p = Params.new()
+    p.int("chat_id", chat_id)
+    if !ask<ChatJson>("getChat", p)?.is_forum { fail .Invalid("Check the bot's access and enable topics in the Telegram group.") }
+    p.int("user_id", me.id)
+    if !ask<MemberJson>("getChatMember", p)?.can_manage_topics { fail .Invalid("Give the bot the right to manage Telegram topics.") }
+}
+
+priv fn ask<T: std.Json>(method: str, p: Params) -> T needs { Api } fails { board.Failure } {
+    let raw = Api.call(method, p) catch { e => {
+        if e is .Refused { code, .. } {
+            if code == 400 || code == 403 { fail .Invalid("Check the bot's access to the Telegram group.") }
+        }
+        fail .Internal(error_text(e))
+    } }
+    decode<T>(raw) catch { e => fail .Internal(error_text(e)) }
+}
+
+priv fn change_topic(staff_id: i64, thread_id: i64, on: bool) needs { Api, sql.Db, store.Changes, std.sys.Stdio } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    let t = store.topic(thread_id, settings.mask_mentions)? ?? fail board.Failure.NotFound
+    let by: Option<board.Staff> = .None
+    for s in store.all_staff()? { if s.id == staff_id { by = .Some(s.clone()) } }
+    let .Some(staff) = by else { fail board.Failure.Forbidden }
+    if posts.role_rank(board.role_on(.Some(staff.clone()), t.board)) < posts.role_rank(.Moderator) { fail board.Failure.Forbidden }
+    if t.enabled == on && !t.broken { return }
+    if !on { return store.set_topic(staff, t, false)? }
+    if t.board == posts.ROOMS_SLUG && !settings.rooms { fail board.Failure.Invalid("Turn on rooms first.") }
+    if t.closed { fail board.Failure.Invalid("Reopen the thread or room first.") }
+    check_rights(t.chat_id)?
+    if t.topic_id != 0 && !t.broken { return store.set_topic(staff, t, true)? }
+
+    let p = Params.new()
+    p.int("chat_id", t.chat_id)
+    p.text("name", if t.subject.is_empty() { "/${t.board}/ #$thread_id" } else { t.subject.clone() })
+    let made = decode<TopicJson>(Api.call("createForumTopic", p) catch { e => {
+        log("WARN", "create a forum topic", error_text(e))
+        "{}"
+    } }) catch { _ => TopicJson {} }
+    if made.message_thread_id == 0 { fail board.Failure.Invalid("Could not create the Telegram topic. Check the topic list before you try again.") }
+    t.topic_id = made.message_thread_id
+    t.broken = false
+    errdefer { let _ = try Api.call("closeForumTopic", address(t.chat_id, t.topic_id, 0)) }
+    store.set_topic(staff, t, true)?
+}

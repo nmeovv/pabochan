@@ -1,0 +1,549 @@
+/// Persistent site settings, boards, sticker packs, and Telegram bridge admin queries.
+namespace store
+
+const LINK_CODE_LIFETIME_SECS: i64 = 15 * 60
+const SETTINGS_LOCK_KEY: i64 = 73_001
+
+@derive(sql.Row)
+priv struct SettingsBoardSlugRow {
+    slug: str,
+}
+
+@derive(sql.Row)
+priv struct SettingsBridgeRow {
+    board: str,
+    chat_id: Option<i64>,
+    topic_id: i64,
+    chat_title: str,
+    thread_id: Option<i64>,
+    to_chat: str,
+    to_board: bool,
+    new_threads: bool,
+    show_names: bool,
+    media: str,
+    originals: bool,
+    thread_topics: bool,
+    room_topics: bool,
+    now_watching: bool,
+}
+
+@derive(sql.Row)
+pub struct TopicRow {
+    pub thread_id: i64,
+    pub chat_id: i64,
+    pub topic_id: i64,
+    pub board: str,
+    pub subject: str,
+    pub enabled: bool,
+    pub broken: bool,
+    pub closed: bool,
+}
+
+@derive(sql.Row)
+pub struct QueueState {
+    pub waiting: i64,
+    pub failed: i64,
+    pub last_error: str,
+}
+
+@derive(sql.Row)
+pub struct PinnedThreadRow {
+    pub id: i64,
+    pub subject: str,
+}
+
+@derive(sql.Row)
+pub struct ChatThreadInfo {
+    pub id: i64,
+    pub board: str,
+    pub subject: str,
+}
+
+@derive(sql.Row)
+pub struct ChatOpInfo {
+    pub body: str,
+    pub file_count: i64,
+}
+
+@derive(sql.Row)
+priv struct SettingsNextPostRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct SettingsExistingRow {
+    ok: bool,
+}
+
+pub struct BridgeOptions {
+    pub thread_id: Option<i64>,
+    pub to_chat: str,
+    pub to_board: bool,
+    pub new_threads: bool,
+    pub show_names: bool,
+    pub media: str,
+    pub originals: bool,
+    pub thread_topics: bool,
+    pub room_topics: bool,
+    pub now_watching: bool,
+}
+
+pub struct Bridge {
+    pub board: str,
+    pub chat_id: Option<i64>,
+    pub topic_id: i64,
+    pub chat_title: str,
+    pub options: BridgeOptions,
+}
+
+pub fn bridge_linked(b: Bridge) -> bool {
+    b.chat_id.is_some()
+}
+
+pub fn allows_topic(o: BridgeOptions, slug: str) -> bool {
+    if slug == board.ROOMS_SLUG {
+        o.room_topics
+    } else {
+        o.thread_topics
+    }
+}
+
+/// Saves site settings while preserving release settings under a transaction lock.
+pub fn save_site_settings(by: board.Staff, settings: Settings) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let current = lock_and_load_settings()?
+            let next = board.with_release(settings, board.release_of(current.clone()))
+            board.validate_settings(next)?
+            apply_settings_cur(by, current, next)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+/// Saves release settings while preserving site settings under a transaction lock.
+/// Returns true when the calendar was just turned on.
+pub fn save_release_settings(by: board.Staff, release: board.ReleaseSettings) -> bool needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let started = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let current = lock_and_load_settings()?
+            let next = board.with_release(current.clone(), release)
+            board.validate_settings(next)?
+            apply_settings_cur(by, current.clone(), next.clone())?
+            next.releases && !current.releases
+        }
+    }?
+    Changes.raise()
+    started
+}
+
+pub fn save_settings(by: board.Staff, settings: Settings) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    board.validate_settings(settings)?
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let current = lock_and_load_settings()?
+            apply_settings_cur(by, current, settings)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+priv fn lock_and_load_settings() -> Settings needs { sql.Db } fails { sql.Error } {
+    // Advisory lock serializes even when the settings table has no row yet.
+    let _ = sql.exec("SELECT pg_advisory_xact_lock($1)", [sql.Val.Int(SETTINGS_LOCK_KEY)])?
+    let raw = sql.scalar_opt<str>("SELECT data::text FROM settings FOR UPDATE", [])? ?? "{}"
+    std.json.decode<Settings>(raw) catch { _ => fail sql.Error.Decode }
+}
+
+priv fn apply_settings_cur(by: board.Staff, current: Settings, next: Settings) needs { sql.Db } fails { sql.Error } {
+    let changes = board.settings_changes(current, next)
+    if changes.is_empty() {
+        return
+    }
+    let json = std.json.encode(next)
+    let _ = sql.exec(
+        "INSERT INTO settings (data) VALUES ($1::jsonb) ON CONFLICT (single) DO UPDATE SET data = excluded.data",
+        [sql.Val.Text(json)],
+    )?
+    if next.rooms != current.rooms {
+        toggle_room_topics_cur(next.rooms)?
+    }
+    if next.rooms {
+        open_rooms_cur()?
+    }
+    log_action(by, "Site settings", .None, .None, changes)?
+}
+
+priv fn toggle_room_topics_cur(enabled: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "WITH targets AS (SELECT x.board, x.chat_id, x.topic_id FROM telegram_routes x JOIN rooms r ON r.id = x.thread_id WHERE x.dedicated), discarded AS (DELETE FROM telegram_outbox o USING targets t WHERE o.chat_id = t.chat_id AND o.topic_id = t.topic_id AND o.topic_action IS NOT NULL AND o.failed_at IS NOT NULL) INSERT INTO telegram_outbox(board, chat_id, topic_id, topic_action) SELECT board, chat_id, topic_id, CASE WHEN $1 THEN 'reopen' ELSE 'close' END FROM targets",
+        [sql.Val.Bool(enabled)],
+    )?
+}
+
+priv fn open_rooms_cur() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO boards (slug, title, description, position, accent, bump_limit, thread_limit, max_files, nsfw, read_only, staff_only) VALUES ('rooms', 'Rooms', 'Watch YouTube together and chat', 0, 'violet', 5000, 200, 5, false, false, false) ON CONFLICT (slug) DO NOTHING",
+        [],
+    )?
+    let has_shared = sql.query_opt<SettingsExistingRow>(
+        "SELECT true AS ok FROM threads WHERE board = 'rooms' AND sticky AND archived_at IS NULL LIMIT 1",
+        [],
+    )?
+    if has_shared.is_none() {
+        let next = sql.query_one<SettingsNextPostRow>("SELECT nextval('post_number') AS id", [])?
+        let _ = sql.exec(
+            "INSERT INTO threads (id, board, subject, sticky) VALUES ($1, 'rooms', 'Shared room', true)",
+            [sql.Val.Int(next.id)],
+        )?
+        let _ = sql.exec(
+            "INSERT INTO posts (id, thread_id, body, source) VALUES ($1, $1, $2, 'web')",
+            [sql.Val.Int(next.id), sql.Val.Text(rooms.SHARED_ROOM_TEXT)],
+        )?
+        let _ = sql.exec(
+            "INSERT INTO rooms (id, max_seconds) VALUES ($1, $2)",
+            [sql.Val.Int(next.id), sql.Val.Int(rooms.SHARED_ROOM_SECONDS)],
+        )?
+    }
+}
+
+/// Fetches one board by slug, failing with `.NotFound` if missing.
+pub fn get_board(slug: str) -> Board needs { sql.Db } fails { sql.Error, board.Failure } {
+    sql.query_opt<Board>(
+        "SELECT slug, title, description, position::bigint AS position, accent, bump_limit::bigint AS bump_limit, thread_limit::bigint AS thread_limit, max_files::bigint AS max_files, nsfw, read_only, staff_only FROM boards WHERE slug = $1",
+        [sql.Val.Text(slug.clone())],
+    )? ?? fail board.Failure.NotFound
+}
+
+// The column is int4, and an overflow there is an internal error.
+priv fn check_position(b: Board) fails { board.Failure } {
+    if b.position < -2147483648 || b.position > 2147483647 {
+        fail .Invalid("The board order number is too large.")
+    }
+}
+
+pub fn create_board(by: board.Staff, b: Board) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let b = board.validate_store_board(b)?
+    check_position(b)?
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec(
+                "INSERT INTO boards (slug, title, description, position, accent, bump_limit, thread_limit, max_files, nsfw, read_only, staff_only) VALUES ($1, $2, $3, $4::integer, $5, $6::integer, $7::integer, $8::integer, $9, $10, $11)",
+                board_params(b),
+            ) catch {
+                sql.Error.UniqueViolation => fail board.Failure.Invalid("A board with this address already exists."),
+                e => fail e,
+            }
+            log_action(by, "Board created", .Some(b.slug.clone()), .None, b.title.clone())?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+pub fn update_board(by: board.Staff, b: Board) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let b = board.validate_store_board(b)?
+    check_position(b)?
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let affected = sql.exec(
+                "UPDATE boards SET title = $2, description = $3, position = $4::integer, accent = $5, bump_limit = $6::integer, thread_limit = $7::integer, max_files = $8::integer, nsfw = $9, read_only = $10, staff_only = $11 WHERE slug = $1",
+                board_params(b),
+            )?
+            if affected == 0 {
+                fail board.Failure.NotFound
+            }
+            if b.staff_only {
+                unlink_cur(b.slug) catch {
+                    board.Failure.NotFound => (),
+                    e => fail e,
+                }
+            }
+            log_action(by, "Board settings", .Some(b.slug.clone()), .None, "")?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+priv fn board_params(b: Board) -> Vec<sql.Val> {
+    [
+        sql.Val.Text(b.slug.clone()),
+        sql.Val.Text(b.title.clone()),
+        sql.Val.Text(b.description.clone()),
+        sql.Val.Int(b.position),
+        sql.Val.Text(b.accent.clone()),
+        sql.Val.Int(b.bump_limit),
+        sql.Val.Int(b.thread_limit),
+        sql.Val.Int(b.max_files),
+        sql.Val.Bool(b.nsfw),
+        sql.Val.Bool(b.read_only),
+        sql.Val.Bool(b.staff_only),
+    ]
+}
+
+/// Replaces sticker metadata for a pack atomically.
+pub fn replace_stickers(pack: str, items: [Sticker]) needs { sql.Db, Changes } fails { sql.Error } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let ids: Vec<str> = []
+            for i in 0..items.len() {
+                let st = items[i]
+                ids.push(st.id.clone())
+                let _ = sql.exec(
+                    "INSERT INTO stickers (id, pack, position, emoji, telegram_file_id, width, height) VALUES ($1, $2, $3::integer, $4, $5, $6::integer, $7::integer) ON CONFLICT (id) DO UPDATE SET pack = excluded.pack, position = excluded.position, emoji = excluded.emoji, telegram_file_id = excluded.telegram_file_id, width = excluded.width, height = excluded.height",
+                    [
+                        sql.Val.Text(st.id.clone()),
+                        sql.Val.Text(pack.clone()),
+                        sql.Val.Int(i.to_i64()),
+                        sql.Val.Text(st.emoji.clone()),
+                        sql.Val.Text(st.telegram_file_id.clone()),
+                        sql.Val.Int(st.width),
+                        sql.Val.Int(st.height),
+                    ],
+                )?
+            }
+            let ids_json = std.json.encode(ids)
+            let _ = sql.exec(
+                "UPDATE stickers SET pack = '' WHERE pack = $1 AND NOT (id = ANY(ARRAY(SELECT jsonb_array_elements_text($2::jsonb))))",
+                [sql.Val.Text(pack.clone()), sql.Val.Text(ids_json)],
+            )?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+pub fn bridge(slug: str) -> Option<Bridge> needs { sql.Db } fails { sql.Error } {
+    let row = sql.query_opt<SettingsBridgeRow>(
+        "SELECT board, chat_id, topic_id, chat_title, thread_id, to_chat, to_board, new_threads, show_names, media, originals, thread_topics, room_topics, now_watching FROM telegram_bridges WHERE board = $1",
+        [sql.Val.Text(slug.clone())],
+    )?
+    let .Some(b) = row else { return .None }
+    .Some(Bridge {
+        board: b.board,
+        chat_id: b.chat_id,
+        topic_id: b.topic_id,
+        chat_title: b.chat_title,
+        options: BridgeOptions {
+            thread_id: b.thread_id,
+            to_chat: b.to_chat,
+            to_board: b.to_board,
+            new_threads: b.new_threads,
+            show_names: b.show_names,
+            media: b.media,
+            originals: b.originals,
+            thread_topics: b.thread_topics,
+            room_topics: b.room_topics,
+            now_watching: b.now_watching,
+        },
+    })
+}
+
+pub fn topics(slug: str, mask_mentions: bool) -> Vec<TopicRow> needs { sql.Db } fails { sql.Error } {
+    let subj = if mask_mentions {
+        "CASE WHEN strpos(t.subject, '@') > 0 THEN mask_mentions(t.subject) ELSE t.subject END"
+    } else {
+        "t.subject"
+    }
+    sql.query_as<TopicRow>(
+        "SELECT t.id AS thread_id, x.chat_id, x.topic_id, t.board, $subj AS subject, x.enabled, x.broken, t.locked OR t.archived_at IS NOT NULL AS closed FROM telegram_topics x JOIN threads t ON t.id = x.thread_id JOIN telegram_bridges b ON b.board = x.board AND b.chat_id = x.chat_id WHERE x.board = $1 AND b.thread_id IS DISTINCT FROM t.id ORDER BY t.id DESC",
+        [sql.Val.Text(slug.clone())],
+    )?
+}
+
+pub fn pinned_threads(slug: str, mask_mentions: bool) -> Vec<PinnedThreadRow> needs { sql.Db } fails { sql.Error } {
+    let subj = if mask_mentions {
+        "CASE WHEN strpos(t.subject, '@') > 0 THEN mask_mentions(t.subject) ELSE t.subject END"
+    } else {
+        "t.subject"
+    }
+    sql.query_as<PinnedThreadRow>(
+        "SELECT t.id, $subj AS subject FROM threads t WHERE t.board = $1 AND t.archived_at IS NULL AND NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id = t.id AND enabled) AND (t.sticky OR EXISTS (SELECT 1 FROM telegram_bridges WHERE thread_id = t.id AND chat_id IS NOT NULL)) ORDER BY t.id DESC",
+        [sql.Val.Text(slug.clone())],
+    )?
+}
+
+pub fn chat_thread_info(id: i64, mask_mentions: bool) -> Option<ChatThreadInfo> needs { sql.Db } fails { sql.Error } {
+    let subj = if mask_mentions {
+        "CASE WHEN strpos(subject, '@') > 0 THEN mask_mentions(subject) ELSE subject END"
+    } else {
+        "subject"
+    }
+    sql.query_opt<ChatThreadInfo>(
+        "SELECT id, board, $subj AS subject FROM threads WHERE id = $1",
+        [sql.Val.Int(id)],
+    )?
+}
+
+pub fn chat_op_info(id: i64) -> Option<ChatOpInfo> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<ChatOpInfo>(
+        "SELECT p.body, (SELECT count(*)::bigint FROM post_files pf WHERE pf.post_id = p.id) AS file_count FROM posts p WHERE p.id = $1",
+        [sql.Val.Int(id)],
+    )?
+}
+
+pub fn telegram_queue() -> QueueState needs { sql.Db } fails { sql.Error } {
+    sql.query_one<QueueState>(
+        "WITH q AS (SELECT failed_at, last_error, next_at FROM telegram_inbox UNION ALL SELECT failed_at, last_error, next_at FROM telegram_outbox) SELECT count(*) FILTER (WHERE failed_at IS NULL)::bigint AS waiting, count(failed_at)::bigint AS failed, coalesce((SELECT last_error FROM q WHERE last_error <> '' ORDER BY next_at DESC LIMIT 1), '') AS last_error FROM q",
+        [],
+    )?
+}
+
+pub fn new_link_code(by: board.Staff, slug: str, thread_id: Option<i64>) -> str needs { sql.Db, Changes, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let raw_token = identity.new_token() catch { e => fail board.Failure.Internal("identity: $e") }
+    let code = raw_token[0..16].clone()
+    let chash = identity.token_hash(code) catch { e => fail board.Failure.Internal("identity: $e") }
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let exists = sql.query_opt<SettingsBoardSlugRow>(
+                "SELECT slug FROM boards WHERE slug = $1 AND NOT staff_only FOR SHARE",
+                [sql.Val.Text(slug.clone())],
+            )?
+            if exists.is_none() {
+                fail board.Failure.NotFound
+            }
+            pin_chat_thread_cur(slug, thread_id)?
+            let affected = sql.exec(
+                "INSERT INTO telegram_bridges (board, link_code, code_expires_at, thread_id) VALUES ($1, $2, now() + make_interval(secs => $3::double precision), $4) ON CONFLICT (board) DO UPDATE SET link_code = excluded.link_code, code_expires_at = excluded.code_expires_at, thread_id = excluded.thread_id WHERE telegram_bridges.chat_id IS NULL",
+                [sql.Val.Text(slug.clone()), sql.Val.Bytes(chash), sql.Val.Int(LINK_CODE_LIFETIME_SECS), opt_int(thread_id)],
+            )?
+            if affected == 0 {
+                fail board.Failure.Invalid("Unlink the previous chat first.")
+            }
+            log_action(by, "Telegram code", .Some(slug.clone()), .None, "")?
+        }
+    }?
+    Changes.raise()
+    code
+}
+
+priv fn pin_chat_thread_cur(slug: str, thread_id: Option<i64>) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let .Some(tid) = thread_id else { return }
+    let affected = sql.exec(
+        "UPDATE threads SET sticky = true WHERE id = $1 AND board = $2 AND archived_at IS NULL AND NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id = $1 AND enabled)",
+        [sql.Val.Int(tid), sql.Val.Text(slug.clone())],
+    )?
+    if affected == 0 {
+        fail .Invalid("This board has no such open thread.")
+    }
+}
+
+pub fn set_bridge_options(by: board.Staff, slug: str, o: BridgeOptions) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    if o.media != "all" && o.media != "images" && o.media != "none" {
+        fail .Invalid("Choose which files to send.")
+    }
+    if o.to_chat != "common" && o.to_chat != "replies" && o.to_chat != "all" && o.to_chat != "none" {
+        fail .Invalid("Choose which posts to send to the chat.")
+    }
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            pin_chat_thread_cur(slug, o.thread_id)?
+            let now_watching = o.now_watching && o.room_topics
+            let affected = sql.exec(
+                "UPDATE telegram_bridges SET to_chat = $2, to_board = $3, new_threads = $4, show_names = $5, media = $6, originals = $7, thread_id = $8, thread_topics = $9, room_topics = $10, now_watching = $11 WHERE board = $1 AND (NOT ($9 OR $10) OR (chat_id IS NOT NULL AND topic_id = 0))",
+                [
+                    sql.Val.Text(slug.clone()),
+                    sql.Val.Text(o.to_chat.clone()),
+                    sql.Val.Bool(o.to_board),
+                    sql.Val.Bool(o.new_threads),
+                    sql.Val.Bool(o.show_names),
+                    sql.Val.Text(o.media.clone()),
+                    sql.Val.Bool(o.originals),
+                    opt_int(o.thread_id),
+                    sql.Val.Bool(o.thread_topics),
+                    sql.Val.Bool(o.room_topics),
+                    sql.Val.Bool(now_watching),
+                ],
+            ) catch {
+                sql.Error.UniqueViolation => fail board.Failure.Invalid("Rooms are already linked to another group."),
+                e => fail e,
+            }
+            if affected == 0 {
+                if o.thread_topics || o.room_topics {
+                    fail board.Failure.Invalid("Link the bot to the General topic of the Telegram group.")
+                }
+                fail board.Failure.NotFound
+            }
+            let _ = sql.exec(
+                "UPDATE telegram_topics x SET enabled = false FROM threads t WHERE x.thread_id = t.id AND x.board = $1 AND x.enabled AND NOT CASE WHEN t.board = 'rooms' THEN $2::boolean ELSE $3::boolean END",
+                [sql.Val.Text(slug.clone()), sql.Val.Bool(o.room_topics), sql.Val.Bool(o.thread_topics)],
+            )?
+            let thread_id = ensure_chat_thread_cur(slug)?
+            let detail = "to chat: ${o.to_chat}, to board: ${yes_no(o.to_board)}, threads from chat: ${yes_no(o.new_threads)}, names: ${yes_no(o.show_names)}, files: ${o.media}, originals: ${yes_no(o.originals)}, thread topics: ${yes_no(o.thread_topics)}, room topics: ${yes_no(o.room_topics)}, Now watching: ${yes_no(now_watching)}"
+            log_action(by, "Bridge settings", .Some(slug.clone()), .Some(thread_id), detail)?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+priv fn ensure_chat_thread_cur(slug: str) -> i64 needs { sql.Db } fails { sql.Error, board.Failure } {
+    let b = sql.query_opt<SettingsBridgeRow>(
+        "SELECT board, chat_id, topic_id, chat_title, thread_id, to_chat, to_board, new_threads, show_names, media, originals, thread_topics, room_topics, now_watching FROM telegram_bridges WHERE board = $1 FOR UPDATE",
+        [sql.Val.Text(slug.clone())],
+    )? ?? fail board.Failure.NotFound
+    if b.thread_id is .Some(tid) {
+        return tid
+    }
+    let next = sql.query_one<SettingsNextPostRow>("SELECT nextval('post_number') AS id", [])?
+    let cleaned = posts.normalize_line(b.chat_title)
+    let title = if cleaned.is_empty() { "Telegram" } else { cleaned }
+    let subject = posts.cut_subject("Chat: $title")
+    let body = "This thread is linked to the Telegram chat “$title”."
+    let _ = sql.exec(
+        "INSERT INTO threads (id, board, subject, sticky) VALUES ($1, $2, $3, true)",
+        [sql.Val.Int(next.id), sql.Val.Text(slug.clone()), sql.Val.Text(subject)],
+    )?
+    let _ = sql.exec(
+        "INSERT INTO posts (id, thread_id, body, source) VALUES ($1, $1, $2, 'web')",
+        [sql.Val.Int(next.id), sql.Val.Text(body)],
+    )?
+    let _ = sql.exec(
+        "UPDATE telegram_bridges SET thread_id = $2 WHERE board = $1",
+        [sql.Val.Text(slug.clone()), sql.Val.Int(next.id)],
+    )?
+    next.id
+}
+
+pub fn unlink(by: board.Staff, slug: str) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    let out = sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            unlink_cur(slug)?
+            log_action(by, "Telegram unlinked", .Some(slug.clone()), .None, "")?
+        }
+    }?
+    Changes.raise()
+    out
+}
+
+priv fn unlink_cur(slug: str) needs { sql.Db } fails { sql.Error, board.Failure } {
+    let _ = sql.exec(
+        "UPDATE telegram_topics SET enabled = false WHERE board = $1 AND enabled",
+        [sql.Val.Text(slug.clone())],
+    )?
+    let affected = sql.exec(
+        "DELETE FROM telegram_bridges WHERE board = $1",
+        [sql.Val.Text(slug.clone())],
+    )?
+    let _ = sql.exec(
+        "DELETE FROM telegram_outbox WHERE board = $1 AND delete_message IS NULL AND topic_action IS DISTINCT FROM 'close'",
+        [sql.Val.Text(slug.clone())],
+    )?
+    if affected == 0 {
+        fail board.Failure.NotFound
+    }
+}
+
+pub fn retry_failed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE telegram_inbox SET failed_at = NULL, attempts = 0, next_at = now() WHERE failed_at IS NOT NULL",
+        [],
+    )?
+    let _ = sql.exec(
+        "UPDATE telegram_outbox SET failed_at = NULL, attempts = 0, next_at = now() WHERE failed_at IS NOT NULL",
+        [],
+    )?
+}

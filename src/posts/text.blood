@@ -1,0 +1,270 @@
+/// Text normalization, length limits, name splitting and reaction choices.
+namespace posts
+
+pub const MAX_SUBJECT: u64 = 100
+pub const MAX_QUERY: u64 = 100
+pub const MAX_NAME: u64 = 32
+pub const MAX_BODY: u64 = 5000
+pub const MAX_LINES: u64 = 300
+pub const MAX_REASON: u64 = 200
+pub const MAX_FILES: u64 = 10
+pub const CATALOG_SIZE: u64 = 200
+pub const ROOMS_SLUG: str = "rooms"
+pub const SOURCE_WEB: str = "web"
+pub const SOURCE_TELEGRAM: str = "telegram"
+
+pub fn can_react(emoji: str) -> bool {
+    emoji == "👍"
+        || emoji == "👎"
+        || emoji == "❤"
+        || emoji == "🔥"
+        || emoji == "🥰"
+        || emoji == "👏"
+        || emoji == "😁"
+        || emoji == "🤣"
+        || emoji == "😢"
+        || emoji == "🤔"
+        || emoji == "🤡"
+        || emoji == "💀"
+        || emoji == "👀"
+        || emoji == "😭"
+        || emoji == "🤬"
+        || emoji == "💯"
+        || emoji == "🤮"
+        || emoji == "💔"
+        || emoji == "🤯"
+        || emoji == "😍"
+        || emoji == "🫡"
+}
+
+// Control characters: C0 (0x0000..=0x001F), DEL and C1 (0x007F..=0x009F).
+pub fn is_control(cp: u32) -> bool {
+    cp <= 0x001F || (cp >= 0x007F && cp <= 0x009F)
+}
+
+// Unicode white space.
+pub fn is_space(cp: u32) -> bool {
+    if cp == 0x0020 || (cp >= 0x0009 && cp <= 0x000D) {
+        return true
+    }
+    if cp == 0x0085 || cp == 0x00A0 || cp == 0x1680 {
+        return true
+    }
+    if cp >= 0x2000 && cp <= 0x200A {
+        return true
+    }
+    cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000
+}
+
+// Direction marks cannot disguise a name.
+pub fn is_bidi_control(cp: u32) -> bool {
+    cp == 0x061C
+        || cp == 0x200E
+        || cp == 0x200F
+        || (cp >= 0x202A && cp <= 0x202E)
+        || (cp >= 0x2066 && cp <= 0x2069)
+}
+
+priv fn is_ascii_body_trim(b: u8) -> bool {
+    b == '\n' || b == '\t' || b == ' '
+}
+
+priv fn scalar_utf8_len(cp: u32) -> u64 {
+    if cp <= 0x7F {
+        return 1
+    }
+    if cp <= 0x7FF {
+        return 2
+    }
+    if cp <= 0xFFFF {
+        return 3
+    }
+    4
+}
+
+// Convert CRLF to LF, drop control characters except LF and TAB, and trim ASCII LF/TAB/space.
+pub fn normalize_body(s: str) -> str {
+    let normalized = s.replace("\r\n", "\n")
+    let out = std.text.with_capacity(normalized.len())
+    for cp in normalized.chars() {
+        if cp == 0x0A || cp == 0x09 || !is_control(cp) {
+            std.text.push_scalar(mut out, cp)
+        }
+    }
+    std.text.trim_bytes(out, { b => is_ascii_body_trim(b) })
+}
+
+// Trim Unicode white space from both ends of s.
+pub fn trim_unicode_space(s: str) -> str {
+    let start: u64 = 0
+    let end: u64 = s.len()
+    let has_non_space = false
+    let pos: u64 = 0
+    for cp in s.chars() {
+        let step = scalar_utf8_len(cp)
+        if !is_space(cp) {
+            if !has_non_space {
+                start = pos
+                has_non_space = true
+            }
+            end = pos + step
+        }
+        pos += step
+    }
+    if !has_non_space {
+        return ""
+    }
+    s[start..end].clone()
+}
+
+// Collapse runs of Unicode white space in normalize_body(s) into single ASCII spaces.
+pub fn normalize_line(s: str) -> str {
+    let body = normalize_body(s)
+    let out = std.text.with_capacity(body.len())
+    let in_word = false
+    let need_space = false
+    for cp in body.chars() {
+        if is_space(cp) {
+            if in_word {
+                in_word = false
+                need_space = true
+            }
+        } else {
+            if need_space {
+                std.text.push_scalar(mut out, 0x20)
+                need_space = false
+            }
+            std.text.push_scalar(mut out, cp)
+            in_word = true
+        }
+    }
+    out
+}
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
+    }
+    n
+}
+
+pub fn count_newlines(s: str) -> u64 {
+    std.text.count(s, "\n")
+}
+
+pub fn take_chars(s: str, limit: u64) -> str {
+    if limit == 0 {
+        return ""
+    }
+    let taken: u64 = 0
+    let pos: u64 = 0
+    for cp in s.chars() {
+        if taken >= limit {
+            return s[0..pos].clone()
+        }
+        pos += scalar_utf8_len(cp)
+        taken += 1
+    }
+    s.clone()
+}
+
+// Keep the beginning of an imported post and reserve space for file notes.
+pub fn fit_body(raw_body: str, notes: [str]) -> str {
+    let body = normalize_body(raw_body)
+    let suffix = ""
+    if notes.len() > 0 {
+        suffix.push("\n")
+        for i in 0..notes.len() {
+            if i > 0 {
+                suffix.push("\n")
+            }
+            suffix.push(notes[i])
+        }
+    }
+    let max_parts: u64 = 1
+    if MAX_LINES > notes.len() {
+        max_parts = MAX_LINES - notes.len()
+    }
+    let text_buf = std.text.with_capacity(body.len())
+    let splits: u64 = 0
+    for cp in body.chars() {
+        if cp == 0x0A {
+            if splits + 1 < max_parts {
+                std.text.push_scalar(mut text_buf, 0x0A)
+                splits += 1
+            } else {
+                std.text.push_scalar(mut text_buf, 0x20)
+            }
+        } else {
+            std.text.push_scalar(mut text_buf, cp)
+        }
+    }
+    let suffix_chars = char_count(suffix)
+    let budget: u64 = 0
+    if MAX_BODY > suffix_chars {
+        budget = MAX_BODY - suffix_chars
+    }
+    let combined = take_chars(text_buf, budget)
+    combined.push(suffix)
+    let trimmed = trim_unicode_space(combined)
+    take_chars(trimmed, MAX_BODY)
+}
+
+pub fn cut_subject(s: str) -> str {
+    take_chars(s, MAX_SUBJECT)
+}
+
+pub fn cut_query(s: str) -> str {
+    take_chars(normalize_line(s), MAX_QUERY)
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct NameParts {
+    pub name: str
+    pub password: str
+}
+
+// Split "name#password" after stripping bidi controls and normalizing line whitespace.
+pub fn split_name(raw: str) -> NameParts fails { board.Failure } {
+    let clean = std.text.with_capacity(raw.len())
+    for cp in raw.chars() {
+        if !is_bidi_control(cp) {
+            std.text.push_scalar(mut clean, cp)
+        }
+    }
+    let line = normalize_line(clean)
+    let name = line.clone()
+    let password = ""
+    let found = try { line.find("#")? }
+    if found is .Ok(idx) {
+        name = line[0..idx].clone()
+        password = line[(idx + 1)..line.len()].clone()
+    }
+    name = trim_unicode_space(name)
+    if char_count(name) > MAX_NAME {
+        fail board.Failure.Limit {
+            format: "The name is longer than %d characters."
+            values: [MAX_NAME.to_i64()]
+        }
+    }
+    NameParts { name: name, password: password }
+}
+
+pub fn check_text(new_thread: bool, subject: str, body: str, files: i64) fails { board.Failure } {
+    if new_thread && subject.is_empty() {
+        fail .Invalid("Enter a subject.")
+    }
+    if char_count(subject) > MAX_SUBJECT {
+        fail .Invalid("Subject is longer than 100 characters.")
+    }
+    if body.is_empty() && files == 0 {
+        fail .Invalid("Write a comment or attach a file.")
+    }
+    if char_count(body) > MAX_BODY {
+        fail .Invalid("Comment is longer than 5000 characters.")
+    }
+    if count_newlines(body) >= MAX_LINES {
+        fail .Invalid("Comment has more than 300 lines.")
+    }
+}

@@ -1,0 +1,32 @@
+/// The small HTTP helpers every handler shares.
+namespace web
+
+/// The numeric path parameter `at`, or "not found" when it is no id.
+pub fn path_id(req: http.Request, at: u64) -> i64 fails { board.Failure } {
+    let id = std.num.parse_i64(req.param(at) ?? fail .NotFound) catch { _ => fail .NotFound }
+    if id < 1 { fail .NotFound }
+    id
+}
+
+/// The fields of a urlencoded body.
+pub fn form(req: http.Request) -> Vec<(str, str)> fails { board.Failure } {
+    http.Form.parse(std.text.from_utf8_slice(req.body_bytes()) catch { _ => fail .Invalid("Could not read the form. Reload the page and try again.") })
+}
+
+/// The fields of the address after `?`.
+pub fn query(req: http.Request) -> Vec<(str, str)> {
+    http.Form.parse(std.text.from_utf8_slice(req.query()) catch { _ => "" })
+}
+
+/// The first value named `key`, or an empty text as in a form that lacks it.
+pub fn field(pairs: [(str, str)], key: str) -> str {
+    http.Form.get_cloned(pairs, key) ?? ""
+}
+
+pub fn wants_json(req: http.Request) -> bool {
+    req.header("accept") == .Some("application/json")
+}
+
+pub fn see_other(location: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", location)
+}

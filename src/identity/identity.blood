@@ -1,0 +1,293 @@
+namespace identity
+
+// Turns addresses, passwords, stamps, and tokens into safe values using libcrypto and libargon2.
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Unavailable,
+    CryptoFailed,
+    InvalidInput,
+}
+
+pub shareable extern service IdentityFfi {
+    fn hmac_sha256(key: [u8], msg: [u8], mut out: [u8]) -> i32 = "pabochan_id_hmac_sha256"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "pabochan_id_sha256"
+    fn rand_bytes(mut out: [u8]) -> i32 = "pabochan_id_rand_bytes"
+    fn const_eq(a: [u8], b: [u8]) -> i32 = "pabochan_id_const_eq"
+    fn argon2id(pwd: [u8], salt: [u8], mut out: [u8]) -> i32 = "pabochan_id_argon2id"
+    fn utf8_to_sjis(input: [u8], mut out: [u8], mut written: u64) -> i32 = "pabochan_id_utf8_to_sjis"
+}
+
+priv fn check_rc(rc: i32) fails { Error } {
+    if rc == 0 {
+        return
+    }
+    if rc == -1 {
+        fail .Unavailable
+    }
+    if rc == -2 {
+        fail .InvalidInput
+    }
+    fail .CryptoFailed
+}
+
+pub fn constant_time_equal(a: [u8], b: [u8]) -> bool needs { IdentityFfi } fails { Error } {
+    let rc = IdentityFfi.const_eq(a, b)
+    if rc == 1 {
+        return true
+    }
+    if rc == 0 {
+        return false
+    }
+    if rc == -1 {
+        fail .Unavailable
+    }
+    fail .CryptoFailed
+}
+
+// Hasher stores the HMAC secret privately and omits Show to prevent secret logging.
+pub struct Hasher {
+    priv secret: Vec<u8>
+}
+
+pub fn new_hasher(secret: str) -> Hasher {
+    Hasher { secret: std.bytes.of_str(secret) }
+}
+
+pub fn hasher_from_bytes(secret: [u8]) -> Hasher {
+    let v: Vec<u8> = Vec.with_capacity(secret.len())
+    for i in 0..secret.len() {
+        v.push(secret[i])
+    }
+    Hasher { secret: v }
+}
+
+priv fn hmac_sum(h: Hasher, kind: str, value: str) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    let msg = std.bytes.Bytes.with_capacity(kind.len() + 1 + value.len())
+    msg.push_str(kind)
+    msg.push_byte(':')
+    msg.push_str(value)
+    let out: Vec<u8> = Vec.filled(32, 0)
+    check_rc(IdentityFfi.hmac_sha256(h.secret.view_of(), msg.view_of(), mut out.items.slice_mut(0, 32)))?
+    out
+}
+
+pub fn addr(h: Hasher, ip: IpAddr) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    let norm = unmap_ip(ip)
+    let bits: u64 = if is_v6(norm) { 64 } else { 32 }
+    let prefix = ip_prefix(norm, bits)
+    hmac_sum(h, "ip", format_prefix(prefix))?
+}
+
+pub fn subnet(h: Hasher, ip: IpAddr) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    hmac_sum(h, "net", format_prefix(network(ip)))?
+}
+
+/// The /24 or /48 around an address, which usually belongs to one person or provider.
+pub fn network(ip: IpAddr) -> IpPrefix {
+    let norm = unmap_ip(ip)
+    ip_prefix(norm, if is_v6(norm) { 48 } else { 24 })
+}
+
+pub fn text(h: Hasher, body: str) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    hmac_sum(h, "text", body)?
+}
+
+pub fn stamp(h: Hasher, unix_ms: i64) -> str needs { IdentityFfi } fails { Error } {
+    let ms = std.text.show(unix_ms)
+    let mac = hmac_sum(h, "stamp", ms)?
+    let out = ms.clone()
+    out.push(".")
+    out.push(base64_encode_raw_url(mac.view_of())?)
+    out
+}
+
+pub fn read_stamp(h: Hasher, token: str) -> Option<i64> needs { IdentityFfi } fails { Error } {
+    let dot = token.find(".") ?? return .None
+    let ms_str = token[0..dot].clone()
+    let ms = try { std.num.parse_i64(ms_str)? } catch { Malformed => return .None, std.Overflow => return .None }
+    let expected = stamp(h, ms)?
+    if constant_time_equal(std.bytes.of_str(expected).view_of(), std.bytes.of_str(token).view_of())? {
+        .Some(ms)
+    } else {
+        .None
+    }
+}
+
+pub fn telegram(h: Hasher, user_id: i64) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    hmac_sum(h, "tg", std.text.show(user_id))?
+}
+
+pub fn tripcode(h: Hasher, password: str) -> str needs { IdentityFfi } fails { Error } {
+    if password.is_empty() {
+        return ""
+    }
+    let classic = password.find("#") ?? password.len()
+    let classic_part = password[0..classic].clone()
+    let secure_part = if classic < password.len() {
+        password[(classic + 1)..password.len()].clone()
+    } else {
+        ""
+    }
+    let out = ""
+    if !classic_part.is_empty() {
+        out.push(classic_tripcode(classic_part)?)
+    }
+    if !secure_part.is_empty() {
+        let mac = hmac_sum(h, "trip", secure_part)?
+        let b64 = base64_encode_raw_url(mac.view_of())?
+        out.push("!!")
+        out.push(b64[0..10].clone())
+    }
+    out
+}
+
+// Returns a 52-char base32 string with 260 bits of randomness.
+pub fn new_token() -> str needs { IdentityFfi } fails { Error } {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let raw: Vec<u8> = Vec.filled(52, 0)
+    check_rc(IdentityFfi.rand_bytes(mut raw.items.slice_mut(0, 52)))?
+    let out = std.bytes.Bytes.with_capacity(52)
+    for i in 0..52 {
+        out.push_byte(alpha.byte((raw[i] & 31).to_u64()))
+    }
+    try { out.to_str()? } catch { std.Malformed => fail .CryptoFailed }
+}
+
+pub fn token_hash(token: str) -> Vec<u8> needs { IdentityFfi } fails { Error } {
+    let data = std.bytes.of_str(token)
+    let out: Vec<u8> = Vec.filled(32, 0)
+    check_rc(IdentityFfi.sha256(data.view_of(), mut out.items.slice_mut(0, 32)))?
+    out
+}
+
+priv fn password_prefix() -> str {
+    "argon2id$$v=19$$m=19456,t=2,p=1$$"
+}
+
+// Fixed Argon2id dummy hash so missing-account checks spend the same time as real checks.
+priv fn absent_password_hash() -> str {
+    "argon2id$$v=19$$m=19456,t=2,p=1$$v59Yr+02v3l3FHb+tywIXQ$$exkhLrYSbtL0ouMBzpgo6mG9OYD/OienjsaRFG01EeE"
+}
+
+pub fn hash_password(password: str) -> str needs { IdentityFfi } fails { Error } {
+    let salt: Vec<u8> = Vec.filled(16, 0)
+    check_rc(IdentityFfi.rand_bytes(mut salt.items.slice_mut(0, 16)))?
+    let key: Vec<u8> = Vec.filled(32, 0)
+    let pwd = std.bytes.of_str(password)
+    check_rc(IdentityFfi.argon2id(pwd.view_of(), salt.view_of(), mut key.items.slice_mut(0, 32)))?
+    let out = password_prefix().clone()
+    out.push(base64_encode_raw_std(salt.view_of())?)
+    out.push("$")
+    out.push(base64_encode_raw_std(key.view_of())?)
+    out
+}
+
+// Spends the same Argon2id time when hash is empty and compares digests in constant time.
+pub fn check_password(hash: str, password: str) -> bool needs { IdentityFfi } fails { Error } {
+    let known = !hash.is_empty()
+    let target = if known { hash } else { absent_password_hash() }
+    let prefix = password_prefix()
+    if !target.starts_with(prefix) {
+        return false
+    }
+    let rest = target[prefix.len()..target.len()].clone()
+    let sep = rest.find("$") ?? return false
+    let salt64 = rest[0..sep].clone()
+    let key64 = rest[(sep + 1)..rest.len()].clone()
+    let salt = try { base64_decode_raw_std(salt64)? } catch { Error.InvalidInput => return false, e => fail e }
+    let expected = try { base64_decode_raw_std(key64)? } catch { Error.InvalidInput => return false, e => fail e }
+    if salt.len() < 8 || expected.len() != 32 {
+        return false
+    }
+    let derived: Vec<u8> = Vec.filled(32, 0)
+    let pwd = std.bytes.of_str(password)
+    check_rc(IdentityFfi.argon2id(pwd.view_of(), salt.view_of(), mut derived.items.slice_mut(0, 32)))?
+    let same = constant_time_equal(derived.view_of(), expected.view_of())?
+    same && known
+}
+
+priv fn base64_encode_raw(data: [u8], alphabet: str) -> str fails { Error } {
+    let out = std.bytes.Bytes.with_capacity((data.len() * 4 + 2) / 3)
+    loop (i: u64 = 0) {
+        if i >= data.len() {
+            break
+        }
+        let b0 = data[i].to_u32()
+        let has1 = i + 1 < data.len()
+        let has2 = i + 2 < data.len()
+        let b1: u32 = if has1 { data[i + 1].to_u32() } else { 0 }
+        let b2: u32 = if has2 { data[i + 2].to_u32() } else { 0 }
+        let n = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(alphabet.byte(((n >> 18) & 0x3f).to_u64()))
+        out.push_byte(alphabet.byte(((n >> 12) & 0x3f).to_u64()))
+        if has1 {
+            out.push_byte(alphabet.byte(((n >> 6) & 0x3f).to_u64()))
+        }
+        if has2 {
+            out.push_byte(alphabet.byte((n & 0x3f).to_u64()))
+        }
+        continue(i + 3)
+    }
+    try { out.to_str()? } catch { std.Malformed => fail .CryptoFailed }
+}
+
+priv fn base64_encode_raw_url(data: [u8]) -> str fails { Error } {
+    base64_encode_raw(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")?
+}
+
+priv fn base64_encode_raw_std(data: [u8]) -> str fails { Error } {
+    base64_encode_raw(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")?
+}
+
+priv fn base64_std_val(c: u8) -> i32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_i32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_i32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_i32() + 52 }
+    if c == '+' { return 62 }
+    if c == '/' { return 63 }
+    -1
+}
+
+priv fn base64_decode_raw_std(s: str) -> Vec<u8> fails { Error } {
+    let n = s.len()
+    if n % 4 == 1 {
+        fail .InvalidInput
+    }
+    let out: Vec<u8> = Vec.with_capacity((n * 3) / 4)
+    loop (i: u64 = 0) {
+        if i >= n {
+            break
+        }
+        let rem = n - i
+        let v0 = base64_std_val(s.byte(i))
+        let v1 = base64_std_val(s.byte(i + 1))
+        if v0 < 0 || v1 < 0 {
+            fail .InvalidInput
+        }
+        let b0 = ((v0 << 2) | (v1 >> 4)).to_u8()
+        out.push(b0)
+        if rem >= 3 {
+            let v2 = base64_std_val(s.byte(i + 2))
+            if v2 < 0 {
+                fail .InvalidInput
+            }
+            let b1 = (((v1 & 0x0f) << 4) | (v2 >> 2)).to_u8()
+            out.push(b1)
+            if rem >= 4 {
+                let v3 = base64_std_val(s.byte(i + 3))
+                if v3 < 0 {
+                    fail .InvalidInput
+                }
+                let b2 = (((v2 & 0x03) << 6) | v3).to_u8()
+                out.push(b2)
+            } else if (v2 & 0x03) != 0 {
+                fail .InvalidInput
+            }
+        } else if (v1 & 0x0f) != 0 {
+            fail .InvalidInput
+        }
+        continue(i + 4)
+    }
+    out
+}

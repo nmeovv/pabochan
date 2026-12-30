@@ -1,0 +1,55 @@
+/// The switches an admin changes without a restart, kept as one JSON row.
+namespace store
+
+/// Defaults stand in for keys that an older row does not have.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Settings {
+    pub telegram_previews: bool = true,
+    pub players: bool = true,
+    pub search: bool = true,
+    pub chat_feed: bool = true,
+    pub reactions: bool = true,
+    pub chat_reactions: bool = true,
+    pub polls: bool = false,
+    pub posting: bool = true,
+    pub mask_mentions: bool = true,
+    pub names: bool = true,
+    pub icons: bool = true,
+    pub stickers: bool = true,
+    pub sticker_pack: str = "pawsoff",
+    pub captcha: bool = true,
+    pub adaptive_captcha: bool = true,
+    pub pass_credits: i64 = 100,
+    pub pass_hours: i64 = 24,
+    pub thread_interval: i64 = 60,
+    pub reply_limit: bool = true,
+    pub uploads: bool = true,
+    pub url_uploads: bool = false,
+    pub audio_video: bool = true,
+    pub max_file_mb: i64 = 40,
+    pub telegram_max_file_mb: i64 = 300,
+    pub similar_bans: bool = false,
+    pub compress_images: bool = false,
+    pub max_image_side: i64 = 2560,
+    pub image_quality: i64 = 85,
+    pub compress_video: bool = false,
+    pub max_video_side: i64 = 1280,
+    pub live: bool = true,
+    pub thread_tail: i64 = 100,
+    pub rooms: bool = false,
+    pub room_queue_limit: i64 = 3,
+    pub room_playlists: bool = false,
+    pub youtube_nocookie: bool = false,
+    pub room_hours: i64 = 168,
+    pub telegram: str = "on",
+    pub releases: bool = false,
+    pub releases_home: bool = true,
+    pub release_covers: bool = true,
+    pub release_new_artists: bool = true,
+    pub release_hours: i64 = 6,
+}
+
+pub fn load_settings() -> Settings needs { sql.Db } fails { sql.Error } {
+    let raw = sql.scalar_opt<str>("SELECT data::text FROM settings LIMIT 1", [])? ?? "{}"
+    std.json.decode<Settings>(raw) catch { _ => fail sql.Error.Decode }
+}

@@ -1,0 +1,267 @@
+/// The parts of Bot API updates that the bridge reads.
+namespace telegram
+
+@derive(std.Json)
+pub struct User {
+    pub id: i64 = 0,
+    pub is_bot: bool = false,
+    pub first_name: str = "",
+    pub last_name: str = "",
+}
+
+@derive(std.Json)
+pub struct Chat {
+    pub id: i64 = 0,
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub title: str = "",
+    pub username: str = "",
+}
+
+@derive(std.Json)
+pub struct ForwardOrigin {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub sender_user: Option<User> = .None,
+    pub sender_user_name: str = "",
+    pub sender_chat: Option<Chat> = .None,
+    pub chat: Option<Chat> = .None,
+    pub message_id: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct Entity {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub offset: i64 = 0,
+    pub length: i64 = 0,
+    @std.Json(omit_empty)
+    pub url: str = "",
+    @std.Json(omit_empty)
+    pub custom_emoji_id: str = "",
+}
+
+@derive(std.Json)
+pub struct Thumb {
+    pub file_id: str = "",
+}
+
+@derive(std.Json)
+pub struct Media {
+    pub file_id: str = "",
+    pub file_unique_id: str = "",
+    pub file_name: str = "",
+    pub mime_type: str = "",
+    pub emoji: str = "",
+    pub width: i64 = 0,
+    pub height: i64 = 0,
+    pub is_animated: bool = false,
+    pub is_video: bool = false,
+    pub thumbnail: Option<Thumb> = .None,
+}
+
+@derive(std.Json)
+pub struct ReplyTo {
+    pub message_id: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct TextQuote {
+    pub text: str = "",
+    pub is_manual: bool = false,
+}
+
+@derive(std.Json)
+pub struct ChatPollOption {
+    pub text: str = "",
+}
+
+@derive(std.Json)
+pub struct ChatPoll {
+    pub question: str = "",
+    pub options: Vec<ChatPollOption> = [],
+}
+
+@derive(std.Json)
+pub struct ChatDice {
+    pub emoji: str = "",
+    pub value: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct Message {
+    pub message_id: i64 = 0,
+    pub message_thread_id: i64 = 0,
+    pub is_topic_message: bool = false,
+    @std.Json(rename: "from")
+    pub author: Option<User> = .None,
+    pub sender_chat: Option<Chat> = .None,
+    pub forward_origin: Option<ForwardOrigin> = .None,
+    pub chat: Chat = Chat {},
+    pub text: str = "",
+    pub entities: Vec<Entity> = [],
+    pub caption: str = "",
+    pub caption_entities: Vec<Entity> = [],
+    pub media_group_id: str = "",
+    pub has_media_spoiler: bool = false,
+    pub photo: Vec<Media> = [],
+    pub video: Option<Media> = .None,
+    pub animation: Option<Media> = .None,
+    pub video_note: Option<Media> = .None,
+    pub sticker: Option<Media> = .None,
+    pub voice: Option<Media> = .None,
+    pub audio: Option<Media> = .None,
+    pub document: Option<Media> = .None,
+    pub reply_to_message: Option<ReplyTo> = .None,
+    pub quote: Option<TextQuote> = .None,
+    pub poll: Option<ChatPoll> = .None,
+    pub dice: Option<ChatDice> = .None,
+    pub migrate_to_chat_id: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct ReactionType {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    @std.Json(omit_empty)
+    pub emoji: str = "",
+}
+
+@derive(std.Json)
+pub struct ReactionCount {
+    @std.Json(rename: "type")
+    pub reaction: ReactionType = ReactionType {},
+    pub total_count: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct ReactionUpdate {
+    pub chat: Chat = Chat {},
+    pub message_id: i64 = 0,
+    pub user: Option<User> = .None,
+    pub actor_chat: Option<Chat> = .None,
+    pub new_reaction: Vec<ReactionType> = [],
+    pub reactions: Vec<ReactionCount> = [],
+}
+
+@derive(std.Json)
+pub struct Update {
+    pub update_id: i64 = 0,
+    pub message: Option<Message> = .None,
+    pub message_reaction: Option<ReactionUpdate> = .None,
+    pub message_reaction_count: Option<ReactionUpdate> = .None,
+}
+
+/// The first line of a command message, split.
+pub struct Command {
+    pub name: str,
+    pub argument: str,
+}
+
+/// 0 outside forum topics. Reply chains in ordinary groups also carry a thread id.
+pub fn Message.topic(m: Message) -> i64 {
+    if m.is_topic_message { m.message_thread_id } else { 0 }
+}
+
+pub fn User.display_name(u: User) -> str {
+    posts.trim_unicode_space("${u.first_name} ${u.last_name}")
+}
+
+/// Who wrote a message: a person, a channel, or the group itself for hidden admins. Other bots are `.None`.
+pub fn Message.sender(m: Message) -> Option<(i64, str)> {
+    if m.sender_chat is .Some(c) { return .Some((c.id, c.title.clone())) }
+    if m.author is .Some(u) {
+        if !u.is_bot { return .Some((u.id, u.display_name())) }
+    }
+    .None
+}
+
+/// Splits "/link@bot code". Commands for other bots give an empty name.
+pub fn Message.command(m: Message, bot_name: str) -> Command {
+    let (line, _) = cut_at("${m.text}${m.caption}", "\n")
+    let (head, argument) = cut_at(line, " ")
+    let (name, target) = cut_at(head, "@")
+    if !name.starts_with("/") || (!target.is_empty() && !std.text.eq_ignore_ascii_case(target, bot_name)) {
+        return Command { name: "", argument: "" }
+    }
+    Command { name, argument: posts.trim_unicode_space(argument) }
+}
+
+/// A copy without the line that held a command.
+pub fn Message.without_first_line(m: Message) -> Message {
+    let out = m.clone()
+    let (text, entities) = cut_line(m.text, m.entities.view_of())
+    let (caption, caption_entities) = cut_line(m.caption, m.caption_entities.view_of())
+    out.text = text
+    out.entities = entities
+    out.caption = caption
+    out.caption_entities = caption_entities
+    out
+}
+
+priv fn cut_line(text: str, entities: [Entity]) -> (str, Vec<Entity>) {
+    let (line, rest) = cut_at(text, "\n")
+    let shift = utf16_len(line) + 1
+    let kept: Vec<Entity> = []
+    for e in entities {
+        if !in_range(e) { continue }
+        let end = e.offset + e.length - shift
+        if end <= 0 { continue }
+        let moved = e.clone()
+        moved.offset = if e.offset > shift { e.offset - shift } else { 0 }
+        moved.length = end - moved.offset
+        kept.push(moved)
+    }
+    (rest, kept)
+}
+
+/// Keeps sums of offsets far from overflow.
+priv fn in_range(e: Entity) -> bool {
+    e.offset >= 0 && e.length > 0 && e.offset <= 1_000_000 && e.length <= 1_000_000
+}
+
+pub fn cut_at(s: str, sep: str) -> (str, str) {
+    let at = s.find(sep) catch { NotFound {} => return (s.clone(), "") }
+    (s[0..at].clone(), s[at + sep.len()..s.len()].clone())
+}
+
+/// False for animations, because Telegram stores them as video.
+pub fn Message.is_image(m: Message) -> bool {
+    if !m.photo.is_empty() { return true }
+    if m.animation.is_some() { return false }
+    if m.document is .Some(d) { return d.mime_type.starts_with("image/") }
+    false
+}
+
+/// The media of a message with its file name.
+pub fn Message.file(m: Message) -> Option<(Media, str)> {
+    let picked: Option<(Media, str)> = if !m.photo.is_empty() {
+        .Some((m.photo[m.photo.len() - 1].clone(), "photo.jpg"))
+    } else if m.animation is .Some(a) {
+        .Some((a.clone(), "animation.mp4"))
+    } else if m.video is .Some(a) {
+        .Some((a.clone(), "video.mp4"))
+    } else if m.video_note is .Some(a) {
+        .Some((a.clone(), "video.mp4"))
+    } else if m.voice is .Some(a) {
+        .Some((a.clone(), "voice.ogg"))
+    } else if m.audio is .Some(a) {
+        .Some((a.clone(), "audio.mp3"))
+    } else if m.document is .Some(a) {
+        .Some((a.clone(), "file"))
+    } else {
+        .None
+    }
+    let .Some((media, name)) = picked else { return .None }
+    let shown = if media.file_name.is_empty() { name } else { media.file_name.clone() }
+    .Some((media, shown))
+}
+
+pub fn ReactionType.symbol(r: ReactionType) -> str {
+    match r.kind {
+        "emoji" => r.emoji.clone(),
+        "paid" => "⭐",
+        "custom_emoji" => "Custom",
+        _ => "",
+    }
+}

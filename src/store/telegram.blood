@@ -1,0 +1,267 @@
+/// Queues, chat links and message records of the Telegram bridge.
+namespace store
+
+/// Parts of an album arrive as separate updates, so it waits until they stop coming.
+const ALBUM_SETTLE_MS: i64 = 2000
+
+/// A bridge as one incoming message or one chat sees it.
+@derive(sql.Row)
+pub struct ChatRoute {
+    pub board: str,
+    pub thread_id: Option<i64>,
+    pub to_chat: str,
+    pub to_board: bool,
+    pub new_threads: bool,
+    pub show_names: bool,
+    pub media: str,
+    /// The thread of a forum topic, or 0 when the chat shares one thread.
+    pub dedicated: i64,
+}
+
+/// A raw update to save.
+pub struct ChatUpdate {
+    pub update_id: i64,
+    pub chat_id: i64,
+    pub album: str,
+    pub payload: str,
+}
+
+@derive(sql.Row)
+pub struct InboxRow {
+    pub update_id: i64,
+    pub chat_id: i64,
+    pub payload: str,
+    pub attempts: i64,
+}
+
+/// When to try again. Free tries do not count. With `give_up` the row waits for an admin.
+pub struct Delay {
+    pub cause: str,
+    pub ms: i64,
+    pub free: bool,
+    pub give_up: bool,
+}
+
+/// How a chat member signs on the board.
+@derive(sql.Row)
+pub struct Nick {
+    pub name: str = "",
+    pub tripcode: str = "",
+    pub icon: str = "",
+}
+
+/// A queued message for a chat: a post, a deletion, a reaction or a topic event.
+@derive(sql.Row)
+pub struct Delivery {
+    pub id: i64,
+    pub chat_id: i64,
+    pub topic_id: i64,
+    pub topic_action: str,
+    pub post_id: Option<i64>,
+    pub media: str,
+    pub originals: bool,
+    pub delete_message: Option<i64>,
+    pub reaction: Option<str>,
+    pub parts_sent: i64,
+    /// Joined with commas.
+    pub sent_keys: str,
+    pub attempts: i64,
+}
+
+@derive(sql.Row)
+priv struct ChatLinkRow {
+    post_id: i64,
+    thread_id: i64,
+    board: str,
+}
+
+@derive(sql.Row)
+priv struct ChatMessageRow {
+    post_id: i64,
+    message_id: i64,
+}
+
+const ROUTE_COLUMNS: str = "b.thread_id, b.to_chat, b.to_board, b.new_threads, b.show_names, b.media"
+
+pub fn route_by_chat(chat_id: i64, topic_id: i64) -> Option<ChatRoute> needs { sql.Db } fails { sql.Error } {
+    let shared = sql.query_opt<ChatRoute>(
+        "SELECT b.board, $ROUTE_COLUMNS, 0::bigint AS dedicated FROM telegram_bridges b WHERE b.chat_id = $$1 AND b.topic_id = $$2",
+        [sql.Val.Int(chat_id), sql.Val.Int(topic_id)],
+    )?
+    if shared.is_some() || topic_id == 0 { return shared }
+    sql.query_opt<ChatRoute>(
+        "SELECT t.board, $ROUTE_COLUMNS, t.id AS dedicated FROM telegram_routes x JOIN threads t ON t.id = x.thread_id JOIN telegram_bridges b ON b.board = x.board WHERE x.chat_id = $$1 AND x.topic_id = $$2 AND x.dedicated",
+        [sql.Val.Int(chat_id), sql.Val.Int(topic_id)],
+    )?
+}
+
+/// Spends a one-time code and connects the chat. Returns the board address, or `.None` for a wrong code.
+pub fn link_chat(code: str, chat_id: i64, topic_id: i64, title: str) -> Option<str> needs { sql.Db, Changes, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let hash = identity.token_hash(code) catch { _ => fail board.Failure.Internal("hash a link code") }
+    let out = sql.tx { mut tx => provide { sql.InTx(tx.id()) } {
+        if topic_id != 0 {
+            let taken = sql.scalar<bool>("SELECT EXISTS (SELECT FROM telegram_topics WHERE chat_id = $1 AND topic_id = $2)", [sql.Val.Int(chat_id), sql.Val.Int(topic_id)])?
+            if taken { fail board.Failure.Invalid("This topic is already linked to a thread.") }
+        }
+        let slug = sql.scalar_opt<str>(
+            "UPDATE telegram_bridges SET chat_id = $2, topic_id = $3, chat_title = $4, link_code = NULL, code_expires_at = NULL WHERE link_code = $1 AND chat_id IS NULL AND code_expires_at > now() RETURNING board",
+            [sql.Val.Bytes(hash.clone()), sql.Val.Int(chat_id), sql.Val.Int(topic_id), sql.Val.Text(title.clone())],
+        ) catch {
+            sql.Error.UniqueViolation => fail board.Failure.Invalid("This chat is already linked to another board."),
+            _ => ?,
+        }
+        if slug is .Some(s) { let _ = ensure_chat_thread_cur(s)? }
+        slug
+    } }?
+    Changes.raise()
+    out
+}
+
+/// The thread that the chat shares. Starts one when it is missing or deleted.
+pub fn chat_thread(slug: str) -> i64 needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    // Most messages reuse a thread, so this avoids a write lock and a cache reset.
+    let current = sql.scalar_opt<i64>("SELECT thread_id FROM telegram_bridges WHERE board = $1 AND thread_id IS NOT NULL", [sql.Val.Text(slug.clone())])?
+    if current is .Some(id) { return id }
+    let id = sql.tx { mut tx => provide { sql.InTx(tx.id()) } { ensure_chat_thread_cur(slug)? } }?
+    Changes.raise()
+    id
+}
+
+/// Follows a group that became a supergroup and got a new id.
+pub fn move_chat(from: i64, to: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_retry(TX_ATTEMPTS) { mut tx => provide { sql.InTx(tx.id()) } { try {
+        for table in ["telegram_bridges", "telegram_topics", "telegram_inbox"] {
+            let _ = sql.exec("UPDATE $table SET chat_id = $$2 WHERE chat_id = $$1", [sql.Val.Int(from), sql.Val.Int(to)])?
+        }
+        let _ = sql.exec("UPDATE telegram_outbox SET chat_id = $2 WHERE chat_id = $1 AND delete_message IS NULL", [sql.Val.Int(from), sql.Val.Int(to)])?
+        ()
+    } } }?
+}
+
+/// Updates that already wait stay as they are.
+pub fn save_updates(updates: [ChatUpdate]) needs { sql.Db } fails { sql.Error } {
+    if updates.len() == 0 { return }
+    sql.tx_retry(TX_ATTEMPTS) { mut tx => provide { sql.InTx(tx.id()) } { try {
+        for u in updates {
+            let _ = sql.exec(
+                "INSERT INTO telegram_inbox (update_id, chat_id, album, payload) VALUES ($1, $2, $3, $4::text::jsonb) ON CONFLICT DO NOTHING",
+                [sql.Val.Int(u.update_id), sql.Val.Int(u.chat_id), sql.Val.Text(u.album.clone()), sql.Val.Text(u.payload.clone())],
+            )?
+        }
+        ()
+    } } }?
+}
+
+/// The oldest update among the chats that nobody serves, with its whole album once new parts stop arriving.
+pub fn next_updates(busy: [i64]) -> Vec<InboxRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<InboxRow>(
+        "WITH heads AS (SELECT DISTINCT ON (chat_id) chat_id, update_id, album, next_at FROM telegram_inbox WHERE failed_at IS NULL AND chat_id <> ALL(string_to_array($1, ',')::bigint[]) ORDER BY chat_id, update_id), head AS (SELECT * FROM heads h WHERE h.next_at <= now() AND (h.album = '' OR NOT EXISTS (SELECT FROM telegram_inbox recent WHERE recent.chat_id = h.chat_id AND recent.album = h.album AND recent.received_at > now() - $2::bigint * interval '1 millisecond')) ORDER BY h.update_id LIMIT 1) SELECT i.update_id, i.chat_id, i.payload::text AS payload, i.attempts::bigint AS attempts FROM head h JOIN telegram_inbox i ON i.chat_id = h.chat_id AND i.album = h.album WHERE i.failed_at IS NULL AND (h.album <> '' OR i.update_id = h.update_id) ORDER BY i.update_id",
+        [sql.Val.Text(join_i64_csv(busy)), sql.Val.Int(ALBUM_SETTLE_MS)],
+    )?
+}
+
+pub fn drop_updates(ids: [i64]) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM telegram_inbox WHERE update_id = ANY(string_to_array($1, ',')::bigint[])", [sql.Val.Text(join_i64_csv(ids))])?
+}
+
+const POSTPONE: str = "SET attempts = attempts + CASE WHEN $4::boolean THEN 0 ELSE 1 END, last_error = $2, next_at = now() + $3::bigint * interval '1 millisecond', failed_at = CASE WHEN $5::boolean THEN now() END"
+
+pub fn postpone_updates(ids: [i64], d: Delay) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE telegram_inbox $POSTPONE WHERE update_id = ANY(string_to_array($$1, ',')::bigint[])", [sql.Val.Text(join_i64_csv(ids)), sql.Val.Text(d.cause.clone()), sql.Val.Int(d.ms), sql.Val.Bool(d.free), sql.Val.Bool(d.give_up)])?
+}
+
+pub fn postpone_delivery(id: i64, d: Delay) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE telegram_outbox $POSTPONE WHERE id = $$1", [sql.Val.Int(id), sql.Val.Text(d.cause.clone()), sql.Val.Int(d.ms), sql.Val.Bool(d.free), sql.Val.Bool(d.give_up)])?
+}
+
+/// Empty fields when the member has chosen nothing.
+pub fn nick(actor: [u8]) -> Nick needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Nick>("SELECT name, tripcode, icon FROM telegram_nicks WHERE actor = $1", [sql.Val.Bytes(actor.to_vec())])? ?? Nick {}
+}
+
+pub fn set_nick(actor: [u8], name: str, tripcode: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO telegram_nicks (actor, name, tripcode) VALUES ($1, $2, $3) ON CONFLICT (actor) DO UPDATE SET name = excluded.name, tripcode = excluded.tripcode",
+        [sql.Val.Bytes(actor.to_vec()), sql.Val.Text(name.clone()), sql.Val.Text(tripcode.clone())],
+    )?
+}
+
+pub fn drop_nick(actor: [u8]) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE telegram_nicks SET name = '', tripcode = '' WHERE actor = $1", [sql.Val.Bytes(actor.to_vec())])?
+}
+
+pub fn set_nick_icon(actor: [u8], icon: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO telegram_nicks (actor, name, tripcode, icon) VALUES ($1, '', '', $2) ON CONFLICT (actor) DO UPDATE SET icon = excluded.icon",
+        [sql.Val.Bytes(actor.to_vec()), sql.Val.Text(icon.clone())],
+    )?
+}
+
+pub fn post_by_message(chat_id: i64, message_id: i64) -> Option<markup.PostLink> needs { sql.Db } fails { sql.Error } {
+    let row = sql.query_opt<ChatLinkRow>(
+        "SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id = m.post_id JOIN threads t ON t.id = p.thread_id WHERE m.chat_id = $1 AND m.message_id = $2",
+        [sql.Val.Int(chat_id), sql.Val.Int(message_id)],
+    )?
+    let .Some(r) = row else { return .None }
+    .Some(markup.PostLink { post_id: r.post_id, thread_id: r.thread_id, board: r.board.clone() })
+}
+
+/// Which of the posts the chat has, with the first message of each.
+pub fn chat_messages(chat_id: i64, topic_id: i64, ids: [i64]) -> Map<i64, i64> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<ChatMessageRow>(
+        "SELECT post_id, min(message_id) AS message_id FROM telegram_messages WHERE chat_id = $1 AND post_id = ANY(string_to_array($2, ',')::bigint[]) AND topic_id = $3 GROUP BY post_id",
+        [sql.Val.Int(chat_id), sql.Val.Text(join_i64_csv(ids)), sql.Val.Int(topic_id)],
+    )?
+    let out: Map<i64, i64> = Map.new()
+    for r in rows { out.insert(r.post_id, r.message_id) }
+    out
+}
+
+/// The oldest delivery among the chats that nobody serves, so the messages of a chat keep their order.
+pub fn next_delivery(busy: [i64]) -> Option<Delivery> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Delivery>(
+        "SELECT id, chat_id, topic_id, coalesce(topic_action, '') AS topic_action, post_id, media, originals, delete_message, reaction, parts_sent::bigint AS parts_sent, array_to_string(sent_keys, ',') AS sent_keys, attempts::bigint AS attempts FROM (SELECT DISTINCT ON (chat_id) * FROM telegram_outbox WHERE failed_at IS NULL AND chat_id <> ALL(string_to_array($1, ',')::bigint[]) ORDER BY chat_id, id) head WHERE next_at <= now() ORDER BY id LIMIT 1",
+        [sql.Val.Text(join_i64_csv(busy))],
+    )?
+}
+
+/// Records delivered messages before the next part goes out. True means the post is gone, and its copies are queued for removal.
+pub fn part_sent(d: Delivery, sent_keys: str, messages: [i64]) -> bool needs { sql.Db } fails { sql.Error } {
+    let ids = join_i64_csv(messages)
+    sql.tx_retry(TX_ATTEMPTS) { mut tx => provide { sql.InTx(tx.id()) } { try {
+        // A repeated record also inserts zero rows, even if the post still exists.
+        let gone = sql.scalar<bool>(
+            "WITH post AS (SELECT id FROM posts WHERE id = $3 FOR KEY SHARE), recorded AS (INSERT INTO telegram_messages (chat_id, message_id, post_id, outgoing, topic_id) SELECT $1, message, post.id, true, $4 FROM post, unnest(string_to_array($2, ',')::bigint[]) message ON CONFLICT DO NOTHING) SELECT NOT EXISTS (SELECT FROM post)",
+            [sql.Val.Int(d.chat_id), sql.Val.Text(ids.clone()), opt_int(d.post_id), sql.Val.Int(d.topic_id)],
+        )?
+        if gone {
+            let _ = sql.exec(
+                "INSERT INTO telegram_outbox (board, chat_id, topic_id, delete_message) SELECT board, $1, 0, unnest(string_to_array($2, ',')::bigint[]) FROM (SELECT board FROM telegram_bridges WHERE chat_id = $1 LIMIT 1) bridge",
+                [sql.Val.Int(d.chat_id), sql.Val.Text(ids.clone())],
+            )?
+        } else {
+            let _ = sql.exec(
+                "UPDATE telegram_outbox SET parts_sent = parts_sent + 1, sent_keys = string_to_array($2, ','), attempts = 0 WHERE id = $1",
+                [sql.Val.Int(d.id), sql.Val.Text(sent_keys.clone())],
+            )?
+        }
+        gone
+    } } }?
+}
+
+pub fn finish_delivery(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM telegram_outbox WHERE id = $1", [sql.Val.Int(id)])?
+}
+
+/// The first message of a post, or `.None` when the chat already shows this reaction.
+pub fn reaction_target(delivery_id: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let id = sql.scalar<i64>(
+        "SELECT coalesce((SELECT CASE WHEN m.bot_reaction <> o.reaction THEN m.message_id END FROM telegram_outbox o JOIN telegram_messages m ON m.post_id = o.post_id AND m.chat_id = o.chat_id AND m.topic_id = o.topic_id JOIN telegram_bridges b ON b.board = o.board AND b.chat_id = o.chat_id AND b.to_chat <> 'none' WHERE o.id = $1 ORDER BY m.message_id LIMIT 1), 0)",
+        [sql.Val.Int(delivery_id)],
+    )?
+    if id == 0 { .None } else { .Some(id) }
+}
+
+pub fn record_bot_reaction(chat_id: i64, message_id: i64, emoji: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE telegram_messages SET bot_reaction = $3 WHERE chat_id = $1 AND message_id = $2", [sql.Val.Int(chat_id), sql.Val.Int(message_id), sql.Val.Text(emoji.clone())])?
+}

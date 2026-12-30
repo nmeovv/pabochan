@@ -1,0 +1,420 @@
+/// Captcha challenge store, PNG image renderer, and WAV audio renderer (6 digits, 10 min lifetime).
+namespace captcha
+
+pub const DIGITS: u64 = 6
+pub const LIFETIME_MS: i64 = 600_000
+pub const SWEEP_INTERVAL_MS: i64 = 60_000
+pub const WIDTH: u32 = 220
+pub const HEIGHT: u32 = 80
+const SAMPLE_RATE: u32 = 8000
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+priv struct Challenge {
+    digits: Vec<u8>,
+    expires_ms: i64,
+}
+
+priv struct StoreState {
+    items: std.SecureMap<str, Challenge>,
+    sweep_ms: i64,
+}
+
+/// Shareable 6-digit captcha service.
+pub shareable service Service {
+    fn issue() -> str;
+    fn verify(id: str, answer: str) -> bool;
+    fn image_png(id: str) -> Vec<u8> fails { board.Failure };
+    fn audio_wav(id: str) -> Vec<u8> fails { board.Failure };
+}
+
+priv struct SoundBank {
+    beep: Vec<u8>,
+    digits: Vec<Vec<u8>>,
+    loaded: bool,
+}
+
+priv fn read_u32_le(data: [u8], off: u64) -> u32 {
+    if off + 4 > data.len() { return 0 }
+    data[off].to_u32()
+        | (data[off + 1].to_u32() << 8)
+        | (data[off + 2].to_u32() << 16)
+        | (data[off + 3].to_u32() << 24)
+}
+
+priv fn copy_slice(src: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(end - start)
+    for i in start..end {
+        out.push(src[i])
+    }
+    out
+}
+
+priv fn load_sound_bank(path: str) -> SoundBank needs { std.sys.Fs } {
+    let empty = SoundBank { beep: [], digits: [], loaded: false }
+    if path.is_empty() { return empty }
+    let data = std.sys.Fs.read(path) catch { _ => return empty }
+    let v = data.view_of()
+    if v.len() < 48 { return empty }
+    if v[0] != 'P' || v[1] != 'C' || v[2] != 'S' || v[3] != '1' { return empty }
+    let beep_len = read_u32_le(v, 4).to_u64()
+    let digit_lens: Vec<u64> = []
+    let total: u64 = 48 + beep_len
+    for i in 0u64..10u64 {
+        let dl = read_u32_le(v, 8 + i * 4).to_u64()
+        digit_lens.push(dl)
+        total += dl
+    }
+    if total > v.len() { return empty }
+    let pos: u64 = 48
+    let beep = copy_slice(v, pos, pos + beep_len)
+    pos += beep_len
+    let digits: Vec<Vec<u8>> = []
+    for i in 0u64..10u64 {
+        let dl = digit_lens[i]
+        digits.push(copy_slice(v, pos, pos + dl))
+        pos += dl
+    }
+    SoundBank { beep, digits, loaded: true }
+}
+
+priv fn make_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let raw = std.sys.Random.bytes(20)?
+    let out = std.bytes.Bytes.with_capacity(20)
+    for i in 0u64..20u64 {
+        out.push_byte(alpha.byte((raw[i].to_u64()) % alpha.len()))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn make_digits() -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    let out: Vec<u8> = []
+    let raw = std.sys.Random.bytes(DIGITS)?
+    for i in 0u64..DIGITS {
+        out.push(raw[i] % 10)
+    }
+    out
+}
+
+priv fn new_store_mutex() -> std.sync.Mutex<StoreState> needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(StoreState {
+        items: std.SecureMap.new()?,
+        sweep_ms: now_ms() + SWEEP_INTERVAL_MS,
+    })
+}
+
+pub layer Service.Memory(sounds_path: str): Service needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError } {
+    let bank: SoundBank = load_sound_bank(sounds_path)
+    let st: std.sync.Mutex<StoreState> = new_store_mutex()?
+
+    fn issue() -> str {
+        let now = now_ms()
+        let id = make_id() catch { _ => return "" }
+        let digits = make_digits() catch { _ => return "" }
+        st.with(|mut s: StoreState| {
+            if now >= s.sweep_ms {
+                s.sweep_ms = now + SWEEP_INTERVAL_MS
+                let expired: Vec<str> = []
+                for k in s.items.keys() {
+                    if s.items.get_view_str(k) is .Some(c) {
+                        if now >= c.expires_ms {
+                            expired.push(k.clone())
+                        }
+                    }
+                }
+                for k in expired {
+                    let _ = s.items.remove(k)
+                }
+            }
+            s.items.insert(id.clone(), Challenge { digits, expires_ms: now + LIFETIME_MS })
+        })
+        id
+    }
+
+    fn verify(id: str, answer: str) -> bool {
+        let now = now_ms()
+        if id.is_empty() || answer.len() != DIGITS {
+            let _ = lookup_digits(st, id, true, now)
+            return false
+        }
+        let .Some(expected) = lookup_digits(st, id, true, now) else {
+            return false
+        }
+        if expected.len() != DIGITS {
+            return false
+        }
+        let ab: [u8] = answer
+        let diff: u8 = 0
+        for i in 0u64..DIGITS {
+            let ch = ab[i]
+            if ch < '0' || ch > '9' {
+                return false
+            }
+            diff |= (ch - '0') ^ expected[i]
+        }
+        diff == 0
+    }
+
+    fn image_png(id: str) -> Vec<u8> fails { board.Failure } {
+        let .Some(digits) = lookup_digits(st, id, false, now_ms()) else {
+            fail board.Failure.NotFound
+        }
+        render_png(digits.view_of())?
+    }
+
+    fn audio_wav(id: str) -> Vec<u8> fails { board.Failure } {
+        let .Some(digits) = lookup_digits(st, id, false, now_ms()) else {
+            fail board.Failure.NotFound
+        }
+        render_wav(digits.view_of(), bank)
+    }
+}
+
+priv fn lookup_digits(st: std.sync.Mutex<StoreState>, id: str, clear: bool, now: i64) -> Option<Vec<u8>> {
+    if id.is_empty() { return .None }
+    st.with(|mut s: StoreState| {
+        let found = s.items.get_cloned_str(id)
+        let .Some(c) = found else { return .None }
+        let expired = now >= c.expires_ms
+        if clear || expired {
+            let _ = s.items.remove(id)
+        }
+        if expired { return .None }
+        .Some(c.digits)
+    })
+}
+
+// 11x18 bitmap glyphs for digits 0-9 (from dchest/captcha font.go, MIT License).
+priv fn glyph_row(digit: u8, y: u64) -> u16 {
+    if digit == 0 {
+        return match y {
+            0 => 0x0f8, 1 => 0x1fc, 2 => 0x38e, 3 => 0x306, 4 => 0x706, 5 => 0x603,
+            6 => 0x603, 7 => 0x603, 8 => 0x603, 9 => 0x603, 10 => 0x603, 11 => 0x603,
+            12 => 0x603, 13 => 0x607, 14 => 0x306, 15 => 0x38e, 16 => 0x1fc, 17 => 0x0f8,
+            _ => 0,
+        }
+    }
+    if digit == 1 {
+        if y >= 6 && y <= 15 { return 0x030 }
+        return match y {
+            0 => 0x030, 1 => 0x070, 2 => 0x0f0, 3 => 0x1f0, 4 => 0x1b0, 5 => 0x130,
+            16 | 17 => 0x3ff, _ => 0,
+        }
+    }
+    if digit == 2 {
+        if y >= 4 && y <= 6 { return 0x006 }
+        return match y {
+            0 => 0x1e0, 1 => 0x3fc, 2 => 0x70e, 3 => 0x206, 7 | 8 => 0x00c,
+            9 => 0x018, 10 => 0x030, 11 => 0x070, 12 => 0x0e0, 13 => 0x1c0, 14 => 0x380,
+            15 => 0x300, 16 | 17 => 0x7ff, _ => 0,
+        }
+    }
+    if digit == 3 {
+        if (y >= 3 && y <= 5) || (y >= 11 && y <= 14) { return 0x006 }
+        return match y {
+            0 => 0x3f0, 1 => 0x7fc, 2 => 0x60e, 6 => 0x00c, 7 => 0x038,
+            8 => 0x0f0, 9 => 0x078, 10 => 0x00c, 15 => 0x60e, 16 => 0x7fc,
+            17 => 0x3f0, _ => 0,
+        }
+    }
+    if digit == 4 {
+        if y >= 10 && y <= 17 { return 0x018 }
+        return match y {
+            0 => 0x018, 1 => 0x038, 2 => 0x078, 3 => 0x0d8, 4 => 0x198, 5 => 0x318,
+            6 => 0x618, 7 => 0x618, 8 => 0x7ff, 9 => 0x7ff, _ => 0,
+        }
+    }
+    if digit == 5 {
+        if y >= 2 && y <= 5 { return 0x600 }
+        if y >= 9 && y <= 14 { return 0x006 }
+        return match y {
+            0 | 1 => 0x7fe, 6 => 0x7f0, 7 => 0x7fc, 8 => 0x60e,
+            15 => 0x60e, 16 => 0x7fc, 17 => 0x3f0, _ => 0,
+        }
+    }
+    if digit == 6 {
+        if y >= 4 && y <= 6 { return 0x600 }
+        if y >= 10 && y <= 13 { return 0x606 }
+        return match y {
+            0 => 0x0f8, 1 => 0x1fc, 2 => 0x38e, 3 => 0x300, 7 => 0x7f0,
+            8 => 0x7fc, 9 => 0x70e, 14 => 0x30e, 15 => 0x38e, 16 => 0x1fc,
+            17 => 0x0f8, _ => 0,
+        }
+    }
+    if digit == 7 {
+        if y >= 14 && y <= 17 { return 0x300 }
+        return match y {
+            0 | 1 => 0x7ff, 2 => 0x006, 3 => 0x00c, 4 => 0x018, 5 => 0x018, 6 => 0x030,
+            7 => 0x030, 8 => 0x060, 9 => 0x060, 10 => 0x0c0, 11 => 0x0c0, 12 => 0x180,
+            13 => 0x180, _ => 0,
+        }
+    }
+    if digit == 8 {
+        if (y >= 3 && y <= 6) || (y >= 10 && y <= 15) { return 0x606 }
+        return match y {
+            0 => 0x1f8, 1 => 0x3fc, 2 => 0x606, 7 => 0x3fc, 8 => 0x1f8,
+            9 => 0x3fc, 16 => 0x3fc, 17 => 0x1f8, _ => 0,
+        }
+    }
+    if (y >= 3 && y <= 6) || (y >= 10 && y <= 13) { return 0x006 }
+    match y {
+        0 => 0x1f8, 1 => 0x3fc, 2 => 0x70e, 7 => 0x3fe, 8 => 0x1fe,
+        9 => 0x006, 14 => 0x00c, 15 => 0x71c, 16 => 0x3f8, 17 => 0x1f0,
+        _ => 0,
+    }
+}
+
+priv fn set_px(mut pixels: Vec<u8>, x: i64, y: i64, r: u8, g: u8, b: u8) {
+    if x < 0 || y < 0 || x >= WIDTH.to_i64() || y >= HEIGHT.to_i64() {
+        return
+    }
+    let idx = (y.to_u64() * WIDTH.to_u64() + x.to_u64()) * 4
+    pixels[idx] = r
+    pixels[idx + 1] = g
+    pixels[idx + 2] = b
+    pixels[idx + 3] = 255
+}
+
+@overflow(wrap)
+priv fn rand_next(mut seed: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    seed
+}
+
+priv fn render_png(digits: [u8]) -> Vec<u8> needs { std.sys.Random } fails { board.Failure } {
+    let w = WIDTH.to_u64()
+    let h = HEIGHT.to_u64()
+    let pixels: Vec<u8> = Vec.filled(w * h * 4, 255)
+    let seed: u64 = 0x9e3779b97f4a7c15
+    match try std.sys.Random.bytes(8) {
+        .Ok(sb) => {
+            seed = sb[0].to_u64()
+                | (sb[1].to_u64() << 8)
+                | (sb[2].to_u64() << 16)
+                | (sb[3].to_u64() << 24)
+                | (sb[4].to_u64() << 32)
+                | (sb[5].to_u64() << 40)
+                | (sb[6].to_u64() << 48)
+                | (sb[7].to_u64() << 56)
+        },
+        .Err(_) => {},
+    }
+
+    let ink_r = (20 + (rand_next(mut seed) >> 56) % 60).to_u8()
+    let ink_g = (20 + (rand_next(mut seed) >> 56) % 60).to_u8()
+    let ink_b = (40 + (rand_next(mut seed) >> 56) % 80).to_u8()
+
+    for _ in 0u64..180u64 {
+        let nx = ((rand_next(mut seed) >> 32) % w).to_i64()
+        let ny = ((rand_next(mut seed) >> 32) % h).to_i64()
+        set_px(mut pixels, nx, ny, ink_r, ink_g, ink_b)
+        set_px(mut pixels, nx + 1, ny, ink_r, ink_g, ink_b)
+    }
+
+    for i in 0u64..digits.len() {
+        let d = digits[i]
+        let base_x: i64 = 16 + i.to_i64() * 32 + ((rand_next(mut seed) >> 56) % 5).to_i64() - 2
+        let base_y: i64 = 14 + ((rand_next(mut seed) >> 56) % 12).to_i64() - 4
+        let skew: i64 = ((rand_next(mut seed) >> 56) % 5).to_i64() - 2
+        for gy in 0u64..18u64 {
+            let bits = glyph_row(d, gy)
+            for gx in 0u64..11u64 {
+                if ((bits >> (10 - gx).to_u16()) & 1) != 0 {
+                    let px = base_x + gx.to_i64() * 2 + (gy.to_i64() * skew) / 18
+                    let py = base_y + gy.to_i64() * 2 + (gx.to_i64() * skew) / 22
+                    set_px(mut pixels, px, py, ink_r, ink_g, ink_b)
+                    set_px(mut pixels, px + 1, py, ink_r, ink_g, ink_b)
+                    set_px(mut pixels, px, py + 1, ink_r, ink_g, ink_b)
+                    set_px(mut pixels, px + 1, py + 1, ink_r, ink_g, ink_b)
+                }
+            }
+        }
+    }
+
+    for line in 0u64..2u64 {
+        let y0 = 18 + (line.to_i64() * 36) + ((rand_next(mut seed) >> 56) % 14).to_i64()
+        let dy = ((rand_next(mut seed) >> 56) % 24).to_i64() - 12
+        for x in 8i64..(w.to_i64() - 8) {
+            let y = y0 + (dy * x) / w.to_i64()
+            set_px(mut pixels, x, y, ink_r, ink_g, ink_b)
+        }
+    }
+
+    let img = image.Image { w: WIDTH, h: HEIGHT, pixels }
+    image.png_encode(img) catch {
+        _ => fail board.Failure.Internal("captcha png encode failed"),
+    }
+}
+
+priv fn push_silence(mut out: std.bytes.Bytes, samples: u64) {
+    for _ in 0u64..samples {
+        out.push_byte(128)
+    }
+}
+
+priv fn push_tone(mut out: std.bytes.Bytes, samples: u64, period: u64) {
+    for i in 0u64..samples {
+        let phase = i % period
+        out.push_byte(if phase < period / 2 { 160 } else { 96 })
+    }
+}
+
+priv fn render_wav(digits: [u8], bank: SoundBank) -> Vec<u8> {
+    let pcm = std.bytes.Bytes.with_capacity(65_536)
+    if bank.loaded && bank.beep.len() > 0 {
+        pcm.push_bytes(bank.beep.view_of())
+        push_silence(mut pcm, (SAMPLE_RATE / 5).to_u64())
+        pcm.push_bytes(bank.beep.view_of())
+        push_silence(mut pcm, (SAMPLE_RATE / 5).to_u64())
+        pcm.push_bytes(bank.beep.view_of())
+    } else {
+        push_tone(mut pcm, 800, 12)
+        push_silence(mut pcm, 1600)
+        push_tone(mut pcm, 800, 12)
+        push_silence(mut pcm, 1600)
+        push_tone(mut pcm, 800, 12)
+    }
+    push_silence(mut pcm, (SAMPLE_RATE / 2).to_u64())
+    for i in 0u64..digits.len() {
+        let d = digits[i].to_u64()
+        if bank.loaded && d < bank.digits.len() {
+            pcm.push_bytes(bank.digits[d].view_of())
+        } else {
+            let beeps = if d == 0 { 10 } else { d }
+            for _ in 0u64..beeps {
+                push_tone(mut pcm, 320, 16)
+                push_silence(mut pcm, 240)
+            }
+        }
+        push_silence(mut pcm, (SAMPLE_RATE / 2).to_u64())
+    }
+    if bank.loaded && bank.beep.len() > 0 {
+        pcm.push_bytes(bank.beep.view_of())
+    } else {
+        push_tone(mut pcm, 600, 9)
+    }
+
+    let data_len = pcm.len()
+    let padded = if data_len % 2 == 1 { data_len + 1 } else { data_len }
+    let out = std.bytes.Bytes.with_capacity(44 + padded)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + padded).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(SAMPLE_RATE)
+    out.push_u32_le(SAMPLE_RATE)
+    out.push_u16_le(1)
+    out.push_u16_le(8)
+    out.push_str("data")
+    out.push_u32_le(data_len.to_u32())
+    out.push_bytes(pcm.view_of())
+    if padded > data_len {
+        out.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

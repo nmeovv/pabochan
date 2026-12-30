@@ -1,0 +1,1241 @@
+/// Staff panel HTTP handlers, session cookies, login rate limiter, and English HTML views.
+namespace web
+
+const LOGIN_REFILL_MS: i64 = 30_000
+const LOGIN_BURST: f64 = 5.0
+const LOGIN_LIMITER_SWEEP_MS: i64 = 600_000
+const LOGIN_LIMITER_MAX_BUCKETS: u64 = 32_768
+
+pub struct LoginBucket {
+    tokens: f64,
+    last_ms: i64,
+}
+
+pub struct LoginLimiterState {
+    buckets: std.SecureMap<Vec<u8>, LoginBucket>,
+    swept_ms: i64,
+}
+
+pub shareable service LoginLimiter {
+    fn allow(actor: [u8]) -> bool;
+}
+
+priv fn new_login_limiter_state() -> std.sync.Mutex<LoginLimiterState> needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(LoginLimiterState {
+        buckets: std.SecureMap.new()?,
+        swept_ms: (std.sys.Clock.now() / 1_000_000).to_i64(),
+    })
+}
+
+pub layer LoginLimiter.Memory: LoginLimiter needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let state: std.sync.Mutex<LoginLimiterState> = new_login_limiter_state()?
+
+    fn allow(actor: [u8]) -> bool {
+        let now = (std.sys.Clock.now() / 1_000_000).to_i64()
+        let actor_key: Vec<u8> = Vec.with_capacity(actor.len())
+        for i in 0..actor.len() {
+            actor_key.push(actor[i])
+        }
+        state.with { mut st =>
+            if now - st.swept_ms > LOGIN_LIMITER_SWEEP_MS || (st.buckets.len() >= LOGIN_LIMITER_MAX_BUCKETS && now - st.swept_ms >= 1000) {
+                st.swept_ms = now
+                let drop_keys: Vec<Vec<u8>> = []
+                st.buckets.for_each { k, b =>
+                    let elapsed = if now > b.last_ms { (now - b.last_ms).to_f64() } else { 0.0 }
+                    let refilled = b.tokens + elapsed / LOGIN_REFILL_MS.to_f64()
+                    if refilled >= LOGIN_BURST {
+                        drop_keys.push(k.clone())
+                    }
+                }
+                for k in drop_keys {
+                    let _ = st.buckets.remove(k)
+                }
+            }
+            match st.buckets.get_cloned(actor_key) {
+                .Some(b) => {
+                    let elapsed = if now > b.last_ms { (now - b.last_ms).to_f64() } else { 0.0 }
+                    let refilled = b.tokens + elapsed / LOGIN_REFILL_MS.to_f64()
+                    let capped = if refilled > LOGIN_BURST { LOGIN_BURST } else { refilled }
+                    if capped >= 1.0 {
+                        st.buckets.insert(actor_key, LoginBucket { tokens: capped - 1.0, last_ms: now })
+                        true
+                    } else {
+                        st.buckets.insert(actor_key, LoginBucket { tokens: capped, last_ms: now })
+                        false
+                    }
+                },
+                .None => {
+                    if st.buckets.len() >= LOGIN_LIMITER_MAX_BUCKETS {
+                        return false
+                    }
+                    st.buckets.insert(actor_key, LoginBucket { tokens: LOGIN_BURST - 1.0, last_ms: now })
+                    true
+                },
+            }
+        }
+    }
+}
+
+/// Reads the `session` cookie and loads the active staff account.
+pub fn staff_from_request(req: http.Request) -> Option<board.Staff> needs { sql.Db, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let token = cookie_value(req, SESSION_COOKIE) ?? return .None
+    if token.is_empty() {
+        return .None
+    }
+    store.staff_by_token(token)?
+}
+
+@derive(std.Json)
+priv struct ModUrlJson {
+    url: str,
+}
+
+@derive(std.Json)
+priv struct ModMessageJson {
+    message: str,
+}
+
+@derive(std.Json)
+priv struct ModReloadJson {
+    reload: bool,
+}
+
+priv fn is_https_origin(origin: str) -> bool {
+    origin.starts_with("https://")
+}
+
+priv fn staff_html(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("text/html; charset=utf-8")
+}
+
+priv fn form_checked(pairs: [(str, str)], key: str) -> bool {
+    field(pairs, key) == "1"
+}
+
+priv fn form_number(pairs: [(str, str)], key: str) -> i64 {
+    let s = field(pairs, key).trim().clone()
+    if s.is_empty() {
+        return -1
+    }
+    std.num.parse_i64(s) catch { _ => -1 }
+}
+
+priv fn chosen_thread(field: str) -> Option<i64> {
+    if field.is_empty() {
+        return .None
+    }
+    let id = std.num.parse_i64(field) catch { _ => return .None }
+    if id == 0 { .None } else { .Some(id) }
+}
+
+priv fn require_staff(v: Visitor) -> board.Staff fails { board.Failure } {
+    v.staff.clone() ?? fail .Forbidden
+}
+
+priv fn require_admin(v: Visitor) -> board.Staff fails { board.Failure } {
+    let s = require_staff(v)?
+    if !s.is_admin {
+        fail .Forbidden
+    }
+    s
+}
+
+priv fn staff_or_login(v: Visitor) -> Option<board.Staff> {
+    v.staff.clone()
+}
+
+priv fn after_removal(target: store.PostTargetRow, removed: [store.Removed]) -> str {
+    for gone in removed {
+        if gone.post_id == target.thread_id {
+            return "/${target.board}/"
+        }
+    }
+    let out = "/${target.board}/"
+    std.text.push_i64(mut out, target.thread_id)
+    out
+}
+
+priv fn find_owned_board(v: Visitor, slug: str) -> store.Board needs { sql.Db } fails { sql.Error, board.Failure } {
+    if slug == board.ROOMS_SLUG {
+        fail board.Failure.NotFound
+    }
+    let b = store.get_board(slug)?
+    if !board.can_view_board(v.staff.clone(), b.staff_only, b.slug) {
+        fail board.Failure.NotFound
+    }
+    if posts.role_rank(board.role_on(v.staff.clone(), b.slug)) < posts.role_rank(.Owner) {
+        fail board.Failure.Forbidden
+    }
+    b
+}
+
+priv fn board_from_form(slug: str, pairs: [(str, str)]) -> store.Board {
+    store.Board {
+        slug: slug.clone(),
+        title: field(pairs, "title"),
+        description: field(pairs, "description"),
+        position: form_number(pairs, "position"),
+        accent: field(pairs, "accent"),
+        bump_limit: form_number(pairs, "bump_limit"),
+        thread_limit: form_number(pairs, "thread_limit"),
+        max_files: form_number(pairs, "max_files"),
+        nsfw: form_checked(pairs, "nsfw"),
+        read_only: form_checked(pairs, "read_only"),
+        staff_only: form_checked(pairs, "staff_only"),
+    }
+}
+
+priv fn make_staff_page(v: Visitor, title: str) -> pages.Page needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let cfg = Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let site = pages.make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    pages.build_page(v, title, site, settings, move boards, pages.watched_cards())
+}
+
+// --- Handlers ---
+
+pub fn login_page(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let p = make_staff_page(v, "Sign in")?
+    staff_html(200, render_login(p, "", ""))
+}
+
+pub fn login(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, identity.IdentityFfi, LoginLimiter, std.sys.Fs } fails { sql.Error, board.Failure } {
+    if !LoginLimiter.allow(v.actor.view_of()) {
+        fail .TooManyRequests
+    }
+    let pairs = form(req)?
+    let name = field(pairs, "name")
+    let password = field(pairs, "password")
+    let token = store.login(name, password) catch {
+        board.Failure.Forbidden => {
+            let p = make_staff_page(v, "Sign in")?
+            return staff_html(403, render_login(p, name, "Wrong name or password."))
+        },
+        e => fail e,
+    }
+    let cookie = format_cookie(SESSION_COOKIE, token, store.SESSION_LIFETIME_SECS, is_https_origin(Site.config().origin))
+    see_other("/staff").with_added_header("Set-Cookie", cookie)
+}
+
+pub fn logout(_v: Visitor, mut req: http.Request) -> http.Response needs { Site, sql.Db, identity.IdentityFfi } fails { sql.Error, board.Failure } {
+    let token = cookie_value(req, SESSION_COOKIE) ?? return see_other("/")
+    if token.is_empty() {
+        return see_other("/")
+    }
+    store.logout(token)?
+    let cookie = format_cookie(SESSION_COOKIE, "", -1, is_https_origin(Site.config().origin))
+    see_other("/").with_added_header("Set-Cookie", cookie)
+}
+
+pub fn moderate(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let post_id = path_id(req, 0)?
+    let target = store.post_target(post_id)? ?? fail board.Failure.NotFound
+    let b = store.get_board(target.board)?
+    if !board.can_view_board(.Some(s.clone()), b.staff_only, b.slug) {
+        fail board.Failure.NotFound
+    }
+    let pairs = form(req)?
+    let raw_hours = form_number(pairs, "ban_hours")
+    let ban_seconds: i64 = if raw_hours > 0 && raw_hours <= 87_600 {
+        raw_hours * 3600
+    } else if raw_hours > 87_600 {
+        fail board.Failure.Invalid("Choose the ban length.")
+    } else {
+        0
+    }
+    let verdict = store.Verdict {
+        delete: form_checked(pairs, "delete"),
+        delete_all: form_checked(pairs, "delete_all"),
+        ban_files: form_checked(pairs, "ban_files"),
+        ban_seconds,
+        global: form_checked(pairs, "global"),
+        reason: posts.normalize_line(field(pairs, "reason")),
+    }
+    let removed = posting.moderate(.Some(s), post_id, verdict)?
+    let url = after_removal(target, removed.view_of())
+    if wants_json(req) {
+        return http.Response.json(200, ModUrlJson { url })
+    }
+    see_other(url)
+}
+
+pub fn dismiss(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let id = path_id(req, 0)?
+    store.dismiss_reports(s, id)?
+    if wants_json(req) {
+        return http.Response.json(200, ModMessageJson { message: "Reports dismissed" })
+    }
+    see_other("/staff")
+}
+
+pub fn thread_topic(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, telegram.Forum } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let id = path_id(req, 0)?
+    let t = store.thread_info(id, false)? ?? fail board.Failure.NotFound
+    if posts.role_rank(board.role_on(.Some(s.clone()), t.board)) < posts.role_rank(.Moderator) {
+        fail .Forbidden
+    }
+    if !telegram.Forum.enabled() {
+        fail .Invalid("The Telegram bot is not connected.")
+    }
+    let pairs = form(req)?
+    let on = field(pairs, "topic") == "1"
+    telegram.Forum.set_topic(s.id, id, on)?
+    if wants_json(req) {
+        return http.Response.json(200, ModReloadJson { reload: true })
+    }
+    let panel = field(pairs, "panel")
+    if s.is_admin && !panel.is_empty() {
+        return see_other("/staff/boards/${rooms.url_encode(panel)}")
+    }
+    let dest = "/${t.board}/"
+    std.text.push_i64(mut dest, t.id)
+    see_other(dest)
+}
+
+pub fn thread_flags(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let id = path_id(req, 0)?
+    let pairs = form(req)?
+    store.set_thread_flags(s, id, form_checked(pairs, "sticky"), form_checked(pairs, "locked"))?
+    if wants_json(req) {
+        return http.Response.json(200, ModReloadJson { reload: true })
+    }
+    let dest = "/posts/"
+    std.text.push_i64(mut dest, id)
+    see_other(dest)
+}
+
+pub fn reports(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(s) = staff_or_login(v) else { return see_other("/staff/login") }
+    let p = make_staff_page(v, "Reports")?
+    let settings = store.load_settings()?
+    let list = store.reports(board.boards_with(s, .Janitor), settings.mask_mentions, Site.config().timezone)?
+    staff_html(200, render_reports(p, list.view_of()))
+}
+
+pub fn bans(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(s) = staff_or_login(v) else { return see_other("/staff/login") }
+    let p = make_staff_page(v, "Bans")?
+    let list = store.bans(board.boards_with(s, .Moderator), Site.config().timezone)?
+    staff_html(200, render_bans(p, list.view_of()))
+}
+
+pub fn unban(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let id = path_id(req, 0)?
+    store.unban(s, id)?
+    see_other("/staff/bans")
+}
+
+pub fn mod_log(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(s) = staff_or_login(v) else { return see_other("/staff/login") }
+    let p = make_staff_page(v, "Log")?
+    let entries = store.mod_log(board.boards_with(s, .Janitor), Site.config().timezone)?
+    staff_html(200, render_mod_log(p, entries.view_of()))
+}
+
+pub fn staff_boards(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(_s) = staff_or_login(v) else { return see_other("/staff/login") }
+    let p = make_staff_page(v, "Boards")?
+    let blank = store.Board {
+        slug: "",
+        title: "",
+        description: "",
+        position: 0,
+        accent: "rose",
+        bump_limit: 500,
+        thread_limit: 100,
+        max_files: board.MAX_FILES,
+        nsfw: false,
+        read_only: false,
+        staff_only: false,
+    }
+    staff_html(200, render_staff_boards(p, blank))
+}
+
+pub fn create_board(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let pairs = form(req)?
+    let b = board_from_form(field(pairs, "slug"), pairs)
+    store.create_board(s, b)?
+    see_other("/staff/boards/${b.slug}")
+}
+
+pub fn staff_board(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, telegram.Forum, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(_s) = staff_or_login(v) else { return see_other("/staff/login") }
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let b = find_owned_board(v, slug)?
+    show_staff_board(v, b, "", "")?
+}
+
+priv fn show_staff_board(v: Visitor, b: store.Board, message: str, code: str) -> http.Response needs { rooms.Service, Site, sql.Db, telegram.Forum, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let cfg = Site.config()
+    let settings = store.load_settings()?
+    let bridge = store.bridge(b.slug)?
+    let topics: Vec<store.TopicRow> = []
+    let chat_thread: Option<store.ChatThreadInfo> = .None
+    let chat_op: Option<store.ChatOpInfo> = .None
+    if bridge is .Some(br) {
+        if v.staff is .Some(s) {
+            if s.is_admin {
+                topics = store.topics(b.slug, settings.mask_mentions)?
+            }
+        }
+        if br.options.thread_id is .Some(tid) {
+            chat_thread = store.chat_thread_info(tid, settings.mask_mentions)?
+            chat_op = store.chat_op_info(tid)?
+        }
+    }
+    let pinned = store.pinned_threads(b.slug, settings.mask_mentions)?
+    let queue = store.telegram_queue()?
+    let tg = TelegramView {
+        has_token: !cfg.telegram_token.is_empty(),
+        mode: settings.telegram.clone(),
+        bot_name: telegram.Forum.name(),
+        bridge,
+        code: code.clone(),
+        queue,
+        pinned,
+        topics,
+        chat_thread,
+        chat_op,
+    }
+    let status: u16 = if message.is_empty() { 200 } else { 422 }
+    let p = make_staff_page(v, "/${b.slug}/")?
+    staff_html(status, render_staff_board(p, b, message, tg))
+}
+
+pub fn update_board(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, telegram.Forum, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let s = require_staff(v)?
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let old = find_owned_board(v, slug)?
+    let pairs = form(req)?
+    let b = board_from_form(old.slug, pairs)
+    store.update_board(s, b) catch {
+        board.Failure.Invalid(msg) => return show_staff_board(v, b, msg, "")?,
+        e => fail e,
+    }
+    see_other("/staff/boards/${b.slug}")
+}
+
+pub fn telegram_code(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, telegram.Forum, identity.IdentityFfi, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let b = find_owned_board(v, slug)?
+    if b.staff_only || telegram.Forum.name().is_empty() {
+        fail .Forbidden
+    }
+    let pairs = form(req)?
+    let code = store.new_link_code(s, b.slug, chosen_thread(field(pairs, "thread")))?
+    show_staff_board(v, b, "", code)?
+}
+
+pub fn telegram_options(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes, telegram.Forum } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let pairs = form(req)?
+    let threads = form_checked(pairs, "thread_topics")
+    let rooms = form_checked(pairs, "room_topics")
+    if threads || rooms {
+        let br = store.bridge(slug)? ?? fail board.Failure.NotFound
+        let .Some(chat_id) = br.chat_id else {
+            fail .Invalid("Link the bot to the General topic of the Telegram group.")
+        }
+        if br.topic_id != 0 || !telegram.Forum.enabled() {
+            fail .Invalid("Link the bot to the General topic of the Telegram group.")
+        }
+        if (threads && !br.options.thread_topics) || (rooms && !br.options.room_topics) {
+            telegram.Forum.check_forum(chat_id)?
+        }
+    }
+    let opts = store.BridgeOptions {
+        thread_id: chosen_thread(field(pairs, "thread")),
+        to_chat: field(pairs, "to_chat"),
+        to_board: form_checked(pairs, "to_board"),
+        new_threads: form_checked(pairs, "new_threads"),
+        show_names: form_checked(pairs, "show_names"),
+        media: field(pairs, "media"),
+        originals: form_checked(pairs, "originals"),
+        thread_topics: threads,
+        room_topics: rooms,
+        now_watching: form_checked(pairs, "now_watching"),
+    }
+    store.set_bridge_options(s, slug, opts)?
+    see_other("/staff/boards/${slug}")
+}
+
+pub fn update_chat_thread(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, live.Hub, media.Library, telegram.Forum, UploadGate, std.sys.Fs, std.sys.Random } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    let b = find_owned_board(v, slug)?
+    let br = store.bridge(b.slug)? ?? fail board.Failure.NotFound
+    let .Some(tid) = br.options.thread_id else { fail board.Failure.NotFound }
+    let boundary = multipart_boundary(req.header("content-type") ?? "") ?? fail .Invalid("Could not read the form. Reload the page.")
+    if !UploadGate.try_enter() {
+        fail board.Failure.Busy
+    }
+    let parsed = try { parse_multipart(req.body_bytes(), boundary)? }
+    UploadGate.leave()
+    let mf = match parsed {
+        .Ok(f) => f,
+        .Err(e) => fail e,
+    }
+    let upload: Option<posting.Upload> = .None
+    for f in mf.files {
+        if f.field == "file" {
+            upload = .Some(posting.Upload { name: f.filename.clone(), start: f.start, end: f.end })
+            break
+        }
+    }
+    posting.update_thread_op(.Some(s), b.slug, tid, mf.get("subject"), mf.get("body"), upload, req.body_bytes(), mf.checked("remove_file")) catch {
+        board.Failure.Invalid(msg) => return show_staff_board(v, b, msg, "")?,
+        e => fail e,
+    }
+    see_other("/staff/boards/${b.slug}")
+}
+
+pub fn telegram_unlink(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let slug = req.param(0) ?? fail board.Failure.NotFound
+    store.unlink(s, slug)?
+    see_other("/staff/boards/${slug}")
+}
+
+pub fn telegram_retry(v: Visitor, mut _req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_admin(v)?
+    store.retry_failed()?
+    see_other("/staff/boards")
+}
+
+pub fn settings(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(s) = staff_or_login(v) else { return see_other("/staff/login") }
+    if !s.is_admin { fail .Forbidden }
+    let p = make_staff_page(v, "Settings")?
+    let st = store.load_settings()?
+    staff_html(200, render_settings(p, st, ""))
+}
+
+pub fn save_settings(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let st = require_admin(v)?
+    let pairs = form(req)?
+    let next = board.read_settings_form { k => field(pairs, k) }
+    if next.rooms && Site.config().youtube_key.is_empty() {
+        let p = make_staff_page(v, "Settings")?
+        return staff_html(422, render_settings(p, next, "Rooms need a YouTube Data API key. Set YOUTUBE_API_KEY and restart the site."))
+    }
+    store.save_site_settings(st, next) catch {
+        board.Failure.Invalid(msg) => {
+            let p = make_staff_page(v, "Settings")?
+            return staff_html(422, render_settings(p, next, msg))
+        },
+        e => fail e,
+    }
+    see_other("/staff/settings")
+}
+
+pub fn sync_stickers(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, telegram.Forum, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let _ = require_admin(v)?
+    let s = store.load_settings()?
+    if !telegram.Forum.enabled() || s.sticker_pack.is_empty() {
+        let p = make_staff_page(v, "Settings")?
+        return staff_html(422, render_settings(p, s, "The bot is not connected, or the sticker pack name is empty."))
+    }
+    let _ = telegram.Forum.sync_stickers(s.sticker_pack) catch {
+        board.Failure.Invalid(msg) => {
+            let p = make_staff_page(v, "Settings")?
+            return staff_html(422, render_settings(p, s, "Could not load the sticker pack: $msg"))
+        },
+        e => {
+            let p = make_staff_page(v, "Settings")?
+            return staff_html(422, render_settings(p, s, "Could not load the sticker pack: $e"))
+        },
+    }
+    see_other("/staff/settings")
+}
+
+pub fn accounts(v: Visitor, mut _req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let .Some(s) = staff_or_login(v) else { return see_other("/staff/login") }
+    if !s.is_admin { fail .Forbidden }
+    show_accounts(v, "")?
+}
+
+priv fn show_accounts(v: Visitor, message: str) -> http.Response needs { rooms.Service, Site, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let staff = store.all_staff()?
+    let status: u16 = if message.is_empty() { 200 } else { 422 }
+    let p = make_staff_page(v, "Team")?
+    staff_html(status, render_accounts(p, staff.view_of(), message))
+}
+
+pub fn create_account(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, identity.IdentityFfi, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let pairs = form(req)?
+    store.create_account(.Some(s), field(pairs, "name"), field(pairs, "password"), false) catch {
+        board.Failure.Invalid(msg) => return show_accounts(v, msg)?,
+        e => fail e,
+    }
+    see_other("/staff/accounts")
+}
+
+pub fn set_role(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let id = path_id(req, 0)?
+    let pairs = form(req)?
+    let raw_role = form_number(pairs, "role")
+    let role = board.role_from_i64(raw_role) ?? fail .Invalid("Unknown role.")
+    store.set_role(s, id, field(pairs, "board"), role)?
+    see_other("/staff/accounts")
+}
+
+pub fn delete_account(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes } fails { sql.Error, board.Failure } {
+    let s = require_admin(v)?
+    let id = path_id(req, 0)?
+    store.delete_account(s, id)?
+    see_other("/staff/accounts")
+}
+
+// --- HTML Rendering (English only) ---
+
+priv struct TelegramView {
+    has_token: bool,
+    mode: str,
+    bot_name: str,
+    bridge: Option<store.Bridge>,
+    code: str,
+    queue: store.QueueState,
+    pinned: Vec<store.PinnedThreadRow>,
+    topics: Vec<store.TopicRow>,
+    chat_thread: Option<store.ChatThreadInfo>,
+    chat_op: Option<store.ChatOpInfo>,
+}
+
+priv fn tg_linked(tg: TelegramView) -> bool {
+    match tg.bridge {
+        .Some(b) => store.bridge_linked(b),
+        .None => false,
+    }
+}
+
+priv fn tg_status(tg: TelegramView) -> str {
+    if !tg.has_token {
+        return "The bot is not set up: TELEGRAM_BOT_TOKEN is not set on the server."
+    }
+    if tg.mode == board.TELEGRAM_OFF {
+        return "The integration is off in the site settings. New board posts will not reach the chat."
+    }
+    if tg.mode == board.TELEGRAM_PAUSE {
+        return "The integration is paused. Messages wait in the queue and go out when you turn it on."
+    }
+    if tg.bot_name.is_empty() {
+        return "The bot has not connected to Telegram yet. If this lasts, check the token and the server log."
+    }
+    ""
+}
+
+priv fn esc(mut out: str, s: str) {
+    out.push(markup.escape_html(s))
+}
+
+priv fn push_num(mut out: str, n: i64) {
+    std.text.push_i64(mut out, n)
+}
+
+priv fn push_stamp_encoded(mut out: str, encoded: str) {
+    let sep = encoded.find("|") catch { _ => 0 }
+    if sep == 0 {
+        esc(mut out, encoded)
+        return
+    }
+    let iso = encoded[0..sep]
+    let label = encoded[(sep + 1)..encoded.len()]
+    out.push("<time datetime=\"")
+    esc(mut out, iso)
+    out.push("\">")
+    esc(mut out, label)
+    out.push("</time>")
+}
+
+priv fn scope_label(slug: Option<str>) -> str {
+    match slug {
+        .None => "whole site",
+        .Some(s) => "/$s/",
+    }
+}
+
+priv fn push_plural_reports(mut out: str, n: u64) {
+    std.text.push_u64(mut out, n)
+    if n == 1 {
+        out.push(" report")
+    } else {
+        out.push(" reports")
+    }
+}
+
+priv fn push_layout_open(mut out: str, p: pages.Page) {
+    out.push(pages.layout_open(p))
+}
+
+priv fn push_layout_close(mut out: str, p: pages.Page) {
+    out.push(pages.layout_close(p))
+}
+
+priv fn push_staff_tabs(mut out: str, p: pages.Page, heading: str) {
+    out.push("<main id=\"content\" class=\"staff\"><nav class=\"tabs\" aria-label=\"Panel\">")
+    push_tab(mut out, "/staff", "Reports", heading == "Reports")
+    push_tab(mut out, "/staff/bans", "Bans", heading == "Bans")
+    push_tab(mut out, "/staff/log", "Log", heading == "Log")
+    push_tab(mut out, "/staff/boards", "Boards", heading == "Boards" || heading.starts_with("Settings /"))
+    let is_admin = match p.staff {
+        .Some(s) => s.is_admin,
+        .None => false,
+    }
+    if is_admin {
+        push_tab(mut out, "/staff/accounts", "Team", heading == "Team")
+        push_tab(mut out, "/staff/releases", "Releases", heading == "Releases")
+        push_tab(mut out, "/staff/settings", "Settings", heading == "Site settings")
+    }
+    out.push("<form method=\"post\" action=\"/staff/logout\"><button class=\"link\">Sign out</button></form></nav><h1>")
+    esc(mut out, heading)
+    out.push("</h1>")
+}
+
+priv fn push_tab(mut out: str, href: str, label: str, current: bool) {
+    out.push("<a href=\"")
+    out.push(href)
+    out.push("\"")
+    if current {
+        out.push(" aria-current=\"page\"")
+    }
+    out.push(">")
+    out.push(label)
+    out.push("</a>")
+}
+
+priv fn render_login(p: pages.Page, name: str, message: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<main id=\"content\"><section class=\"narrow login\"><h1>Team sign-in</h1><form method=\"post\" action=\"/staff/login\"><p class=\"error\" role=\"alert\"")
+    if message.is_empty() {
+        out.push(" hidden")
+    }
+    out.push(">")
+    esc(mut out, message)
+    out.push("</p><label>Name <input name=\"name\" value=\"")
+    esc(mut out, name)
+    out.push("\" required autocomplete=\"username\"></label><label>Password <input type=\"password\" name=\"password\" required autocomplete=\"current-password\"></label><button>Sign in</button></form></section></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn render_reports(p: pages.Page, list: [board.Report]) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Reports")
+    if list.is_empty() {
+        out.push("<p class=\"empty\">No reports.</p>")
+    }
+    out.push("<ul class=\"rows\">")
+    for r in list {
+        out.push("<li><p><a href=\"/posts/")
+        push_num(mut out, r.post_id)
+        out.push("\">/")
+        esc(mut out, r.board)
+        out.push("/ #")
+        push_num(mut out, r.post_id)
+        out.push("</a>")
+        push_stamp_encoded(mut out, r.created_at)
+        out.push("<span class=\"tag\">")
+        push_plural_reports(mut out, r.reasons.len())
+        out.push("</span></p><p>")
+        esc(mut out, std.text.join(r.reasons, "; "))
+        out.push("</p><blockquote>")
+        esc(mut out, markup.excerpt(r.body, 300))
+        out.push("</blockquote></li>")
+    }
+    out.push("</ul></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn render_bans(p: pages.Page, list: [board.Ban]) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Bans")
+    if list.is_empty() {
+        out.push("<p class=\"empty\">No active bans.</p>")
+    }
+    out.push("<ul class=\"rows\">")
+    for b in list {
+        out.push("<li><p><strong>")
+        esc(mut out, scope_label(b.board))
+        out.push("</strong> until ")
+        push_stamp_encoded(mut out, b.expires_at)
+        out.push(", by ")
+        esc(mut out, b.created_by)
+        if b.post_id is .Some(pid) {
+            out.push(" for #")
+            push_num(mut out, pid)
+        }
+        out.push("</p><p>")
+        esc(mut out, b.reason)
+        out.push("</p><form method=\"post\" action=\"/staff/bans/")
+        push_num(mut out, b.id)
+        out.push("/lift\"><button>Lift</button></form></li>")
+    }
+    out.push("</ul></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn render_mod_log(p: pages.Page, entries: [board.LogEntry]) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Log")
+    out.push("<div class=\"scroll\"><table><thead><tr><th scope=\"col\">When</th><th scope=\"col\">Who</th><th scope=\"col\">Where</th><th scope=\"col\">What</th><th scope=\"col\">Post</th><th scope=\"col\">Details</th></tr></thead><tbody>")
+    for e in entries {
+        out.push("<tr><td>")
+        push_stamp_encoded(mut out, e.created_at)
+        out.push("</td><td>")
+        esc(mut out, e.staff)
+        out.push("</td><td>")
+        esc(mut out, scope_label(e.board))
+        out.push("</td><td>")
+        esc(mut out, e.action)
+        out.push("</td><td>")
+        if e.post_id is .Some(pid) {
+            push_num(mut out, pid)
+        }
+        out.push("</td><td>")
+        esc(mut out, e.detail)
+        out.push("</td></tr>")
+    }
+    out.push("</tbody></table></div></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn render_staff_boards(p: pages.Page, blank: store.Board) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Boards")
+    out.push("<ul class=\"rows\">")
+    for b in p.boards {
+        if posts.role_rank(board.role_on(p.staff.clone(), b.slug)) >= posts.role_rank(.Owner) {
+            out.push("<li><a href=\"/staff/boards/")
+            esc(mut out, b.slug)
+            out.push("\">/")
+            esc(mut out, b.slug)
+            out.push("/ ")
+            esc(mut out, b.title)
+            out.push("</a></li>")
+        }
+    }
+    out.push("</ul>")
+    let is_admin = match p.staff {
+        .Some(s) => s.is_admin,
+        .None => false,
+    }
+    if is_admin {
+        out.push("<h2>New board</h2>")
+        push_board_form(mut out, blank, true, "")
+    }
+    out.push("</main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn render_staff_board(p: pages.Page, b: store.Board, message: str, tg: TelegramView) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    let heading = "Settings /${b.slug}/"
+    push_staff_tabs(mut out, p, heading)
+    push_board_form(mut out, b, false, message)
+    if !b.staff_only {
+        push_telegram_section(mut out, p, b, tg)
+    }
+    out.push("</main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn push_telegram_section(mut out: str, p: pages.Page, b: store.Board, tg: TelegramView) {
+    out.push("<section class=\"narrow\"><h2>Telegram</h2>")
+    let st = tg_status(tg)
+    if !st.is_empty() {
+        out.push("<p>")
+        esc(mut out, st)
+        out.push("</p>")
+    }
+    let is_admin = match p.staff {
+        .Some(s) => s.is_admin,
+        .None => false,
+    }
+    if tg_linked(tg) {
+        if tg.bridge is .Some(br) {
+            out.push("<p>Linked chat: “")
+            esc(mut out, br.chat_title)
+            out.push("”.</p><p>In queue: ")
+            push_num(mut out, tg.queue.waiting)
+            out.push(". Not delivered: ")
+            push_num(mut out, tg.queue.failed)
+            out.push(".")
+            if !tg.queue.last_error.is_empty() {
+                out.push(" Last error: ")
+                esc(mut out, tg.queue.last_error)
+            }
+            out.push("</p>")
+            if is_admin {
+                if tg.queue.failed > 0 {
+                    out.push("<form method=\"post\" action=\"/staff/telegram/retry\"><button>Retry undelivered</button></form>")
+                }
+                push_bridge_form(mut out, b.slug, br.options, tg.pinned.view_of())
+                if !tg.topics.is_empty() {
+                    out.push("<h3>Telegram topics</h3>")
+                    for x in tg.topics {
+                        out.push("<form method=\"post\" action=\"/threads/")
+                        push_num(mut out, x.thread_id)
+                        out.push("/topic\"><input type=\"hidden\" name=\"panel\" value=\"")
+                        esc(mut out, b.slug)
+                        out.push("\">")
+                        let hidden_room = x.board == board.ROOMS_SLUG && !p.rooms
+                        if hidden_room {
+                            out.push("<span>/rooms/ #")
+                            push_num(mut out, x.thread_id)
+                            out.push(" ")
+                            esc(mut out, x.subject)
+                            out.push("</span>")
+                        } else {
+                            out.push("<a href=\"/")
+                            esc(mut out, x.board)
+                            out.push("/")
+                            push_num(mut out, x.thread_id)
+                            out.push("\">/")
+                            esc(mut out, x.board)
+                            out.push("/ #")
+                            push_num(mut out, x.thread_id)
+                            out.push(" ")
+                            esc(mut out, x.subject)
+                            out.push("</a>")
+                        }
+                        if x.broken && x.enabled {
+                            out.push("<span class=\"error\">Topic unavailable</span>")
+                        } else if hidden_room || x.closed || !x.enabled {
+                            out.push("<span>Closed</span>")
+                        } else {
+                            out.push("<span>Active</span>")
+                        }
+                        if x.enabled {
+                            out.push("<button name=\"topic\" value=\"0\">Turn off</button>")
+                        }
+                        if (!x.enabled || x.broken) && !hidden_room && !x.closed && store.allows_topic(br.options, x.board) {
+                            out.push("<button name=\"topic\" value=\"1\">Turn on</button>")
+                        }
+                        out.push("</form>")
+                    }
+                }
+                if tg.chat_thread is .Some(ct) {
+                    if tg.chat_op is .Some(op) {
+                        push_chat_thread_appearance(mut out, b.slug, ct, op)
+                    }
+                }
+                out.push("<form method=\"post\" action=\"/staff/boards/")
+                esc(mut out, b.slug)
+                out.push("/telegram/unlink\"><button class=\"danger\">Unlink the chat</button></form>")
+            }
+        }
+    } else if is_admin && tg.mode == board.TELEGRAM_ON && !tg.bot_name.is_empty() {
+        if !tg.code.is_empty() {
+            out.push("<p>Send this to the chat as a chat admin. The code works for 15 minutes:</p><pre><code>/link@")
+            esc(mut out, tg.bot_name)
+            out.push(" ")
+            esc(mut out, tg.code)
+            out.push("</code></pre>")
+        }
+        out.push("<ol><li>In @BotFather turn off the bot's privacy mode (/setprivacy), or the bot will not see messages.</li><li>Add @")
+        esc(mut out, tg.bot_name)
+        out.push(" to the chat and let it delete messages.</li><li>Get a code and send it to the chat or to the forum topic you need.</li></ol><form method=\"post\" action=\"/staff/boards/")
+        esc(mut out, b.slug)
+        out.push("/telegram/code\">")
+        let waits_for: Option<i64> = match tg.bridge {
+            .Some(br) => br.options.thread_id,
+            .None => .None,
+        }
+        push_chat_thread_select(mut out, waits_for, tg.pinned.view_of())
+        out.push("<button>Get a code</button></form>")
+    }
+    out.push("</section>")
+}
+
+priv fn push_chat_thread_select(mut out: str, chosen: Option<i64>, pinned: [store.PinnedThreadRow]) {
+    out.push("<label>Chat thread<select name=\"thread\">")
+    for t in pinned {
+        let sel = match chosen {
+            .Some(cid) => cid == t.id,
+            .None => false,
+        }
+        out.push("<option value=\"")
+        push_num(mut out, t.id)
+        out.push("\"")
+        if sel { out.push(" selected") }
+        out.push(">#")
+        push_num(mut out, t.id)
+        out.push(" ")
+        esc(mut out, t.subject)
+        out.push("</option>")
+    }
+    out.push("<option value=\"0\"")
+    if chosen.is_none() { out.push(" selected") }
+    out.push(">Create a new one</option></select></label><p class=\"hint\">The chat and this thread see each other's messages. The thread is sticky and never goes to the archive. To choose another thread, make it sticky first. If you delete the thread, the next chat message creates a new one. If you lock it, only the chat can write in it.</p>")
+}
+
+priv fn push_bridge_form(mut out: str, slug: str, o: store.BridgeOptions, pinned: [store.PinnedThreadRow]) {
+    out.push("<form method=\"post\" action=\"/staff/boards/")
+    esc(mut out, slug)
+    out.push("/telegram\">")
+    push_chat_thread_select(mut out, o.thread_id, pinned)
+    out.push("<label>Board posts to the chat<select name=\"to_chat\">")
+    push_option(mut out, "common", "From the chat thread and threads created in the chat", o.to_chat)
+    push_option(mut out, "replies", "Only replies to chat messages", o.to_chat)
+    push_option(mut out, "all", "From all threads", o.to_chat)
+    push_option(mut out, "none", "Do not send", o.to_chat)
+    out.push("</select></label><p class=\"hint\">Each post arrives in the chat as one message. It replies to the first addressee and quotes the others.</p>")
+    push_check(mut out, "to_board", "Publish chat messages on the board", o.to_board)
+    push_check(mut out, "thread_topics", "Allow separate Telegram topics for threads", o.thread_topics)
+    push_check(mut out, "room_topics", "Allow separate Telegram topics for rooms", o.room_topics)
+    push_check(mut out, "now_watching", "Pin a “Now watching” message with the current video in the shared room's topic", o.now_watching)
+    out.push("<p class=\"hint\">Enable topics in the group and let the bot manage them. Choose threads and rooms in the moderation menu. Turning this off closes the topics and keeps their history.</p>")
+    push_check(mut out, "new_threads", "Allow the /thread command to create threads", o.new_threads)
+    push_check(mut out, "show_names", "Show chat names for people without a nickname", o.show_names)
+    out.push("<label>Files<select name=\"media\">")
+    push_option(mut out, "all", "All", o.media)
+    push_option(mut out, "images", "Only pictures, a link for the rest", o.media)
+    push_option(mut out, "none", "None, a link for each file", o.media)
+    out.push("</select></label>")
+    push_check(mut out, "originals", "Send pictures to the chat as files, without Telegram compression", o.originals)
+    out.push("<button>Save</button></form>")
+}
+
+priv fn push_chat_thread_appearance(mut out: str, slug: str, t: store.ChatThreadInfo, op: store.ChatOpInfo) {
+    out.push("<form method=\"post\" action=\"/staff/boards/")
+    esc(mut out, slug)
+    out.push("/telegram/thread\" enctype=\"multipart/form-data\"><h2>Chat thread appearance (#")
+    push_num(mut out, t.id)
+    out.push(")</h2><label>Thread title<input name=\"subject\" required maxlength=\"100\" value=\"")
+    esc(mut out, t.subject)
+    out.push("\"></label><label>Description (text of the opening post)<textarea name=\"body\" rows=\"4\" maxlength=\"5000\">")
+    esc(mut out, op.body)
+    out.push("</textarea></label><label>Picture of the opening post (replaces the current one)<input type=\"file\" name=\"file\" accept=\"image/jpeg,image/png,image/gif,image/webp\"></label>")
+    if op.file_count > 0 {
+        push_check(mut out, "remove_file", "Remove the current picture", false)
+    }
+    out.push("<button>Save appearance</button></form>")
+}
+
+priv fn push_check(mut out: str, name: str, text: str, on: bool) {
+    out.push("<label class=\"check\"><input type=\"checkbox\" name=\"")
+    esc(mut out, name)
+    out.push("\" value=\"1\"")
+    if on { out.push(" checked") }
+    out.push("> ")
+    esc(mut out, text)
+    out.push("</label>")
+}
+
+priv fn push_option(mut out: str, value: str, text: str, current: str) {
+    out.push("<option value=\"")
+    esc(mut out, value)
+    out.push("\"")
+    if value == current { out.push(" selected") }
+    out.push(">")
+    esc(mut out, text)
+    out.push("</option>")
+}
+
+priv fn push_amount(mut out: str, name: str, text: str, value: i64, low: i64, high: i64) {
+    out.push("<label>")
+    esc(mut out, text)
+    out.push(" <input type=\"number\" name=\"")
+    esc(mut out, name)
+    out.push("\" required min=\"")
+    push_num(mut out, low)
+    out.push("\" max=\"")
+    push_num(mut out, high)
+    out.push("\" value=\"")
+    push_num(mut out, value)
+    out.push("\"></label>")
+}
+
+priv fn push_setting(mut out: str, key: str, text: str, value: i64) {
+    let r = board.setting_range(key)
+    push_amount(mut out, key, text, value, r.low, r.high)
+}
+
+priv fn render_settings(p: pages.Page, s: store.Settings, message: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Site settings")
+    out.push("<form class=\"narrow\" method=\"post\" action=\"/staff/settings\"><p class=\"error\" role=\"alert\"")
+    if message.is_empty() { out.push(" hidden") }
+    out.push(">")
+    esc(mut out, message)
+    out.push("</p><p>Changes apply at once. Visitor limits do not apply to moderators.</p><h2>Posting</h2>")
+    push_check(mut out, "posting", "Visitors can post on the site", s.posting)
+    push_check(mut out, "names", "Names and tripcodes, Telegram nicknames with /nick", s.names)
+    push_check(mut out, "mask_mentions", "Hide the middle of @names in posts and subjects (@us*****e)", s.mask_mentions)
+    push_check(mut out, "icons", "Group icons in posts", s.icons)
+    push_check(mut out, "captcha", "Captcha", s.captcha)
+    push_check(mut out, "adaptive_captcha", "Show the captcha only to suspicious visitors, and to everybody during a mass attack. The captcha must be on", s.adaptive_captcha)
+    push_setting(mut out, "pass_credits", "Replies per captcha, a thread counts as 10", s.pass_credits)
+    push_setting(mut out, "pass_hours", "Captcha lifetime in hours", s.pass_hours)
+    push_setting(mut out, "thread_interval", "Pause between threads, seconds", s.thread_interval)
+    push_check(mut out, "reply_limit", "At most three replies per second from one person", s.reply_limit)
+    push_check(mut out, "telegram_previews", "Link previews in messages sent to Telegram", s.telegram_previews)
+    push_check(mut out, "players", "X, Imgur, YouTube and Spotify previews in posts", s.players)
+    push_check(mut out, "search", "Post search", s.search)
+    push_check(mut out, "chat_feed", "Feed mode in threads with a Telegram chat", s.chat_feed)
+    push_check(mut out, "reactions", "Post reactions from the site and Telegram", s.reactions)
+    push_check(mut out, "chat_reactions", "Set the most popular board reaction in Telegram", s.chat_reactions)
+    push_check(mut out, "polls", "Polls in posts (#poll Question | Option 1 | Option 2)", s.polls)
+    push_check(mut out, "live", "Show new posts in a thread without a page reload", s.live)
+    push_check(mut out, "rooms", "Rooms for watching YouTube together. Needs YOUTUBE_API_KEY", s.rooms)
+    push_setting(mut out, "room_queue_limit", "Queued videos per person in a room, except its host (0 for no limit)", s.room_queue_limit)
+    push_check(mut out, "room_playlists", "The room host can load YouTube playlists", s.room_playlists)
+    push_check(mut out, "youtube_nocookie", "Open the YouTube player through youtube-nocookie.com (no cookies)", s.youtube_nocookie)
+    push_setting(mut out, "room_hours", "Hours before a room where nothing plays and nobody writes is archived. The shared room stays", s.room_hours)
+    push_setting(mut out, "thread_tail", "Replies on one thread page. Older ones open from a link", s.thread_tail)
+    out.push("<h2>Files</h2>")
+    push_check(mut out, "uploads", "Accept files", s.uploads)
+    push_check(mut out, "url_uploads", "Video upload from a link (TikTok, YouTube Shorts, X)", s.url_uploads)
+    push_check(mut out, "audio_video", "Accept video and audio", s.audio_video)
+    push_setting(mut out, "max_file_mb", "Size of one file, MB", s.max_file_mb)
+    push_setting(mut out, "telegram_max_file_mb", "Size of a Telegram file, MB", s.telegram_max_file_mb)
+    push_check(mut out, "similar_bans", "Ban similar copies of banned pictures", s.similar_bans)
+    push_check(mut out, "compress_images", "Compress pictures. GIFs stay as they are, transparent pictures are only resized", s.compress_images)
+    push_setting(mut out, "max_image_side", "Long side of a compressed picture, pixels", s.max_image_side)
+    push_setting(mut out, "image_quality", "JPEG quality", s.image_quality)
+    push_check(mut out, "compress_video", "Compress video to MP4 (H.264). Uses a lot of CPU", s.compress_video)
+    push_setting(mut out, "max_video_side", "Long side of a compressed video, pixels", s.max_video_side)
+    out.push("<h2>Telegram</h2>")
+    push_check(mut out, "stickers", "Telegram stickers", s.stickers)
+    out.push("<label>Telegram sticker pack <input name=\"sticker_pack\" maxlength=\"64\" pattern=\"[A-Za-z0-9_]*\" value=\"")
+    esc(mut out, s.sticker_pack)
+    out.push("\" placeholder=\"pawsoff\"></label><label>Integration <select name=\"telegram\">")
+    push_option(mut out, board.TELEGRAM_ON, "On", s.telegram)
+    push_option(mut out, board.TELEGRAM_PAUSE, "Paused, send after turning on", s.telegram)
+    push_option(mut out, board.TELEGRAM_OFF, "Off", s.telegram)
+    out.push("</select></label><p class=\"hint\">While the integration is off, board posts do not reach the chat and are not sent later. Chat messages arrive after you turn it on, but only from the last day. Telegram does not keep them longer.</p><button>Save</button></form>")
+    if !s.sticker_pack.is_empty() {
+        out.push("<form class=\"narrow\" method=\"post\" action=\"/staff/settings/stickers/sync\"><button>Sync the sticker pack ")
+        esc(mut out, s.sticker_pack)
+        out.push("</button></form>")
+    }
+    out.push("</main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+priv fn push_board_form(mut out: str, b: store.Board, create: bool, message: str) {
+    out.push("<form class=\"narrow\" method=\"post\" action=\"")
+    if create {
+        out.push("/staff/boards")
+    } else {
+        out.push("/staff/boards/")
+        esc(mut out, b.slug)
+    }
+    out.push("\"><p class=\"error\" role=\"alert\"")
+    if message.is_empty() { out.push(" hidden") }
+    out.push(">")
+    esc(mut out, message)
+    out.push("</p>")
+    if create {
+        out.push("<label>Address <input name=\"slug\" required pattern=\"[a-z0-9]{1,10}\" value=\"")
+        esc(mut out, b.slug)
+        out.push("\"></label>")
+    }
+    out.push("<label>Room name <input name=\"title\" required maxlength=\"100\" value=\"")
+    esc(mut out, b.title)
+    out.push("\"></label><label>Description <input name=\"description\" maxlength=\"300\" value=\"")
+    esc(mut out, b.description)
+    out.push("\"></label><label>Order <input type=\"number\" name=\"position\" value=\"")
+    push_num(mut out, b.position)
+    out.push("\"></label><label>Color <select name=\"accent\">")
+    for a in board.board_accents() {
+        push_option(mut out, a, board.accent_name(a), b.accent)
+    }
+    out.push("</select></label>")
+    push_amount(mut out, "bump_limit", "Bump limit", b.bump_limit, 10, 5000)
+    push_amount(mut out, "thread_limit", "Live threads", b.thread_limit, 10, 200)
+    push_amount(mut out, "max_files", "Files per post", b.max_files, 0, 10)
+    push_check(mut out, "nsfw", "18+", b.nsfw)
+    push_check(mut out, "read_only", "Only moderators can post", b.read_only)
+    push_check(mut out, "staff_only", "Only the team can see it", b.staff_only)
+    out.push("<button>Save</button></form>")
+}
+
+priv fn render_accounts(p: pages.Page, staff: [board.Staff], message: str) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    push_staff_tabs(mut out, p, "Team")
+    out.push("<p class=\"error\" role=\"alert\"")
+    if message.is_empty() { out.push(" hidden") }
+    out.push(">")
+    esc(mut out, message)
+    out.push("</p><ul class=\"rows\">")
+    let my_id: i64 = match p.staff {
+        .Some(me) => me.id,
+        .None => -1,
+    }
+    for s in staff {
+        out.push("<li><p><strong>")
+        esc(mut out, s.name)
+        out.push("</strong>")
+        if s.is_admin {
+            out.push("<span class=\"tag\">admin</span>")
+        }
+        for r in board.sorted_roles(s) {
+            out.push("<span class=\"tag\">/")
+            esc(mut out, r.board)
+            out.push("/ ")
+            esc(mut out, board.role_name(r.role))
+            out.push("</span>")
+        }
+        out.push("</p>")
+        if !s.is_admin {
+            out.push("<form class=\"inline\" method=\"post\" action=\"/staff/accounts/")
+            push_num(mut out, s.id)
+            out.push("/role\"><select name=\"board\" aria-label=\"Board\">")
+            for b in p.boards {
+                out.push("<option value=\"")
+                esc(mut out, b.slug)
+                out.push("\">/")
+                esc(mut out, b.slug)
+                out.push("/</option>")
+            }
+            if p.rooms {
+                out.push("<option value=\"rooms\">Rooms</option>")
+            }
+            out.push("</select><select name=\"role\" aria-label=\"Role\">")
+            for r in board.board_roles() {
+                out.push("<option value=\"")
+                push_num(mut out, posts.role_rank(r))
+                out.push("\">")
+                esc(mut out, board.role_name(r))
+                out.push("</option>")
+            }
+            out.push("<option value=\"0\">Remove role</option></select><button>Assign</button></form>")
+        }
+        if s.id != my_id {
+            out.push("<form method=\"post\" action=\"/staff/accounts/")
+            push_num(mut out, s.id)
+            out.push("/delete\"><button class=\"danger\">Delete the account</button></form>")
+        }
+        out.push("</li>")
+    }
+    out.push("</ul><form class=\"narrow\" method=\"post\" action=\"/staff/accounts\"><h2>New account</h2><label>Name <input name=\"name\" required pattern=\"[a-z0-9_]{2,20}\" autocomplete=\"off\"></label><label>Password, at least 12 characters <input type=\"password\" name=\"password\" required minlength=\"12\" autocomplete=\"new-password\"></label><button>Create</button></form></main>")
+    push_layout_close(mut out, p)
+    out
+}

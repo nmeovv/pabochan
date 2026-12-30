@@ -1,0 +1,183 @@
+/// Post actions, own-post IDs, and embed fragment handlers.
+namespace pages
+
+fn can_toggle_topic(t: store.Thread) -> bool {
+    t.can_topic && !t.archived && (!t.locked || t.topic)
+}
+
+fn push_moderation(mut out: str, post: store.Post, role: posts.Role) {
+    let rank = posts.role_rank(role)
+    out.push("<form method=\"post\" action=\"/posts/")
+    push_i64(mut out, post.id)
+    out.push("/moderate\"><h2>Moderation</h2><label class=\"check\"><input type=\"checkbox\" name=\"delete\" value=\"1\" checked/> Delete the post</label>")
+    if rank >= posts.role_rank(.Moderator) {
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"delete_all\" value=\"1\"/> Delete everything by this author on the board</label><label>Ban <select name=\"ban_hours\"><option value=\"0\">No ban</option><option value=\"1\">1 hour</option><option value=\"24\">1 day</option><option value=\"168\">1 week</option><option value=\"720\">30 days</option><option value=\"8760\">1 year</option></select></label><label>Reason, shown to the author <input name=\"reason\" maxlength=\"200\"/></label>")
+    }
+    if rank == posts.role_rank(.Admin) {
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"global\" value=\"1\"/> On all boards</label><label class=\"check\"><input type=\"checkbox\" name=\"ban_files\" value=\"1\"/> Ban the post's files and remove them from the whole site</label>")
+    }
+    out.push("<button class=\"danger\">Apply</button></form><form method=\"post\" action=\"/posts/")
+    push_i64(mut out, post.id)
+    out.push("/dismiss\"><button>Dismiss reports about the post</button></form>")
+}
+
+fn push_topic_form(mut out: str, t: store.Thread) {
+    out.push("<form method=\"post\" action=\"/threads/")
+    push_i64(mut out, t.id)
+    out.push("/topic\"><h2>Telegram topic</h2><label class=\"check\"><input type=\"checkbox\" name=\"topic\" value=\"1\"")
+    if t.topic { out.push(" checked") }
+    out.push("/> Sync with a Telegram topic</label><button>Save</button></form>")
+}
+
+/// Renders the forms portion of `GET /posts/{id}` (used both inline and for `?menu`).
+pub fn render_post_action_forms(p: Page, post: store.Post, thread: store.Thread, can_delete: bool) -> str {
+    let out = ""
+    out.push("<form method=\"post\" action=\"/posts/")
+    push_i64(mut out, post.id)
+    out.push("/report\"><h2>")
+    esc_into(mut out, tr(p.lang, "Report"))
+    out.push("</h2><label>")
+    esc_into(mut out, tr(p.lang, "Reason"))
+    out.push(" <input name=\"reason\" required maxlength=\"200\"/></label><button>")
+    esc_into(mut out, tr(p.lang, "Send report"))
+    out.push("</button></form>")
+    if can_delete {
+        out.push("<form method=\"post\" action=\"/posts/")
+        push_i64(mut out, post.id)
+        out.push("/delete\"><h2>")
+        esc_into(mut out, tr(p.lang, "Delete my post"))
+        out.push("</h2><p>")
+        esc_into(mut out, tr(p.lang, "Works for 1 hour from the same browser."))
+        out.push("</p><button class=\"danger\">")
+        esc_into(mut out, tr(p.lang, "Delete"))
+        out.push("</button></form>")
+    }
+    let role = board.role_on(p.staff, post.board)
+    let rank = posts.role_rank(role)
+    if rank >= posts.role_rank(.Janitor) {
+        push_moderation(mut out, post, role)
+    }
+    if post.id == post.thread_id && rank >= posts.role_rank(.Moderator) {
+        if can_toggle_topic(thread) {
+            push_topic_form(mut out, thread)
+        }
+        out.push("<form method=\"post\" action=\"/threads/")
+        push_i64(mut out, post.thread_id)
+        out.push("/flags\"><h2>Thread</h2>")
+        if post.board != "rooms" {
+            out.push("<label class=\"check\"><input type=\"checkbox\" name=\"sticky\" value=\"1\"")
+            if thread.sticky { out.push(" checked") }
+            out.push("/> Sticky</label>")
+        }
+        out.push("<label class=\"check\"><input type=\"checkbox\" name=\"locked\" value=\"1\"")
+        if thread.locked { out.push(" checked") }
+        out.push("/> Locked</label><button>Save</button></form>")
+    }
+    out
+}
+
+/// Renders the full `GET /posts/{id}` page matching `view.PostActions`.
+pub fn render_post_actions(p: Page, post: store.Post, thread: store.Thread, can_delete: bool) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<main id=\"content\"><section class=\"narrow\"><nav class=\"links\"><a href=\"")
+    push_safe_href(mut out, post_link_path(post.board, post.thread_id, post.id))
+    out.push("\">")
+    esc_into(mut out, tr(p.lang, "Back to thread"))
+    out.push("</a></nav>")
+    push_post(mut out, p.lang, post, p.base_url, false)
+    if post.reactions_enabled {
+        push_reaction_picker(mut out, p.lang, post.id)
+    }
+    out.push(render_post_action_forms(p, post, thread, can_delete))
+    out.push("</section></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+/// Renders the no-JS post error page matching `view.PostError`.
+pub fn render_post_error(p: Page, f: Form) -> str {
+    let out = ""
+    push_layout_open(mut out, p)
+    out.push("<main id=\"content\"><section class=\"narrow\"><h1>")
+    esc_into(mut out, tr(p.lang, "Post not sent"))
+    out.push("</h1>")
+    push_post_form(mut out, p.lang, f)
+    out.push("<p>")
+    esc_into(mut out, tr(p.lang, "Choose your files again."))
+    out.push("</p></section></main>")
+    push_layout_close(mut out, p)
+    out
+}
+
+/// Handles `GET /posts/mine`.
+pub fn web.own_posts(v: web.Visitor, _req: http.Request) -> http.Response
+    needs { sql.Db }
+    fails { sql.Error, board.Failure }
+{
+    let ids: Vec<str> = []
+    if v.poster is .Some(poster) {
+        let settings = store.load_settings()?
+        let boards = store.boards()?
+        let visible: Vec<str> = []
+        for b in boards {
+            if can_view_board_for(v.staff, b) {
+                visible.push(b.slug.clone())
+            }
+        }
+        if settings.rooms {
+            visible.push("rooms")
+        }
+        ids = store.own_posts(poster.view_of(), visible.view_of())?
+    }
+    let body = std.json.encode<Vec<str>>(ids)
+    body.push("\n")
+    http.Response.text(200, move body)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "private, no-store")
+}
+
+/// Handles `GET /posts/{id}` (full page or `?menu` action forms fragment).
+pub fn web.post_actions(v: web.Visitor, req: http.Request) -> http.Response
+    needs { rooms.Service, web.Site, sql.Db, std.sys.Fs, std.sys.Clock }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(id_str) = req.param(0) else { fail board.Failure.NotFound }
+    let .Some(id) = parse_i64_opt(id_str) else { fail board.Failure.NotFound }
+    if id < 1 { fail board.Failure.NotFound }
+    let cfg = web.Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let post = store.post(id, settings, cfg.timezone)? ?? fail board.Failure.NotFound
+    let _ = find_board_for(v.staff, boards.view_of(), settings, post.board) ?? fail board.Failure.NotFound
+    let thread = store.thread_info(post.thread_id, settings.mask_mentions)? ?? fail board.Failure.NotFound
+    let now_unix = std.sys.Clock.wall().ns / 1_000_000_000
+    let can_delete = store.can_delete_own(post.id, post.thread_id, post.created_unix, now_unix, thread.post_count, v.poster)?
+    let site = make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let page = build_page(v, format_post_title(v.lang, post.id), site, settings, move boards, watched_cards())
+    let raw_q = query_str(req)
+    let html = if has_query_param(raw_q, "menu") {
+        render_post_action_forms(page, post, thread, can_delete)
+    } else {
+        render_post_actions(page, post, thread, can_delete)
+    }
+    html_response(200, move html)
+        .with_header("X-Robots-Tag", "noindex")
+        .with_header("Cache-Control", "private, no-store")
+}
+
+/// Handles `GET /posts/{id}/embed` (post fragment for hover previews).
+pub fn web.embed_post(v: web.Visitor, req: http.Request) -> http.Response
+    needs { web.Site, sql.Db }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(id_str) = req.param(0) else { fail board.Failure.NotFound }
+    let .Some(id) = parse_i64_opt(id_str) else { fail board.Failure.NotFound }
+    if id < 1 { fail board.Failure.NotFound }
+    let cfg = web.Site.config()
+    let settings = store.load_settings()?
+    let boards = store.boards()?
+    let post = store.post(id, settings, cfg.timezone)? ?? fail board.Failure.NotFound
+    let _ = find_board_for(v.staff, boards.view_of(), settings, post.board) ?? fail board.Failure.NotFound
+    html_response(200, render_post_fragment(post, v.lang, cfg.origin))
+}

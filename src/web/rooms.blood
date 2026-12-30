@@ -1,0 +1,1305 @@
+/// HTTP handlers and HTML rendering for video rooms (/rooms/*).
+namespace web
+
+/// Optional posting form data for creating a room or adding a video.
+pub struct RoomForm {
+    pub thread_id: i64,
+    pub subject: str,
+    pub name: str,
+    pub names: bool,
+    pub captcha_id: str,
+    pub need_captcha: bool,
+    pub stamp: str,
+    pub is_staff: bool,
+    pub link: str,
+    pub host_only: bool,
+    pub max_seconds: i64,
+    pub repeat_seconds: i64,
+    pub allow_playlists: bool,
+    pub playlist: bool,
+    pub error: str,
+}
+
+pub fn rooms_board_entry() -> store.Board {
+    store.Board {
+        slug: rooms.SLUG,
+        title: "Rooms",
+        description: "Watch YouTube together and chat",
+        position: 0,
+        accent: "violet",
+        bump_limit: 5000,
+        thread_limit: rooms.CATALOG_SIZE,
+        max_files: 5,
+        nsfw: false,
+        read_only: false,
+        staff_only: false,
+    }
+}
+
+pub fn visitor_room_actor(v: Visitor) -> rooms.RoomActor {
+    rooms.RoomActor {
+        actor: v.actor.clone(),
+        poster: match v.poster { .Some(p) => .Some(p.clone()), .None => .None },
+        staff: match v.staff { .Some(s) => .Some(s.clone()), .None => .None },
+    }
+}
+
+priv fn room_page_frame(v: Visitor, settings: store.Settings, move boards: Vec<store.Board>, title: str, description: str, accent: str, current: str, live: bool) -> pages.Page needs { Site, rooms.Service, std.sys.Fs } {
+    let cfg = Site.config()
+    let site = pages.make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
+    let p = pages.build_page(v, title, site, settings, boards, pages.watched_cards())
+    p.description = description.clone()
+    p.accent = accent.clone()
+    p.current = current.clone()
+    p.live = live
+    p
+}
+
+priv fn require_rooms() -> store.Settings needs { sql.Db } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    if !settings.rooms { fail board.Failure.NotFound }
+    settings
+}
+
+priv fn rr_checked(pairs: [(str, str)], key: str) -> bool {
+    let v = field(pairs, key)
+    v == "1" || v == "on" || v == "true"
+}
+
+priv fn rr_i64(pairs: [(str, str)], key: str) -> i64 {
+    let v = field(pairs, key)
+    if v.is_empty() { return 0 }
+    std.num.parse_i64(v) catch { _ => 0 }
+}
+
+priv fn rr_all_values(pairs: [(str, str)], key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in pairs {
+        if k == key { out.push(v.clone()) }
+    }
+    out
+}
+
+priv fn rr_html_reply(status: u16, move body: str) -> http.Response {
+    http.Response.html(status, html.Html.raw_trusted(body))
+}
+
+/// GET /rooms/
+pub fn rooms_page(v: Visitor, _req: http.Request) -> http.Response needs { Site, rooms.Service, Admission, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let settings = require_rooms()?
+    let boards = store.boards()?
+    let (open, archived) = rooms.list()?
+    let b = rooms_board_entry()
+    let p = room_page_frame(v, settings, boards, room_tr(v.lang, b.title), room_tr(v.lang, b.description), b.accent, b.slug, false)
+    let has_form = rooms.Service.ready() && can_write_rooms(v, b, settings)
+    let form = if has_form { new_room_form(v, b, 0, settings)? } else { blank_room_form(v, b, 0, settings, "", "") }
+    rr_html_reply(200, render_rooms_page(p, open, archived, has_form, form))
+}
+
+/// GET /rooms/active
+pub fn active_rooms(_v: Visitor, _req: http.Request) -> http.Response needs { rooms.Service, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    let open = rooms.Service.all()
+    rr_html_reply(200, render_active_rooms(_v.lang, watched_rooms(open)))
+}
+
+/// GET /rooms/{id}/panel
+pub fn room_panel(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, live.Hub, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    let id = path_id(req, 0)?
+    let rows = rr_i64(query(req), "queue")
+    let room = rooms.view(id, visitor_room_actor(v), rows)?
+    let r = rr_html_reply(200, render_room_panel(v.lang, room))
+    r.with_header("Cache-Control", "private, no-store")
+}
+
+/// GET /rooms/search
+pub fn search_youtube(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, Limiters, http.Client, sql.Db, std.sys.Stdio } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    if !rooms.Service.ready() {
+        fail .Invalid(rooms.ERR_YOUTUBE_DOWN)
+    }
+    if !Limiters.allow_lookup(v.actor.view_of()) { fail .TooManyRequests }
+    let cfg = rooms.youtube_config(Site.config().youtube_key)
+    let q = field(query(req), "q")
+    let found = rooms.yt_search(cfg, q)?
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"items\":[")
+    for i in 0..found.len() {
+        if i > 0 { buf.push_byte(',') }
+        let vid = found[i]
+        buf.push_str("{\"id\":")
+        std.json.push_str_with(mut buf, vid.video, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        buf.push_str(",\"title\":")
+        std.json.push_str_with(mut buf, vid.title, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        if !vid.channel.is_empty() {
+            buf.push_str(",\"channel\":")
+            std.json.push_str_with(mut buf, vid.channel, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        }
+        if vid.seconds > 0 {
+            buf.push_str(",\"seconds\":")
+            buf.push_i64(vid.seconds)
+        }
+        buf.push_str(",\"cover\":")
+        std.json.push_str_with(mut buf, "/posts/player/youtube/${vid.video}/cover", std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
+        buf.push_byte('}')
+    }
+    buf.push_str("]}")
+    let body = buf.to_str() catch { _ => "{\"items\":[]}" }
+    let r = json_response(200, body)
+    r.with_header("Cache-Control", "private, max-age=300")
+}
+
+/// POST /rooms/{id}/queue/clear
+pub fn clear_queue(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    rooms.clear_queue(id, visitor_room_actor(v))?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/queue/shuffle
+pub fn shuffle_queue(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    rooms.shuffle_own_videos(id, visitor_room_actor(v))?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/videos/{video}/up
+pub fn up_video(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    let video = path_id(req, 1)?
+    rooms.up(id, video, visitor_room_actor(v))?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/videos/{video}/move
+pub fn move_video(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    let video = path_id(req, 1)?
+    let pairs = form(req)?
+    let dir = field(pairs, "dir")
+    let own = rr_checked(pairs, "own")
+    rooms.move_video(id, video, visitor_room_actor(v), dir, own)?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/videos/{video}/skip
+pub fn skip_video(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, rooms.Service, live.Hub, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    let video = path_id(req, 1)?
+    rooms.skip(id, video, visitor_room_actor(v))?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/control
+pub fn control_room(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    let pairs = form(req)?
+    let action = field(pairs, "control")
+    let seconds = rr_i64(pairs, "seconds")
+    rooms.control(id, visitor_room_actor(v), action, seconds)?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/settings
+pub fn update_room(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    let pairs = form(req)?
+    let name = rooms.normalize_line(field(pairs, "subject"))
+    let opts = rooms.NewRoom {
+        host_only: rr_checked(pairs, "host_only"),
+        max_seconds: rr_i64(pairs, "max_seconds"),
+        repeat_seconds: max_i64(0, rr_i64(pairs, "repeat_seconds")),
+    }
+    rooms.update(id, visitor_room_actor(v), name, opts)?
+    action_reply(req, id)
+}
+
+/// POST /rooms/{id}/archive
+pub fn archive_room(v: Visitor, req: http.Request) -> http.Response needs { rooms.Service, store.Changes, sql.Db } fails { sql.Error, board.Failure } {
+    let _ = require_rooms()?
+    store.check_ban(v.actor.view_of(), rooms.SLUG)?
+    let id = path_id(req, 0)?
+    rooms.archive(id, visitor_room_actor(v))?
+    action_reply(req, id)
+}
+
+priv fn can_write_rooms(v: Visitor, b: store.Board, settings: store.Settings) -> bool {
+    let role = board.role_on(v.staff, b.slug)
+    posts.can_post_board(b, role) && (settings.posting || posts.role_rank(role) >= posts.role_rank(.Janitor))
+}
+
+priv fn blank_room_form(v: Visitor, b: store.Board, id: i64, settings: store.Settings, captcha_id: str, stamp: str) -> RoomForm {
+    RoomForm {
+        thread_id: id,
+        subject: "",
+        name: "",
+        names: settings.names,
+        captcha_id: captcha_id.clone(),
+        need_captcha: !captcha_id.is_empty(),
+        stamp: stamp.clone(),
+        is_staff: posts.role_rank(board.role_on(v.staff, b.slug)) >= posts.role_rank(.Janitor),
+        link: "",
+        host_only: false,
+        max_seconds: rooms.DEFAULT_ROOM_TIME,
+        repeat_seconds: 0,
+        allow_playlists: id == 0 && settings.room_playlists,
+        playlist: false,
+        error: "",
+    }
+}
+
+priv fn new_room_form(v: Visitor, b: store.Board, id: i64, settings: store.Settings) -> RoomForm needs { Admission } fails { sql.Error } {
+    let captcha_id = Admission.challenge(v, b, id == 0)?
+    blank_room_form(v, b, id, settings, captcha_id, Admission.stamp_after_error(""))
+}
+
+/// POST /rooms/
+pub fn create_room(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, Site, rooms.Service, live.Hub, store.Changes, Limiters, Admission, UploadGate, http.Client, sql.Db, identity.IdentityFfi, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { sql.Error, board.Failure } {
+    receive_video(v, req, 0)?
+}
+
+/// POST /rooms/{id}/videos
+pub fn add_video(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, Site, rooms.Service, live.Hub, store.Changes, Limiters, Admission, UploadGate, http.Client, sql.Db, identity.IdentityFfi, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { sql.Error, board.Failure } {
+    receive_video(v, req, path_id(req, 0)?)?
+}
+
+/// What a room form asks for, checked before the captcha is spent.
+priv struct VideoRequest {
+    post: store.NewPost,
+    options: rooms.NewRoom,
+    playlist: str,
+    video: str,
+}
+
+/// The write and what the visitor hears about it.
+priv struct VideoAnswer {
+    thread_id: i64,
+    post_id: i64,
+    notice: str,
+}
+
+priv fn receive_video(from: Visitor, req: http.Request, id: i64) -> http.Response needs { live.HubControl, Site, rooms.Service, live.Hub, store.Changes, Limiters, Admission, UploadGate, http.Client, sql.Db, identity.IdentityFfi, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let settings = require_rooms()?
+    let b = find_board(from, rooms.SLUG)?
+    store.check_ban(from.actor.view_of(), b.slug)?
+    if !UploadGate.try_enter() { fail board.Failure.Busy }
+    let parsed = try { parse_submit_form(req)? }
+    UploadGate.leave()
+    let f = match parsed { .Ok(x) => x, .Err(e) => fail e }
+    let want = prepare_video(from, b, id, f, settings) catch {
+        sql.Error.Busy | sql.Error.Timeout => fail sql.Error.Busy,
+        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => fail sql.Error.Internal,
+        e => return reject_video(from, req, b, id, f, settings, move e)?,
+    }
+    // The host of a room is the browser that opened it, so a visitor without the cookie gets one here.
+    let (v, cookie) = ensure_poster(from)?
+    let done = write_video(v, req, b, f, want) catch {
+        sql.Error.Busy | sql.Error.Timeout => fail sql.Error.Busy,
+        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => fail sql.Error.Internal,
+        e => return with_cookie(move reject_video(v, req, b, id, f, settings, move e)?, cookie),
+    }
+    let path = "/rooms/${done.thread_id}"
+    if !wants_json(req) { return with_cookie(move see_other(path), cookie) }
+    let j = "{\"url\":"
+    j.push(json_escape(path))
+    if done.post_id != 0 {
+        j.push(",\"id\":")
+        std.text.push_i64(mut j, done.post_id)
+    }
+    if !done.notice.is_empty() {
+        j.push(",\"notice\":")
+        j.push(json_escape(done.notice))
+    }
+    j.push("}")
+    with_cookie(move json_response(201, j), cookie)
+}
+
+priv fn prepare_video(v: Visitor, b: store.Board, id: i64, f: MultipartForm, settings: store.Settings) -> VideoRequest needs { live.HubControl, rooms.Service, live.Hub, Admission, sql.Db } fails { sql.Error, board.Failure } {
+    Admission.check_honeypot(f.get("website"))?
+    let link = f.get("link")
+    let listed = f.checked("playlist")
+    let playlist = rooms.playlist_id(link, !listed)
+    let video = ""
+    let body = ""
+    if listed || !playlist.is_empty() {
+        if !settings.room_playlists { fail .Invalid("Playlist import is disabled.") }
+        if playlist.is_empty() { fail .Invalid("Paste a link to a YouTube playlist.") }
+        body = "https://www.youtube.com/playlist?list=$playlist"
+    } else {
+        video = rooms.video_id(link)
+        if video.is_empty() { fail .Invalid("Paste a link to a YouTube video.") }
+        body = "https://www.youtube.com/watch?v=$video"
+    }
+    if !rooms.Service.ready() { fail .Invalid(rooms.ERR_YOUTUBE_DOWN) }
+    let options = rooms.NewRoom {
+        host_only: f.checked("host_only"),
+        max_seconds: parse_opt_i64(f.get("max_seconds")),
+        repeat_seconds: max_i64(0, parse_opt_i64(f.get("repeat_seconds"))),
+    }
+    let post = store.NewPost {
+        board: b.slug.clone(),
+        thread_id: id,
+        subject: if id == 0 { rooms.normalize_line(f.get("subject")) } else { "" },
+        body: if id == 0 { body } else { "" },
+        sage: false,
+        sticky: false,
+        capcode: false,
+        author: "",
+        tripcode: "",
+        icon: "",
+        sticker_id: "",
+        files: [],
+        actor: v.actor.clone(),
+        poster: [],
+        staff: v.staff.clone(),
+        telegram: .None,
+        poll: .None,
+        pass_optional: false,
+    }
+    if id == 0 {
+        rooms.check_options(options)?
+        post = posting.check(post, [])?
+    } else if !playlist.is_empty() && !rooms.view(id, visitor_room_actor(v), 0)?.is_host {
+        fail .Invalid(store.ROOM_PLAYLIST_HOST)
+    }
+    if settings.names {
+        let parts = posts.split_name(f.get("name"))?
+        post.author = parts.name
+        post.tripcode = Admission.tripcode(parts.password)
+    }
+    VideoRequest { post, options, playlist, video }
+}
+
+priv fn write_video(v: Visitor, req: http.Request, b: store.Board, f: MultipartForm, want: VideoRequest) -> VideoAnswer needs { Site, rooms.Service, store.Changes, Limiters, Admission, http.Client, sql.Db, std.sys.Random, std.sys.Stdio } fails { sql.Error, board.Failure } {
+    let n = want.post.clone()
+    n.poster = v.poster.clone() ?? []
+    let pass = Admission.admit(v, b, n.thread_id == 0, n.body, f.get("captcha"), f.get("captcha_id"), f.get("form_ts"), f.get("website"), header_risk(req), v.newcomer)?
+    n.pass_optional = pass.pass_optional
+    look_up_and_store(v, n, want) catch {
+        e => {
+            Admission.release(pass.attempt_id)
+            fail e
+        },
+    }
+}
+
+priv fn look_up_and_store(v: Visitor, n: store.NewPost, want: VideoRequest) -> VideoAnswer needs { Site, rooms.Service, store.Changes, Limiters, http.Client, sql.Db, std.sys.Random, std.sys.Stdio } fails { sql.Error, board.Failure } {
+    if !Limiters.allow_lookup(v.actor.view_of()) { fail .TooManyRequests }
+    let youtube = rooms.youtube_config(Site.config().youtube_key)
+    let is_list = !want.playlist.is_empty()
+    let videos: Vec<rooms.Video> = if is_list { rooms.yt_playlist(youtube, want.playlist)? } else { [rooms.yt_video(youtube, want.video)?] }
+    if n.thread_id == 0 {
+        let id = store.create_room(n, want.options, videos, is_list)?
+        return VideoAnswer { thread_id: id, post_id: id, notice: "" }
+    }
+    let added = rooms.enqueue(n, videos, is_list)?
+    let notice = if is_list { added_notice(v.lang, added, videos.len()) } else { "" }
+    VideoAnswer { thread_id: n.thread_id, post_id: 0, notice }
+}
+
+priv fn added_notice(lang: markup.Lang, added: i64, total: u64) -> str {
+    if lang is .Ru { "Добавлено видео: $added из $total." } else { "Added $added of $total videos." }
+}
+
+priv fn reject_video(v: Visitor, req: http.Request, b: store.Board, id: i64, f: MultipartForm, settings: store.Settings, move cause: board.Failure) -> http.Response needs { Site, rooms.Service, Admission, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let (status, text) = explain(v.lang, cause)
+    if status == 500 { fail cause }
+    let captcha_id = Admission.challenge(v, b, id == 0)?
+    let stamp = Admission.stamp_after_error(f.get("form_ts"))
+    if wants_json(req) {
+        return json_response(status, "{\"error\":${json_escape(text)},\"captcha\":${json_escape(captcha_id)},\"form_ts\":${json_escape(stamp)}}")
+    }
+    let form = blank_room_form(v, b, id, settings, captcha_id, stamp)
+    form.error = text
+    form.name = f.get("name")
+    form.subject = f.get("subject")
+    form.link = f.get("link")
+    form.host_only = f.checked("host_only")
+    form.playlist = f.checked("playlist")
+    form.allow_playlists = (id == 0 || form.playlist) && settings.room_playlists
+    let longest = parse_opt_i64(f.get("max_seconds"))
+    if longest > 0 { form.max_seconds = longest }
+    form.repeat_seconds = max_i64(0, parse_opt_i64(f.get("repeat_seconds")))
+    let p = room_page_frame(v, settings, store.boards()?, room_tr(v.lang, b.title), room_tr(v.lang, b.description), b.accent, b.slug, false)
+    rr_html_reply(status, render_room_error(p, form))
+}
+
+priv fn action_reply(req: http.Request, id: i64) -> http.Response {
+    if wants_json(req) {
+        json_response(200, "{\"ok\":true}")
+    } else {
+        see_other("/rooms/$id")
+    }
+}
+
+priv fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+pub fn watched_rooms(all: [rooms.Room]) -> Vec<rooms.Room> {
+    let out: Vec<rooms.Room> = []
+    for r in all {
+        if rooms.room_active(r) {
+            out.push(rooms.clone_room(r))
+        }
+    }
+    out
+}
+
+pub fn total_viewers(xs: [rooms.Room]) -> i64 {
+    let n: i64 = 0
+    for r in xs { n += r.viewers }
+    n
+}
+
+pub fn room_display_name(lang: markup.Lang, r: rooms.Room) -> str {
+    if r.shared { room_tr(lang, r.name) } else { r.name.clone() }
+}
+
+priv fn room_now(lang: markup.Lang, r: rooms.Room) -> str {
+    if r.playing_id == 0 {
+        room_tr(lang, "Nothing is playing")
+    } else if r.paused {
+        "❚❚ ${r.title}"
+    } else {
+        "▶ ${r.title}"
+    }
+}
+
+priv fn room_length_label(lang: markup.Lang, seconds: i64) -> str {
+    if seconds < 3600 {
+        room_plural(lang, seconds / 60, "minute")
+    } else {
+        room_plural(lang, seconds / 3600, "hour")
+    }
+}
+
+priv fn room_signature(lang: markup.Lang, author: str, tripcode: str) -> str {
+    if author.is_empty() && tripcode.is_empty() {
+        room_tr(lang, "Anonymous")
+    } else {
+        "$author$tripcode"
+    }
+}
+
+priv fn rr_esc(mut out: str, s: str) {
+    out.push(markup.escape_html(s))
+}
+
+priv fn push_glyph_svg(mut out: str, path: str) {
+    out.push("<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"")
+    rr_esc(mut out, path)
+    out.push("\"></path></svg>")
+}
+
+/// Render the /rooms/ listing page.
+pub fn render_rooms_page(p: pages.Page, open: [rooms.Room], archived: [rooms.Room], has_form: bool, form: RoomForm) -> str {
+    let out = ""
+    pages.push_layout_open(mut out, p)
+    out.push("<div class=\"banner\"><h1>/rooms/ - ")
+    rr_esc(mut out, room_tr(p.lang, "Rooms"))
+    out.push("</h1></div><main id=\"content\">")
+    if has_form {
+        out.push("<details class=\"new-thread\"><summary>")
+        rr_esc(mut out, room_tr(p.lang, "Create a room"))
+        out.push("</summary>")
+        push_room_create_form(mut out, p.lang, form)
+        out.push("</details>")
+    }
+    out.push("<nav class=\"links\" aria-label=\"")
+    rr_esc(mut out, room_tr(p.lang, "Rooms"))
+    out.push("\"><span>")
+    rr_esc(mut out, room_tr(p.lang, "Rooms:"))
+    out.push(" ")
+    std.text.push_u64(mut out, open.len())
+    out.push("</span><input class=\"catalog-filter\" type=\"search\" placeholder=\"")
+    rr_esc(mut out, room_tr(p.lang, "Find a room…"))
+    out.push("\" aria-label=\"")
+    rr_esc(mut out, room_tr(p.lang, "Find a room"))
+    out.push("\" data-catalog-filter hidden></nav>")
+    let busy: Vec<rooms.Room> = []
+    let quiet: Vec<rooms.Room> = []
+    for r in open {
+        if r.viewers > 0 { busy.push(rooms.clone_room(r)) } else { quiet.push(rooms.clone_room(r)) }
+    }
+    if !busy.is_empty() {
+        out.push("<h2>")
+        rr_esc(mut out, room_tr(p.lang, "Watching now"))
+        out.push("</h2>")
+        push_room_cards(mut out, p.lang, busy)
+    }
+    if !quiet.is_empty() {
+        out.push("<h2>")
+        rr_esc(mut out, room_tr(p.lang, "Quiet rooms"))
+        out.push("</h2>")
+        push_room_cards(mut out, p.lang, quiet)
+    }
+    if !archived.is_empty() {
+        out.push("<h2>")
+        rr_esc(mut out, room_tr(p.lang, "Archive"))
+        out.push("</h2>")
+        push_room_cards(mut out, p.lang, archived)
+    }
+    if open.is_empty() && archived.is_empty() {
+        out.push("<p class=\"empty\">")
+        rr_esc(mut out, room_tr(p.lang, "No rooms yet."))
+        out.push("</p>")
+    }
+    out.push("</main>")
+    pages.push_layout_close(mut out, p)
+    out
+}
+
+/// Render /rooms/active fragment.
+pub fn render_active_rooms(lang: markup.Lang, active: [rooms.Room]) -> str {
+    let out = "<div>"
+    if !active.is_empty() {
+        out.push("<h2>")
+        rr_esc(mut out, room_tr(lang, "Watching now"))
+        out.push(" (")
+        std.text.push_i64(mut out, total_viewers(active))
+        out.push(")</h2>")
+        push_room_cards(mut out, lang, active)
+    } else {
+        out.push("<p class=\"hint\">")
+        rr_esc(mut out, room_tr(lang, "No room is playing a video now."))
+        out.push("</p>")
+    }
+    out.push("<p class=\"links\"><a href=\"/rooms/\">")
+    rr_esc(mut out, room_tr(lang, "All rooms"))
+    out.push("</a></p></div>")
+    out
+}
+
+/// Render /rooms/{id}/panel fragment (player + queue).
+pub fn render_room_panel(lang: markup.Lang, r: rooms.RoomView) -> str {
+    let out = ""
+    push_room_player(mut out, lang, r)
+    push_room_queue(mut out, lang, r)
+    out
+}
+
+/// Exported helper for the pages part when rendering /rooms/{id}.
+pub fn render_room_player(lang: markup.Lang, r: rooms.RoomView) -> str {
+    let out = ""
+    push_room_player(mut out, lang, r)
+    out
+}
+
+/// Exported helper for the pages part when rendering /rooms/{id}.
+pub fn render_room_queue(lang: markup.Lang, r: rooms.RoomView) -> str {
+    let out = ""
+    push_room_queue(mut out, lang, r)
+    out
+}
+
+/// Exported helper for the pages part when rendering archived room video history.
+pub fn render_room_history(lang: markup.Lang, videos: [rooms.Video]) -> str {
+    let out = "<details class=\"room-history\""
+    if videos.len() <= 10 { out.push(" open") }
+    out.push("><summary>")
+    rr_esc(mut out, room_tr(lang, "Room videos"))
+    out.push(" <span class=\"tag\">")
+    std.text.push_u64(mut out, videos.len())
+    out.push("</span></summary><ol class=\"queue\">")
+    for v in videos {
+        out.push("<li><img src=\"/posts/player/youtube/")
+        rr_esc(mut out, v.video)
+        out.push("/cover\" width=\"96\" height=\"54\" alt=\"\" loading=\"lazy\"><span><b><a href=\"https://www.youtube.com/watch?v=")
+        rr_esc(mut out, v.video)
+        out.push("\" target=\"_blank\" rel=\"noopener noreferrer\">")
+        rr_esc(mut out, v.title)
+        out.push("</a></b><small>")
+        rr_esc(mut out, rooms.clock_fmt(v.seconds))
+        out.push("</small></span></li>")
+    }
+    out.push("</ol></details>")
+    out
+}
+
+/// Render error page when creating a room or adding a video fails without JS.
+pub fn render_room_error(p: pages.Page, f: RoomForm) -> str {
+    let out = ""
+    pages.push_layout_open(mut out, p)
+    out.push("<main id=\"content\"><section class=\"narrow\">")
+    if f.thread_id == 0 {
+        out.push("<h1>")
+        rr_esc(mut out, room_tr(p.lang, "Room not created"))
+        out.push("</h1>")
+        push_room_create_form(mut out, p.lang, f)
+    } else {
+        out.push("<h1>")
+        rr_esc(mut out, room_tr(p.lang, "Video not added"))
+        out.push("</h1>")
+        push_room_video_form(mut out, p.lang, f)
+        out.push("<p class=\"links\"><a href=\"/rooms/")
+        std.text.push_i64(mut out, f.thread_id)
+        out.push("\">")
+        rr_esc(mut out, room_tr(p.lang, "Back to the room"))
+        out.push("</a></p>")
+    }
+    out.push("</section></main>")
+    pages.push_layout_close(mut out, p)
+    out
+}
+
+priv fn push_room_cards(mut out: str, lang: markup.Lang, list: [rooms.Room]) {
+    out.push("<ul class=\"cards rooms\">")
+    for i in 0..list.len() {
+        let r = list[i]
+        out.push("<li><a href=\"/rooms/")
+        std.text.push_i64(mut out, r.id)
+        out.push("\">")
+        if r.playing_id != 0 {
+            push_room_cover(mut out, r, i < 4)
+        }
+        out.push("<strong>")
+        rr_esc(mut out, room_display_name(lang, r))
+        out.push("</strong></a><p class=\"meta\">")
+        rr_esc(mut out, room_tr(lang, "Viewers"))
+        out.push(": ")
+        std.text.push_i64(mut out, r.viewers)
+        out.push(" / ")
+        if r.shared {
+            rr_esc(mut out, room_tr(lang, "For everyone"))
+        } else if !r.host.is_empty() || !r.host_trip.is_empty() {
+            rr_esc(mut out, r.host)
+            out.push("<span class=\"tripcode\">")
+            rr_esc(mut out, r.host_trip)
+            out.push("</span>")
+        } else {
+            rr_esc(mut out, room_tr(lang, "Anonymous"))
+        }
+        out.push("</p><p class=\"now\" title=\"")
+        rr_esc(mut out, r.title)
+        out.push("\">")
+        rr_esc(mut out, room_now(lang, r))
+        out.push("</p></li>")
+    }
+    out.push("</ul>")
+}
+
+priv fn push_room_cover(mut out: str, r: rooms.Room, eager: bool) {
+    if r.playing_id != 0 {
+        out.push("<img src=\"/posts/player/youtube/")
+        rr_esc(mut out, r.video)
+        out.push("/cover\" alt=\"\" width=\"480\" height=\"270\"")
+        if !eager { out.push(" loading=\"lazy\"") }
+        out.push(" decoding=\"async\">")
+    } else {
+        out.push("<span class=\"blank\" aria-hidden=\"true\">▶</span>")
+    }
+}
+
+priv fn push_room_create_form(mut out: str, lang: markup.Lang, f: RoomForm) {
+    out.push("<form class=\"post-form\" method=\"post\" action=\"/rooms/\" enctype=\"multipart/form-data\" data-form data-yt-search=\"pick\">")
+    push_room_form_start(mut out, f)
+    push_room_name_field(mut out, lang, f.subject)
+    out.push("<label for=\"room-first-link\">")
+    rr_esc(mut out, room_tr(lang, if f.allow_playlists { "First video or playlist" } else { "First video" }))
+    out.push("</label><div class=\"yt-row\"><input id=\"room-first-link\" name=\"link\" required maxlength=\"300\" value=\"")
+    rr_esc(mut out, f.link)
+    out.push("\" placeholder=\"")
+    rr_esc(mut out, room_tr(lang, "YouTube link"))
+    out.push("\" inputmode=\"url\" autocomplete=\"off\"><button type=\"button\" data-yt-search-btn hidden>")
+    rr_esc(mut out, room_tr(lang, "Search"))
+    out.push("</button></div>")
+    if f.allow_playlists {
+        out.push("<label class=\"playlist-toggle\"><input type=\"checkbox\" name=\"playlist\" value=\"1\"")
+        if f.playlist { out.push(" checked") }
+        out.push("> ")
+        rr_esc(mut out, room_tr(lang, "Load a whole YouTube playlist"))
+        out.push("</label>")
+    }
+    out.push("<ul class=\"yt-results\" data-yt-results hidden></ul>")
+    if f.names { push_room_sender(mut out, lang, f.name) }
+    push_room_options(mut out, lang, f.max_seconds, f.repeat_seconds, f.host_only)
+    push_room_captcha(mut out, lang, f)
+    out.push("<button>")
+    rr_esc(mut out, room_tr(lang, "Create a room"))
+    out.push("</button></form>")
+}
+
+priv fn push_room_video_form(mut out: str, lang: markup.Lang, f: RoomForm) {
+    out.push("<form class=\"add-video\" method=\"post\" action=\"/rooms/")
+    std.text.push_i64(mut out, f.thread_id)
+    out.push("/videos\" enctype=\"multipart/form-data\" data-form data-yt-search=\"add\">")
+    push_room_form_start(mut out, f)
+    push_room_captcha(mut out, lang, f)
+    out.push("<div class=\"yt-row\"><input name=\"link\" required maxlength=\"300\" value=\"")
+    rr_esc(mut out, f.link)
+    out.push("\" placeholder=\"")
+    rr_esc(mut out, room_tr(lang, "YouTube link"))
+    out.push("\" aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "YouTube link"))
+    out.push("\" inputmode=\"url\" autocomplete=\"off\"><button type=\"button\" data-yt-search-btn hidden>")
+    rr_esc(mut out, room_tr(lang, "Search"))
+    out.push("</button></div><button>")
+    rr_esc(mut out, room_tr(lang, "Add"))
+    out.push("</button>")
+    if f.allow_playlists {
+        out.push("<label class=\"playlist-toggle\"><input type=\"checkbox\" name=\"playlist\" value=\"1\"")
+        if f.playlist { out.push(" checked") }
+        out.push("> ")
+        rr_esc(mut out, room_tr(lang, "Load a whole YouTube playlist"))
+        out.push("</label>")
+    }
+    out.push("<ul class=\"yt-results\" data-yt-results hidden></ul>")
+    if f.names {
+        out.push("<details class=\"extras\"><summary>")
+        rr_esc(mut out, room_tr(lang, "Add a name"))
+        out.push("</summary>")
+        push_room_sender(mut out, lang, f.name)
+        out.push("</details>")
+    }
+    out.push("</form>")
+}
+
+/// The one-line form over the player. Scripts show it.
+priv fn push_room_quick_add(mut out: str, lang: markup.Lang, f: RoomForm) {
+    out.push("<form class=\"quick-add\" method=\"post\" action=\"/rooms/")
+    std.text.push_i64(mut out, f.thread_id)
+    out.push("/videos\" enctype=\"multipart/form-data\" data-form data-yt-search=\"quick\" hidden>")
+    push_room_form_start(mut out, f)
+    if f.names {
+        out.push("<input type=\"hidden\" name=\"name\" value=\"")
+        rr_esc(mut out, f.name)
+        out.push("\">")
+    }
+    push_room_captcha(mut out, lang, f)
+    let link = room_tr(lang, "YouTube link")
+    out.push("<div class=\"yt-row\"><input name=\"link\" required maxlength=\"300\" placeholder=\"")
+    rr_esc(mut out, link)
+    out.push("\" aria-label=\"")
+    rr_esc(mut out, link)
+    out.push("\" inputmode=\"url\" autocomplete=\"off\"><button type=\"button\" data-yt-search-btn hidden>")
+    rr_esc(mut out, room_tr(lang, "Search"))
+    out.push("</button></div><button>")
+    rr_esc(mut out, room_tr(lang, "Add"))
+    out.push("</button></form>")
+}
+
+priv fn push_room_sender(mut out: str, lang: markup.Lang, name: str) {
+    out.push("<label>")
+    rr_esc(mut out, room_tr(lang, "Name, with tripcode: name#password"))
+    out.push(" <input name=\"name\" maxlength=\"100\" value=\"")
+    rr_esc(mut out, name)
+    out.push("\" placeholder=\"")
+    rr_esc(mut out, room_tr(lang, "Anonymous"))
+    out.push("\" autocomplete=\"off\"></label>")
+}
+
+priv fn push_room_captcha(mut out: str, lang: markup.Lang, f: RoomForm) {
+    if !f.is_staff { out.push(pages.captcha_box(lang, f.captcha_id)) }
+}
+
+priv fn push_room_form_start(mut out: str, f: RoomForm) {
+    out.push("<p class=\"error\" role=\"alert\"")
+    if f.error.is_empty() { out.push(" hidden") }
+    out.push(">")
+    rr_esc(mut out, f.error)
+    out.push("</p><p class=\"hint\" role=\"status\" data-form-notice hidden></p><label class=\"hp\" aria-hidden=\"true\">Website<input name=\"website\" tabindex=\"-1\" autocomplete=\"off\"></label><input type=\"hidden\" name=\"form_ts\" value=\"")
+    rr_esc(mut out, f.stamp)
+    out.push("\">")
+}
+
+/// GET /rooms/{id}: the player, the queue and the chat of an open room.
+/// Archived rooms, older pages and links to single posts use the ordinary thread page.
+pub fn room_page(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, Site, rooms.Service, live.Hub, Admission, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+    let settings = store.load_settings()?
+    let pairs = query(req)
+    let id = std.num.parse_i64(req.param(1) ?? "") catch { _ => 0 }
+    if !settings.rooms || id < 1 || !field(pairs, "post").is_empty() || !field(pairs, "page").is_empty() {
+        return thread_page(v, req)?
+    }
+    let cfg = Site.config()
+    let size = settings.thread_tail
+    let .Some(t) = store.thread_page(id, 0, size, settings, cfg.timezone)? else { return thread_page(v, req)? }
+    if t.board != rooms.SLUG { return thread_page(v, req)? }
+    if t.archived { return with_history(thread_page(v, req)?, render_room_history(v.lang, store.room_videos(id)?)) }
+    let b = find_board(v, rooms.SLUG)?
+    let r = rooms.view(id, visitor_room_actor(v), rr_i64(pairs, "queue"))?
+    let role = board.role_on(v.staff, b.slug)
+    let can_post = can_write_rooms(v, b, settings) && (!t.locked || posts.role_rank(role) >= posts.role_rank(.Moderator))
+    let title = "${room_display_name(v.lang, r.room)} · ${room_tr(v.lang, "Rooms")}"
+    let p = room_page_frame(v, settings, store.boards()?, title, "", b.accent, b.slug, true)
+    p.thread_id = id
+    p.reactions = settings.reactions
+    if !t.posts.is_empty() {
+        let about = markup.excerpt(t.posts[0].body, 200)
+        p.description = if t.sticky { room_tr(v.lang, about) } else { about }
+    }
+    let add = blank_room_form(v, b, id, settings, "", "")
+    let chat = pages.make_form(b, id, settings, 0, add.is_staff, "", "")
+    if can_post {
+        add = new_room_form(v, b, id, settings)?
+        add.allow_playlists = r.is_host && settings.room_playlists
+        chat = pages.make_form(b, id, settings, rr_i64(pairs, "reply"), add.is_staff, add.captcha_id, add.stamp)
+    }
+    let can_add = can_post && rooms.Service.ready() && (!r.room.host_only || r.manages)
+    let topics = posts.role_rank(role) >= posts.role_rank(.Moderator)
+    let out = render_room_page(p, r, t, size, can_post, chat, can_add, add, topics)
+    rr_html_reply(200, out).with_header("Cache-Control", "private, no-cache")
+}
+
+/// The thread page knows nothing about rooms, so the played videos go in after its first links.
+priv fn with_history(move page: http.Response, history: str) -> http.Response {
+    let body = match page.body { .Text(s) => s.clone(), _ => return page }
+    let count = body.find("<span class=\"count\">") catch { _ => return page }
+    let end = body.find_from("</nav>", count) catch { _ => return page }
+    let at = end + 6
+    page.body = .Text("${body[0..at]}$history${body[at..body.len()]}")
+    page
+}
+
+priv fn render_room_page(p: pages.Page, r: rooms.RoomView, t: store.Thread, size: i64, can_post: bool, chat: pages.Form, can_add: bool, add: RoomForm, topics: bool) -> str {
+    let lang = p.lang
+    let rm = r.room
+    let out = ""
+    pages.push_layout_open(mut out, p)
+    out.push("<main id=\"content\" class=\"in-room\"><section class=\"room\" data-room=\"${rm.id}\" aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Player"))
+    out.push("\"><nav class=\"links\" aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Navigation"))
+    out.push("\"><a href=\"/rooms/\">")
+    rr_esc(mut out, room_tr(lang, "All rooms"))
+    out.push("</a><h1>")
+    rr_esc(mut out, room_display_name(lang, rm))
+    out.push("</h1>")
+    if t.topic { out.push("<span class=\"tag\">Telegram</span>") }
+    if topics && pages.can_toggle_topic(t) {
+        out.push("<button type=\"button\" class=\"link\" popovertarget=\"room-topic\">Telegram topic</button><div id=\"room-topic\" popover>")
+        pages.push_topic_form(mut out, t)
+        out.push("</div>")
+    }
+    out.push("<span class=\"viewers\">")
+    push_glyph_svg(mut out, "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+    out.push("<span data-viewers aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Viewers"))
+    out.push("\">${rm.viewers}</span></span><button type=\"button\" class=\"link\" data-rotate hidden>")
+    rr_esc(mut out, room_tr(lang, "Rotate"))
+    out.push("</button>")
+    if r.is_host { push_room_settings(mut out, lang, rm) }
+    out.push("</nav><div class=\"screen\" data-screen></div>")
+    push_room_player(mut out, lang, r)
+    out.push("<p class=\"error\" role=\"alert\" data-room-error hidden></p>")
+    if can_add { push_room_quick_add(mut out, lang, add) }
+    out.push("<section class=\"queue-panel\"><header><h2 id=\"queue-title\">")
+    rr_esc(mut out, room_tr(lang, "Queue"))
+    out.push(" <span class=\"tag\" data-queue-count>${rm.queued}</span></h2><button type=\"button\" class=\"dismiss\" data-close-queue aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Close"))
+    out.push("\" hidden>×</button></header>")
+    if can_add {
+        push_room_video_form(mut out, lang, add)
+    } else if rm.host_only {
+        out.push("<p class=\"hint\">")
+        rr_esc(mut out, room_tr(lang, "Only the host adds videos here."))
+        out.push("</p>")
+    }
+    out.push("<div class=\"queue-filter\" role=\"radiogroup\" aria-labelledby=\"queue-title\"><label><input type=\"radio\" name=\"queue-view\" value=\"all\" checked> ")
+    rr_esc(mut out, room_tr(lang, "All"))
+    out.push(" <span data-queue-total>${rm.queued}</span></label><label><input type=\"radio\" name=\"queue-view\" value=\"mine\"> ")
+    rr_esc(mut out, room_tr(lang, "Mine"))
+    out.push(" <span data-queue-mine>${r.own_queued}</span></label></div><p class=\"error\" role=\"alert\" data-queue-error hidden></p>")
+    push_room_queue(mut out, lang, r)
+    out.push("</section></section><div class=\"room-splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-controls=\"room-chat\" aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Chat width"))
+    out.push("\" title=\"")
+    rr_esc(mut out, room_tr(lang, "Drag to resize the chat. Double-click to reset."))
+    out.push("\" tabindex=\"0\" hidden></div><div id=\"room-chat\" class=\"feed\" tabindex=\"0\" role=\"region\" aria-label=\"")
+    rr_esc(mut out, room_tr(lang, "Room chat"))
+    out.push("\">")
+    pages.push_thread_pages(mut out, lang, t, 0, store.thread_pages(t, size))
+    let replies = store.thread_replies(t)
+    out.push("<article class=\"thread")
+    if !can_post { out.push(" closed") }
+    out.push("\" data-thread=\"${t.id}\" data-chat-feed data-replies=\"$replies\" data-newest data-live>")
+    for i in 0..t.posts.len() {
+        pages.push_post(mut out, lang, t.posts[i], p.base_url, i == 0)
+        if i == 0 && size > 0 && replies > size {
+            out.push("<p class=\"links\"><a href=\"/rooms/${t.id}?page=${(replies - 1) / size}\" data-earlier>")
+            rr_esc(mut out, room_tr(lang, "Omitted"))
+            out.push(": ${replies - size}</a></p>")
+        }
+    }
+    out.push("</article><a href=\"#reply\" class=\"unread\" aria-live=\"polite\" hidden></a></div><div id=\"reply\" class=\"dock\">")
+    if can_post {
+        pages.push_post_form(mut out, lang, chat)
+    } else {
+        out.push("<p class=\"empty\">")
+        rr_esc(mut out, room_tr(lang, "You cannot write in this room."))
+        out.push("</p>")
+    }
+    out.push("</div></main>")
+    pages.push_layout_close(mut out, p)
+    out
+}
+
+priv fn push_room_settings(mut out: str, lang: markup.Lang, rm: rooms.Room) {
+    let title = room_tr(lang, "Room settings")
+    out.push("<button type=\"button\" class=\"link gear\" popovertarget=\"room-settings\" aria-label=\"")
+    rr_esc(mut out, title)
+    out.push("\" title=\"")
+    rr_esc(mut out, title)
+    out.push("\"><span>")
+    rr_esc(mut out, room_tr(lang, "Settings"))
+    out.push("</span>")
+    push_glyph_svg(mut out, "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+    out.push("</button><div id=\"room-settings\" popover><h2>")
+    rr_esc(mut out, title)
+    out.push("</h2><form method=\"post\" action=\"/rooms/${rm.id}/settings\">")
+    push_room_name_field(mut out, lang, rm.name)
+    push_room_options(mut out, lang, rm.max_seconds, rm.repeat_seconds, rm.host_only)
+    out.push("<button>")
+    rr_esc(mut out, room_tr(lang, "Save"))
+    out.push("</button></form><details><summary>")
+    rr_esc(mut out, room_tr(lang, "Archive room"))
+    out.push("</summary><form method=\"post\" action=\"/rooms/${rm.id}/archive\"><p>")
+    rr_esc(mut out, room_tr(lang, "The room stays in the list, and people can read it. Nobody can write or add videos. You cannot reopen it."))
+    out.push("</p><button class=\"danger\">")
+    rr_esc(mut out, room_tr(lang, "Move to archive"))
+    out.push("</button></form></details></div>")
+}
+
+priv fn push_room_name_field(mut out: str, lang: markup.Lang, name: str) {
+    out.push("<label>")
+    rr_esc(mut out, room_tr(lang, "Room name"))
+    out.push(" <input name=\"subject\" required maxlength=\"100\" value=\"")
+    rr_esc(mut out, name)
+    out.push("\" autocomplete=\"off\"></label>")
+}
+
+priv fn push_room_options(mut out: str, lang: markup.Lang, max_seconds: i64, repeat_seconds: i64, host_only: bool) {
+    out.push("<label>")
+    rr_esc(mut out, room_tr(lang, "Longest video"))
+    out.push(" <select name=\"max_seconds\">")
+    for n in rooms.LENGTHS {
+        out.push("<option value=\"")
+        std.text.push_i64(mut out, n)
+        out.push("\"")
+        if n == max_seconds { out.push(" selected") }
+        out.push(">")
+        rr_esc(mut out, room_length_label(lang, n))
+        out.push("</option>")
+    }
+    out.push("</select></label><label>")
+    rr_esc(mut out, room_tr(lang, "Repeats"))
+    out.push(" <select name=\"repeat_seconds\">")
+    for n in rooms.REPEATS {
+        out.push("<option value=\"")
+        std.text.push_i64(mut out, n)
+        out.push("\"")
+        if n == repeat_seconds { out.push(" selected") }
+        out.push(">")
+        if n == 0 {
+            rr_esc(mut out, room_tr(lang, "Allowed"))
+        } else {
+            rr_esc(mut out, room_tr(lang, "Only after"))
+            out.push(" ")
+            rr_esc(mut out, room_length_label(lang, n))
+        }
+        out.push("</option>")
+    }
+    out.push("</select></label><label>")
+    rr_esc(mut out, room_tr(lang, "Who adds videos"))
+    out.push(" <select name=\"host_only\"><option value=\"0\">")
+    rr_esc(mut out, room_tr(lang, "Everyone takes turns"))
+    out.push("</option><option value=\"1\"")
+    if host_only { out.push(" selected") }
+    out.push(">")
+    rr_esc(mut out, room_tr(lang, "Only the host"))
+    out.push("</option></select></label>")
+}
+
+priv fn push_room_player(mut out: str, lang: markup.Lang, r: rooms.RoomView) {
+    let rm = r.room
+    out.push("<div data-room-panel data-item=\"")
+    std.text.push_i64(mut out, rm.playing_id)
+    out.push("\" data-video=\"")
+    rr_esc(mut out, rm.video)
+    out.push("\" data-seconds=\"")
+    std.text.push_i64(mut out, rm.seconds)
+    out.push("\" data-elapsed=\"")
+    out.push(format_tenths(rm.elapsed))
+    out.push("\"")
+    if rm.paused && !rm.idle { out.push(" data-paused") }
+    if r.is_host { out.push(" data-host") }
+    out.push(">")
+    if rm.playing_id != 0 {
+        out.push("<div class=\"screen poster\">")
+        push_room_cover(mut out, rm, true)
+        out.push("<button type=\"button\" data-watch hidden>▶ ")
+        rr_esc(mut out, room_tr(lang, "Watch together"))
+        out.push("</button></div><div class=\"playing\"><div><strong>")
+        rr_esc(mut out, rm.title)
+        out.push("</strong><small>")
+        rr_esc(mut out, rooms.clock_fmt(rm.seconds))
+        out.push(" · ")
+        rr_esc(mut out, room_tr(lang, "added by"))
+        out.push(" ")
+        rr_esc(mut out, room_signature(lang, rm.author, rm.tripcode))
+        if rm.paused && !rm.idle {
+            out.push(" · ")
+            rr_esc(mut out, room_tr(lang, "paused"))
+        }
+        out.push("</small></div><a href=\"https://www.youtube.com/watch?v=")
+        rr_esc(mut out, rm.video)
+        out.push("\" target=\"_blank\" rel=\"noopener noreferrer\">YouTube ↗</a><div class=\"bar\">")
+        push_room_button(mut out, rm.id, "/videos/${rm.playing_id}/up", "", "♥ ${rm.ups}", room_tr(lang, "Like"), r.upped)
+        if r.is_host {
+            push_room_button(mut out, rm.id, "/control", "back", "−15", room_tr(lang, "Back 15 seconds"), false)
+            if rm.paused {
+                push_room_button(mut out, rm.id, "/control", "resume", "▶", room_tr(lang, "Resume"), false)
+            } else {
+                push_room_button(mut out, rm.id, "/control", "pause", "❚❚", room_tr(lang, "Pause"), false)
+            }
+            push_room_button(mut out, rm.id, "/control", "forward", "+15", room_tr(lang, "Forward 15 seconds"), false)
+        }
+        if r.can_skip {
+            let sk = room_tr(lang, "Skip")
+            push_room_button(mut out, rm.id, "/videos/${rm.playing_id}/skip", "", sk, sk, false)
+        } else {
+            let votes = "${room_tr(lang, "Skip")} ${rm.skips}/${r.need_skip}"
+            push_room_button(mut out, rm.id, "/videos/${rm.playing_id}/skip", "", votes, votes, r.voted)
+        }
+        push_queue_button(mut out, lang, rm.queued)
+        out.push("</div></div>")
+    } else {
+        out.push("<div class=\"screen poster\"><p>")
+        rr_esc(mut out, room_tr(lang, "The queue is empty. Add a video and it starts right away."))
+        out.push("</p></div><div class=\"bar\">")
+        push_queue_button(mut out, lang, rm.queued)
+        out.push("</div>")
+    }
+    if !r.queue.is_empty() {
+        let next = r.queue[0]
+        out.push("<button type=\"button\" class=\"up-next\" data-up-next><img src=\"/posts/player/youtube/")
+        rr_esc(mut out, next.video)
+        out.push("/cover\" width=\"64\" height=\"36\" alt=\"\" loading=\"lazy\"><span class=\"up-next-info\"><small>")
+        rr_esc(mut out, room_tr(lang, "Up next"))
+        out.push("</small><b>")
+        rr_esc(mut out, next.title)
+        out.push("</b><small>")
+        rr_esc(mut out, rooms.clock_fmt(next.seconds))
+        out.push(" · ")
+        rr_esc(mut out, room_signature(lang, next.author, next.tripcode))
+        out.push("</small></span>")
+        if rm.queued > 1 {
+            out.push("<span class=\"tag\">+")
+            std.text.push_i64(mut out, rm.queued - 1)
+            out.push("</span>")
+        }
+        out.push("</button>")
+    }
+    out.push("</div>")
+}
+
+priv fn push_queue_button(mut out: str, lang: markup.Lang, queued: i64) {
+    out.push("<button type=\"button\" data-open-queue data-key=\"queue\" aria-haspopup=\"dialog\">")
+    rr_esc(mut out, room_tr(lang, "Queue"))
+    out.push(" <span data-queue-count>")
+    std.text.push_i64(mut out, queued)
+    out.push("</span></button>")
+}
+
+priv fn push_room_queue(mut out: str, lang: markup.Lang, r: rooms.RoomView) {
+    let rm = r.room
+    out.push("<div data-room-queue data-total=\"")
+    std.text.push_i64(mut out, rm.queued)
+    out.push("\" data-own=\"")
+    std.text.push_i64(mut out, r.own_queued)
+    out.push("\"><div class=\"queue-actions\"><form method=\"post\" action=\"/rooms/")
+    std.text.push_i64(mut out, rm.id)
+    out.push("/queue/shuffle\"><button title=\"")
+    rr_esc(mut out, room_tr(lang, "Shuffle my queued videos"))
+    out.push("\" data-key=\"/queue/shuffle\"")
+    if r.own_queued < 2 { out.push(" disabled") }
+    out.push(">")
+    rr_esc(mut out, room_tr(lang, "Shuffle mine"))
+    out.push("</button></form>")
+    if r.is_host && r.own_queued > 1 {
+        push_room_button(mut out, rm.id, "/queue/clear", "", room_tr(lang, "Clear mine"), room_tr(lang, "Clear my queued videos"), false)
+    }
+    out.push("</div>")
+    if !r.queue.is_empty() {
+        out.push("<ol class=\"queue\">")
+        for i in 0..r.queue.len() {
+            let q = r.queue[i]
+            out.push("<li")
+            if q.mine { out.push(" data-mine") }
+            out.push("><img src=\"/posts/player/youtube/")
+            rr_esc(mut out, q.video)
+            out.push("/cover\" width=\"96\" height=\"54\" alt=\"\" loading=\"lazy\"><span><b>")
+            rr_esc(mut out, q.title)
+            out.push("</b><small>")
+            rr_esc(mut out, rooms.clock_fmt(q.seconds))
+            out.push(" · ")
+            rr_esc(mut out, room_signature(lang, q.author, q.tripcode))
+            if q.mine {
+                out.push(" <em>")
+                rr_esc(mut out, room_tr(lang, "You"))
+                out.push("</em>")
+            }
+            out.push("</small></span>")
+            if q.mine || r.manages {
+                out.push("<div class=\"moves\">")
+                if q.prev_id != 0 || (r.manages && i > 0) {
+                    let edge = q.prev_id == 0
+                    push_move_button(mut out, rm.id, q, r.manages, "top", "M5 4h14M12 20V9m-6 6 6-6 6 6", room_tr(lang, "Move to the top"), edge)
+                    push_move_button(mut out, rm.id, q, r.manages, "up", "M12 20V5m-6 6 6-6 6 6", room_tr(lang, "Move up"), edge)
+                }
+                if q.next_id != 0 || (r.manages && i.to_i64() < rm.queued - 1) {
+                    let edge = q.next_id == 0
+                    push_move_button(mut out, rm.id, q, r.manages, "down", "M12 4v15m-6-6 6 6 6-6", room_tr(lang, "Move down"), edge)
+                    push_move_button(mut out, rm.id, q, r.manages, "bottom", "M5 20h14M12 4v11m-6-6 6 6 6-6", room_tr(lang, "Move to the bottom"), edge)
+                }
+                out.push("</div>")
+                let rm_label = "${room_tr(lang, "Remove from the queue")}: ${q.title}"
+                push_room_button(mut out, rm.id, "/videos/${q.id}/skip", "", "×", rm_label, false)
+            }
+            out.push("</li>")
+        }
+        out.push("</ol>")
+        if rm.queued > r.queue.len().to_i64() && r.queue.len().to_i64() < rooms.QUEUE_MAX_ROWS {
+            let next_rows = r.queue.len().to_i64() + rooms.QUEUE_PAGE
+            let left = rm.queued - r.queue.len().to_i64()
+            out.push("<p class=\"hint\"")
+            if rooms.own_shown(r) == r.own_queued { out.push(" data-own-shown") }
+            out.push("><a href=\"/rooms/")
+            std.text.push_i64(mut out, rm.id)
+            out.push("?queue=")
+            std.text.push_i64(mut out, next_rows)
+            out.push("#queue-title\" data-more-queue=\"")
+            std.text.push_i64(mut out, next_rows)
+            out.push("\" data-key=\"more-queue\">")
+            rr_esc(mut out, room_tr(lang, "Show more"))
+            out.push("</a> (")
+            std.text.push_i64(mut out, left)
+            out.push(")</p>")
+        }
+        if r.own_queued == 0 {
+            out.push("<p class=\"hint queue-mine-empty\">")
+            rr_esc(mut out, room_tr(lang, "You have no videos in the queue."))
+            out.push("</p>")
+        }
+    } else {
+        out.push("<p class=\"hint\">")
+        rr_esc(mut out, room_tr(lang, "The queue is empty."))
+        out.push("</p>")
+    }
+    out.push("</div>")
+}
+
+priv fn push_move_button(mut out: str, room_id: i64, q: rooms.QueuedVideo, manages: bool, dir: str, icon: str, label: str, edge: bool) {
+    let path = "/videos/${q.id}/move"
+    out.push("<form method=\"post\" action=\"/rooms/")
+    std.text.push_i64(mut out, room_id)
+    out.push(path)
+    out.push("\"")
+    if edge { out.push(" data-edge") }
+    out.push("><input type=\"hidden\" name=\"dir\" value=\"")
+    rr_esc(mut out, dir)
+    out.push("\"><button aria-label=\"")
+    rr_esc(mut out, "$label: ${q.title}")
+    out.push("\" title=\"")
+    rr_esc(mut out, label)
+    out.push("\" data-key=\"")
+    rr_esc(mut out, "$path$dir")
+    out.push("\">")
+    push_glyph_svg(mut out, icon)
+    out.push("</button>")
+    if q.mine && manages && !edge {
+        out.push("<button name=\"own\" value=\"1\" aria-label=\"")
+        rr_esc(mut out, "$label: ${q.title}")
+        out.push("\" title=\"")
+        rr_esc(mut out, label)
+        out.push("\" data-key=\"")
+        rr_esc(mut out, "${path}own-$dir")
+        out.push("\">")
+        push_glyph_svg(mut out, icon)
+        out.push("</button>")
+    }
+    out.push("</form>")
+}
+
+priv fn push_room_button(mut out: str, room_id: i64, path: str, control: str, text: str, label: str, pressed: bool) {
+    out.push("<form method=\"post\" action=\"/rooms/")
+    std.text.push_i64(mut out, room_id)
+    out.push(path)
+    out.push("\">")
+    if !control.is_empty() {
+        out.push("<input type=\"hidden\" name=\"control\" value=\"")
+        rr_esc(mut out, control)
+        out.push("\">")
+    }
+    out.push("<button aria-label=\"")
+    rr_esc(mut out, label)
+    out.push("\" title=\"")
+    rr_esc(mut out, label)
+    out.push("\" data-key=\"")
+    rr_esc(mut out, "$path$control")
+    out.push("\"")
+    if pressed { out.push(" aria-pressed") }
+    out.push(">")
+    rr_esc(mut out, text)
+    out.push("</button></form>")
+}
+
+priv fn format_tenths(x: f64) -> str {
+    let clamped = if x < 0.0 { 0.0 } else { x }
+    let scaled = (clamped * 10.0 + 0.5).to_i64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    let s = ""
+    std.text.push_i64(mut s, whole)
+    s.push(".")
+    std.text.push_i64(mut s, frac)
+    s
+}
+
+pub fn room_tr(lang: markup.Lang, en: str) -> str {
+    pages.tr(lang, en)
+}
+
+priv fn room_plural(lang: markup.Lang, n: i64, one: str) -> str {
+    let s = ""
+    std.text.push_i64(mut s, n)
+    s.push(" ")
+    if lang is .En {
+        if n == 1 {
+            s.push(one)
+        } else if one == "minute" {
+            s.push("minutes")
+        } else if one == "hour" {
+            s.push("hours")
+        } else {
+            s.push(one)
+            s.push("s")
+        }
+        return s
+    }
+    let m100 = n % 100
+    let m10 = n % 10
+    let form: i64 = if m100 >= 11 && m100 <= 14 { 2 } else if m10 == 1 { 0 } else if m10 >= 2 && m10 <= 4 { 1 } else { 2 }
+    if one == "minute" {
+        if form == 0 { s.push("минута") } else if form == 1 { s.push("минуты") } else { s.push("минут") }
+    } else if one == "hour" {
+        if form == 0 { s.push("час") } else if form == 1 { s.push("часа") } else { s.push("часов") }
+    } else {
+        s.push(one)
+    }
+    s
+}

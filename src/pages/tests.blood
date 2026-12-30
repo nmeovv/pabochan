@@ -1,0 +1,44 @@
+/// Regression tests for page text helpers that receive visitor text.
+namespace pages
+
+test "text helpers keep multi-byte characters whole" {
+    assert std.text.upper("h264 кодек 🎵") == "H264 КОДЕК 🎵"
+
+    let body = ""
+    for _ in 0..200 { body.push("я🎵") }
+    body.push("НАЙДИ Ёлку")
+    for _ in 0..200 { body.push("é") }
+    let found = search_snippet(body, "найди ёлку")
+    assert found.contains("НАЙДИ Ёлку")
+    assert found.starts_with("…") && found.ends_with("…")
+    assert rune_count(found) == 212
+    let shifted = ""
+    for _ in 0..300 { shifted.push("İ\u{212A}") }
+    shifted.push("цель")
+    let _ = search_snippet(shifted, "ЦЕЛЬ")
+    assert search_snippet("коротко", "к") == "коротко"
+}
+
+test "hostile text does not trap the parsers" {
+    let parts = [
+        "**", "*", "~~", "||", "%%", "`", "```", "\n", ">", ">>", ">>999999999999999999999", "@ab***", "@", "(", ")", "[", "]",
+        "http://", "https://youtu.be/", "https://x.com/", "%", "%D0", "%zz", ":", "?v=", "&", "=", "#", "/roll 1-999", "/flip 99%",
+        "я", "🎵", "\u{202E}", "\u{00A0}", " ", "a",
+    ]
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        let s = ""
+        for _ in 0..12 {
+            seed = (seed * 48271) % 2147483647
+            s.push(parts[seed % parts.len()])
+        }
+        let ctx = markup.RenderContext { thread_id: 1, board: "k", rolls: [], links: Map.new(), lang: .En }
+        let _ = markup.render_html(s, ctx)
+        let _ = markup.excerpt(s, 9)
+        let _ = markup.media_preview(s)
+        let _ = search_snippet("${s}${s}${s}${s}${s}${s}", s)
+        let _ = parse_pairs(s)
+        let _ = translate(.Ru, "${s} UTC. Reason: ${s}")
+        let _ = try posts.split_name(s)
+    }
+}

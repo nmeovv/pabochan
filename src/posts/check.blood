@@ -1,0 +1,96 @@
+/// Pure posting rules shared between the site and Telegram.
+namespace posts
+
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Upload {
+    pub name: str
+    pub url: str
+    pub rotate: i64
+}
+
+pub struct PostInput {
+    pub board: str
+    pub thread_id: i64
+    pub subject: str
+    pub body: str
+    pub icon: str
+    pub sticker_id: str
+    pub sticker_active: bool
+    pub from_telegram: bool
+    pub staff_role: Role
+    pub uploads: Vec<Upload>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PreparedPost {
+    pub subject: str
+    pub body: str
+    pub poll: Option<Poll>
+}
+
+pub fn count_media(sticker_id: str, upload_count: u64) -> i64 {
+    let total = upload_count.to_i64()
+    if !sticker_id.is_empty() {
+        return total + 1
+    }
+    total
+}
+
+pub fn check_uploads(uploads: [Upload], board_max_files: Option<i64>, settings: store.Settings) fails { board.Failure } {
+    if uploads.len() == 0 {
+        return
+    }
+    if !settings.uploads {
+        fail .Invalid("File uploads are disabled.")
+    }
+    if board_max_files is .Some(max_files) && uploads.len().to_i64() > max_files {
+        fail board.Failure.Limit {
+            format: "You can attach up to %d files per post."
+            values: [max_files]
+        }
+    }
+    for i in 0..uploads.len() {
+        let u = uploads[i]
+        if u.url.is_empty() {
+            continue
+        }
+        if !settings.url_uploads {
+            fail .Invalid("Video uploads by link are disabled.")
+        }
+        if !settings.audio_video {
+            fail .Invalid("Video and audio are disabled. You can attach only pictures.")
+        }
+        media.check_video_url(u.url, u.rotate)?
+    }
+}
+
+// Pure equivalent of posting.Service.Check with sticker_active and board_max_files supplied by the caller.
+pub fn check_post(input: PostInput, board_max_files: Option<i64>, settings: store.Settings) -> PreparedPost fails { board.Failure } {
+    let subject = normalize_line(input.subject)
+    let body = normalize_body(input.body)
+    check_text(input.thread_id == 0, subject, body, count_media(input.sticker_id, input.uploads.len()))?
+    let poll: Option<Poll> = .None
+    if settings.polls {
+        let parsed = parse_poll(body)?
+        body = parsed.body
+        poll = parsed.poll
+    }
+    check_icon(input.icon)?
+    if !input.sticker_id.is_empty() {
+        if !input.from_telegram && !settings.stickers {
+            fail .Invalid("Stickers are disabled.")
+        }
+        if !input.sticker_active {
+            fail .Invalid("This sticker does not exist.")
+        }
+    }
+    if input.from_telegram {
+        return PreparedPost { subject: subject, body: body, poll: poll }
+    }
+    if !settings.posting && role_rank(input.staff_role) < role_rank(.Janitor) {
+        fail .Invalid("Posting is temporarily closed.")
+    }
+    check_uploads(input.uploads.view_of(), board_max_files, settings)?
+    PreparedPost { subject: subject, body: body, poll: poll }
+}

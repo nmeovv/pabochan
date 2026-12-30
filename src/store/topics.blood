@@ -1,0 +1,87 @@
+/// Forum topics of threads and rooms, and the pinned message about the shared room.
+namespace store
+
+const TOPIC_HOST: str = "b.chat_id IS NOT NULL AND b.thread_id IS DISTINCT FROM t.id AND ((b.board = t.board AND b.thread_topics) OR (t.board = 'rooms' AND b.room_topics))"
+
+/// The pinned message about the shared room. `video` is empty while nothing plays.
+@derive(sql.Row, std.Eq)
+pub struct Widget {
+    pub room_id: i64,
+    pub chat_id: i64,
+    pub topic_id: i64,
+    pub message_id: i64,
+    pub pinned: bool,
+    pub active: bool,
+    pub video: str,
+    pub title: str,
+    pub seconds: i64,
+    pub queued: i64,
+}
+
+/// The topic a thread has or could have, or `.None` when no linked group hosts it. A new one has `topic_id` 0.
+pub fn topic(id: i64, mask_mentions: bool) -> Option<TopicRow> needs { sql.Db } fails { sql.Error } {
+    let subject = if mask_mentions { "CASE WHEN strpos(t.subject, '@') > 0 THEN mask_mentions(t.subject) ELSE t.subject END" } else { "t.subject" }
+    sql.query_opt<TopicRow>(
+        "SELECT t.id AS thread_id, b.chat_id, coalesce(x.topic_id, 0) AS topic_id, t.board, $subject AS subject, coalesce(x.enabled, false) AS enabled, coalesce(x.broken, false) AS broken, t.locked OR t.archived_at IS NOT NULL AS closed FROM threads t JOIN telegram_bridges b ON $TOPIC_HOST LEFT JOIN telegram_topics x ON x.thread_id = t.id AND x.chat_id = b.chat_id WHERE t.id = $$1",
+        [sql.Val.Int(id)],
+    )?
+}
+
+pub fn set_topic(by: board.Staff, t: TopicRow, enabled: bool) needs { sql.Db, Changes } fails { sql.Error, board.Failure } {
+    sql.tx { mut tx => provide { sql.InTx(tx.id()) } {
+        let slug = sql.scalar_opt<str>(
+            "SELECT b.board FROM threads t JOIN telegram_bridges b ON $TOPIC_HOST WHERE t.id = $$1 AND t.board = $$2 AND b.chat_id = $$3 AND (NOT $$4::boolean OR (NOT t.locked AND t.archived_at IS NULL)) FOR UPDATE OF t, b",
+            [sql.Val.Int(t.thread_id), sql.Val.Text(t.board.clone()), sql.Val.Int(t.chat_id), sql.Val.Bool(enabled)],
+        )? ?? fail board.Failure.NotFound
+        let created = sql.scalar<bool>(
+            "SELECT NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id = $1 AND topic_id = $2 AND chat_id = $3)",
+            [sql.Val.Int(t.thread_id), sql.Val.Int(t.topic_id), sql.Val.Int(t.chat_id)],
+        )?
+        if created && !enabled { fail board.Failure.NotFound }
+        let _ = sql.exec(
+            "INSERT INTO telegram_topics (thread_id, board, chat_id, topic_id, enabled) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (thread_id) DO UPDATE SET enabled = excluded.enabled, broken = telegram_topics.broken AND telegram_topics.topic_id = excluded.topic_id AND telegram_topics.chat_id = excluded.chat_id, board = excluded.board, chat_id = excluded.chat_id, topic_id = excluded.topic_id, widget_message = CASE WHEN telegram_topics.topic_id = excluded.topic_id AND telegram_topics.chat_id = excluded.chat_id THEN telegram_topics.widget_message END, widget_pinned = telegram_topics.widget_pinned AND telegram_topics.topic_id = excluded.topic_id AND telegram_topics.chat_id = excluded.chat_id",
+            [sql.Val.Int(t.thread_id), sql.Val.Text(slug), sql.Val.Int(t.chat_id), sql.Val.Int(t.topic_id), sql.Val.Bool(enabled)],
+        )?
+        if created {
+            let _ = sql.exec(
+                "INSERT INTO telegram_outbox (board, chat_id, topic_id, post_id, media, originals) SELECT board, chat_id, topic_id, thread_id, media, originals FROM telegram_routes WHERE thread_id = $1 AND dedicated AND to_chat <> 'none'",
+                [sql.Val.Int(t.thread_id)],
+            )?
+        }
+        log_action(by, "Telegram topic", .Some(t.board.clone()), .Some(t.thread_id), yes_no(enabled))?
+    } }?
+    Changes.raise()
+}
+
+/// Marks a topic that Telegram no longer has and drops what waits for it. False when no thread uses it.
+pub fn break_topic(chat_id: i64, topic_id: i64) -> bool needs { sql.Db, Changes } fails { sql.Error } {
+    write { mut tx => provide { sql.InTx(tx.id()) } { try {
+        sql.scalar<bool>(
+            "WITH broken AS (UPDATE telegram_topics SET broken = true WHERE chat_id = $1 AND topic_id = $2 RETURNING thread_id), discarded AS (DELETE FROM telegram_outbox WHERE chat_id = $1 AND topic_id = $2 AND delete_message IS NULL AND EXISTS (SELECT FROM broken)) SELECT EXISTS (SELECT FROM broken)",
+            [sql.Val.Int(chat_id), sql.Val.Int(topic_id)],
+        )?
+    } } }?
+}
+
+/// Also returns a message whose topic or option is off, so it does not keep showing an old video.
+pub fn widget(rooms: bool) -> Option<Widget> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Widget>(
+        "SELECT x.thread_id AS room_id, x.chat_id, x.topic_id, coalesce(x.widget_message, 0) AS message_id, x.widget_pinned AS pinned, a.active, coalesce(v.video, '') AS video, coalesce(v.title, '') AS title, coalesce(v.seconds, 0)::bigint AS seconds, CASE WHEN v.id IS NULL THEN 0 ELSE (SELECT count(*) FROM room_videos q WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)) END::bigint AS queued FROM telegram_topics x JOIN telegram_bridges b ON b.board = x.board AND b.chat_id = x.chat_id JOIN threads t ON t.id = x.thread_id AND t.sticky JOIN rooms r ON r.id = t.id CROSS JOIN LATERAL (SELECT $1::boolean AND x.enabled AND b.room_topics AND b.now_watching AND b.to_chat <> 'none' AND NOT t.locked AND t.archived_at IS NULL AS active) a LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing' AND r.paused_at IS NULL AND a.active AND (NOT v.requires_post OR v.post_id IS NOT NULL) WHERE NOT x.broken AND (a.active OR x.widget_message IS NOT NULL) ORDER BY a.active DESC, x.thread_id LIMIT 1",
+        [sql.Val.Bool(rooms)],
+    )?
+}
+
+pub fn save_widget(w: Widget) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE telegram_topics SET widget_message = $4, widget_pinned = $5 WHERE thread_id = $1 AND chat_id = $2 AND topic_id = $3",
+        [sql.Val.Int(w.room_id), sql.Val.Int(w.chat_id), sql.Val.Int(w.topic_id), sql.Val.Int(w.message_id), sql.Val.Bool(w.pinned)],
+    )?
+}
+
+/// Whether the place shows only this thread, or `.None` when the thread no longer goes there.
+pub fn delivery_place(d: Delivery, thread_id: i64) -> Option<bool> needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<bool>(
+        "SELECT dedicated OR coalesce(common, false) FROM telegram_destinations WHERE thread_id = $1 AND chat_id = $2 AND topic_id = $3 AND to_chat <> 'none'",
+        [sql.Val.Int(thread_id), sql.Val.Int(d.chat_id), sql.Val.Int(d.topic_id)],
+    )?
+}

@@ -1,0 +1,436 @@
+/// Link preview metadata and cover proxy with in-memory cache.
+namespace pages
+
+pub const PREVIEW_TIMEOUT_MS: u64 = 4_000
+pub const PREVIEW_LIFETIME_MS: i64 = 3_600_000
+pub const PREVIEW_RETRY_MS: i64 = 300_000
+pub const MAX_PREVIEW_BYTES: u64 = 33_554_432
+pub const PREVIEW_OVERHEAD: u64 = 1_024
+pub const MAX_META_BYTES: u64 = 131_072
+pub const MAX_COVER_BYTES: u64 = 524_288
+pub const COVER_CACHE_CONTROL: str = "private, max-age=86400"
+
+/// Public player metadata returned by `GET /posts/player/{kind}/{mediaID}`.
+@derive(std.Json)
+pub struct PlayerInfo {
+    pub title: str,
+    @std.Json(omit_empty)
+    pub thumbnail_url: str,
+    @std.Json(omit_empty)
+    pub author: str,
+    @std.Json(omit_empty)
+    pub video: str,
+    pub duration: Option<i64>,
+    @std.Json(omit_empty)
+    pub cover: Vec<u8>,
+}
+
+struct CachedPreview {
+    info: Option<PlayerInfo>,
+    expires_ms: i64,
+}
+
+struct CacheState {
+    size: u64,
+    by_key: std.SecureMap<str, CachedPreview>,
+}
+
+/// Thread-safe preview cache keyed by `<kind>/<id>`, remembering failures too.
+pub shareable service PreviewCache {
+    fn get(kind: str, id: str, now_ms: i64) -> Option<Option<PlayerInfo>>;
+    fn put(kind: str, id: str, info: Option<PlayerInfo>, now_ms: i64);
+}
+
+/// Allocates a new in-memory preview cache backed by a SipHash map.
+pub fn make_preview_cache() -> std.sync.Shared<std.sync.Mutex<CacheState>> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Shared.new_mutex(CacheState { size: 0, by_key: std.SecureMap.new<str, CachedPreview>()? })
+}
+
+pub layer PreviewCache.Memory(state: std.sync.Shared<std.sync.Mutex<CacheState>>): PreviewCache {
+    fn get(kind: str, id: str, now_ms: i64) -> Option<Option<PlayerInfo>> {
+        let key = "${kind}/${id}"
+        state.with_mutex { mut s =>
+            match s.by_key.get_view(key) {
+                .Some(entry) if now_ms < entry.expires_ms => .Some(entry.info.clone()),
+                _ => .None,
+            }
+        }
+    }
+
+    fn put(kind: str, id: str, info: Option<PlayerInfo>, now_ms: i64) {
+        let key = "${kind}/${id}"
+        let cost = PREVIEW_OVERHEAD + match info {
+            .Some(p) => p.cover.len() + p.title.len(),
+            .None => 0,
+        }
+        let lifetime = if info.is_some() { PREVIEW_LIFETIME_MS } else { PREVIEW_RETRY_MS }
+        state.with_mutex { mut s =>
+            if s.size + cost > MAX_PREVIEW_BYTES {
+                s.by_key.clear()
+                s.size = 0
+            }
+            s.by_key.insert(key, CachedPreview { info: info.clone(), expires_ms: now_ms + lifetime })
+            s.size += cost
+        }
+    }
+}
+
+priv fn metadata_url(kind: str, id: str) -> str {
+    if !markup.valid_player_id(kind, id) {
+        return ""
+    }
+    match kind {
+        "x" => "https://api.fxtwitter.com/status/${id}",
+        "imgur" => "https://i.imgur.com/${id}.jpg",
+        "youtube" => {
+            let target = query_escape("https://www.youtube.com/watch?v=${id}")
+            "https://www.youtube.com/oembed?format=json&url=${target}"
+        },
+        "track" | "album" | "playlist" => {
+            let target = query_escape("https://open.spotify.com/${kind}/${id}")
+            "https://open.spotify.com/oembed?url=${target}"
+        },
+        _ => "",
+    }
+}
+
+priv fn is_jpeg(data: [u8]) -> bool {
+    data.len() >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+priv fn is_id_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == '_' || b == '-'
+}
+
+priv fn is_lower_alpha(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+/// Only the hosts that serve covers.
+pub fn is_allowed_cover_url(u: str) -> bool {
+    if u.starts_with("https://i.ytimg.com/vi/") {
+        let rest = u[23..u.len()]
+        if rest.len() < 17 { return false }
+        for i in 0..11 {
+            if !is_id_char(rest.byte(i)) { return false }
+        }
+        if rest.byte(11) != '/' { return false }
+        if !rest.ends_with(".jpg") { return false }
+        let file_part = rest[12..rest.len() - 4]
+        if file_part.is_empty() { return false }
+        for i in 0..file_part.len() {
+            if !is_id_char(file_part.byte(i)) { return false }
+        }
+        return true
+    }
+    if u.starts_with("https://i.scdn.co/image/") {
+        let id = u[24..u.len()]
+        if id.is_empty() { return false }
+        for i in 0..id.len() {
+            if !is_ascii_alnum(id.byte(i)) { return false }
+        }
+        return true
+    }
+    if u.starts_with("https://image-cdn-") {
+        let rest = u[18..u.len()]
+        let dot = rest.find(".spotifycdn.com/image/") catch { NotFound {} => return false }
+        if dot == 0 { return false }
+        for i in 0..dot {
+            if !is_lower_alpha(rest.byte(i)) { return false }
+        }
+        let id = rest[dot + 22..rest.len()]
+        if id.is_empty() { return false }
+        for i in 0..id.len() {
+            if !is_ascii_alnum(id.byte(i)) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn check_tweet_image_url(u: str) -> bool {
+    if !u.starts_with("https://pbs.twimg.com/") { return false }
+    let rest = u[22..u.len()]
+    let prefixes = ["media/", "amplify_video_thumb/", "ext_tw_video_thumb/", "tweet_video_thumb/"]
+    let after = ""
+    let matched = false
+    for p in prefixes {
+        if rest.starts_with(p) {
+            after = rest[p.len()..rest.len()]
+            matched = true
+            break
+        }
+    }
+    if !matched { return false }
+    let path_part = after
+    if (try after.find("?")) is .Ok(q) {
+        let qs = after[q + 1..after.len()]
+        if !qs.starts_with("name=") { return false }
+        let name_val = qs[5..qs.len()]
+        if name_val.is_empty() { return false }
+        for i in 0..name_val.len() {
+            let b = name_val.byte(i)
+            if !is_ascii_alnum(b) && b != '_' { return false }
+        }
+        path_part = after[0..q]
+    }
+    if !path_part.ends_with(".jpg") { return false }
+    let core = path_part[0..path_part.len() - 4]
+    if core.is_empty() { return false }
+    for i in 0..core.len() {
+        let b = core.byte(i)
+        if !is_id_char(b) && b != '/' { return false }
+    }
+    true
+}
+
+priv fn check_tweet_video_url(u: str) -> bool {
+    if !u.starts_with("https://video.twimg.com/") { return false }
+    let rest = u[24..u.len()]
+    let prefixes = ["amplify_video/", "ext_tw_video/", "tweet_video/"]
+    let after = ""
+    let matched = false
+    for p in prefixes {
+        if rest.starts_with(p) {
+            after = rest[p.len()..rest.len()]
+            matched = true
+            break
+        }
+    }
+    if !matched { return false }
+    let path_part = after
+    if (try after.find("?")) is .Ok(q) {
+        let qs = after[q + 1..after.len()]
+        if !qs.starts_with("tag=") { return false }
+        let tag_val = qs[4..qs.len()]
+        if tag_val.is_empty() { return false }
+        for i in 0..tag_val.len() {
+            let b = tag_val.byte(i)
+            if b < '0' || b > '9' { return false }
+        }
+        path_part = after[0..q]
+    }
+    if !path_part.ends_with(".mp4") { return false }
+    let core = path_part[0..path_part.len() - 4]
+    if core.is_empty() { return false }
+    for i in 0..core.len() {
+        let b = core.byte(i)
+        if !is_id_char(b) && b != '/' { return false }
+    }
+    true
+}
+
+priv fn read_limited(address: str, limit: u64, user_agent: str) -> Option<Vec<u8>> needs { http.Client } {
+    let req = http.ClientRequest.get(address)
+    if !user_agent.is_empty() {
+        let _ = try req.headers.set("User-Agent", user_agent)
+    }
+    let .Ok(resp) = try http.Client.open(req) else { return .None }
+    let (status, _headers, handle) = resp.into_parts()
+    if status != 200 {
+        let _ = try http.Client.close_body(move handle)
+        return .None
+    }
+    let out: Vec<u8> = []
+    loop {
+        let remain = limit + 1 - out.len()
+        if remain == 0 {
+            let _ = try http.Client.close_body(move handle)
+            return .None
+        }
+        match try http.Client.read_body(mut handle, remain) {
+            .Ok(chunk) => {
+                if chunk.data.is_empty() {
+                    let _ = try http.Client.close_body(move handle)
+                    break
+                }
+                let is_done = chunk.done
+                for b in chunk.data { out.push(b) }
+                if out.len() > limit {
+                    let _ = try http.Client.close_body(move handle)
+                    return .None
+                }
+                if is_done {
+                    let _ = try http.Client.close_body(move handle)
+                    break
+                }
+            }
+            .Err(_) => {
+                let _ = try http.Client.close_body(move handle)
+                return .None
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv fn head_content_type(address: str, user_agent: str) -> Option<str> needs { http.Client } {
+    let req = http.ClientRequest.head(address)
+    if !user_agent.is_empty() {
+        let _ = try req.headers.set("User-Agent", user_agent)
+    }
+    let .Ok(resp) = try http.Client.open(req) else { return .None }
+    let (status, headers, body) = resp.into_parts()
+    let ct: Option<str> = if status == 200 {
+        headers.get("content-type")
+    } else {
+        .None
+    }
+    let _ = try http.Client.close_body(move body)
+    ct
+}
+
+priv fn parse_tweet_info(data: [u8], id: str) -> Option<PlayerInfo> {
+    let cur = std.json.Cursor.new(data)
+    let tweet = cur.field("tweet") catch { _ => return .None }
+    let tid = tweet.field("id").as_str() catch { _ => return .None }
+    if tid != id { return .None }
+    let sensitive = (try { tweet.field("possibly_sensitive")?.as_bool()? }).ok() ?? false
+    if sensitive { return .None }
+    let author = tweet.field("author") catch { _ => return .None }
+    let .Ok(handle) = try { author.field("screen_name")?.as_str()? } else { return .None }
+    if handle.is_empty() { return .None }
+    let text = ((try { tweet.field("text")?.as_str()? }).ok() ?? "").trim()
+    let info = PlayerInfo {
+        title: text,
+        thumbnail_url: "",
+        author: "@${handle}",
+        video: "",
+        duration: .None,
+        cover: [],
+    }
+    if (try { tweet.field("media")?.field("all")? }) is .Ok(media_all) {
+        if (try media_all.index(0)) is .Ok(m) {
+            let mtype = (try { m.field("type")?.as_str()? }).ok() ?? ""
+            let murl = (try { m.field("url")?.as_str()? }).ok() ?? ""
+            if mtype == "photo" && check_tweet_image_url(murl) {
+                info.thumbnail_url = murl.replace("?name=orig", "?name=small")
+            }
+            if (mtype == "video" || mtype == "gif") && check_tweet_video_url(murl) {
+                info.video = murl
+                let dur = (try { m.field("duration")?.as_f64()? }).ok() ?? 0.0
+                let rounded = (dur + 0.5).to_i64()
+                if rounded > 0 { info.duration = .Some(rounded) }
+                let turl = (try { m.field("thumbnail_url")?.as_str()? }).ok() ?? ""
+                if check_tweet_image_url(turl) {
+                    info.thumbnail_url = turl
+                }
+            }
+        }
+    }
+    .Some(info)
+}
+
+priv fn fetch_preview(kind: str, id: str, user_agent: str) -> Option<PlayerInfo> needs { http.Client } {
+    let address = metadata_url(kind, id)
+    if address.is_empty() { return .None }
+    if kind == "imgur" {
+        let info = PlayerInfo {
+            title: "",
+            thumbnail_url: "",
+            author: "Imgur",
+            video: "",
+            duration: .None,
+            cover: [],
+        }
+        if read_limited(address, MAX_COVER_BYTES, user_agent) is .Some(img) {
+            if is_jpeg(img.view_of()) {
+                info.cover = img
+            }
+        }
+        let mp4_url = "https://i.imgur.com/${id}.mp4"
+        if head_content_type(mp4_url, user_agent) is .Some(ct) {
+            if ct.starts_with("video/mp4") {
+                info.video = mp4_url
+            }
+        }
+        if info.video.is_empty() && info.cover.is_empty() {
+            return .None
+        }
+        return .Some(info)
+    }
+    let .Some(data) = read_limited(address, MAX_META_BYTES, user_agent) else { return .None }
+    let meta = if kind == "x" {
+        let .Some(t) = parse_tweet_info(data.view_of(), id) else { return .None }
+        t
+    } else {
+        let cur = std.json.Cursor.new(data.view_of())
+        let title = (try { cur.field("title")?.as_str()? }).ok() ?? ""
+        let thumb = (try { cur.field("thumbnail_url")?.as_str()? }).ok() ?? ""
+        PlayerInfo {
+            title,
+            thumbnail_url: if is_allowed_cover_url(thumb) { thumb } else { "" },
+            author: "",
+            video: "",
+            duration: .None,
+            cover: [],
+        }
+    }
+    if !meta.thumbnail_url.is_empty() {
+        if read_limited(meta.thumbnail_url, MAX_COVER_BYTES, user_agent) is .Some(img) {
+            if is_jpeg(img.view_of()) {
+                meta.cover = img
+            }
+        }
+        meta.thumbnail_url = ""
+    }
+    .Some(meta)
+}
+
+priv fn load_preview(kind: str, id: str, user_agent: str) -> Option<PlayerInfo> needs { PreviewCache, http.Client, std.sys.Clock } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    if PreviewCache.get(kind, id, now_ms) is .Some(cached) {
+        return cached
+    }
+    let found = fetch_preview(kind, id, user_agent)
+    PreviewCache.put(kind, id, found.clone(), std.sys.Clock.wall().ns / 1_000_000)
+    found
+}
+
+priv fn preview_is_cached(kind: str, id: str) -> bool needs { PreviewCache, std.sys.Clock } {
+    PreviewCache.get(kind, id, std.sys.Clock.wall().ns / 1_000_000) is .Some(_)
+}
+
+/// Handles `GET /posts/player/{kind}/{mediaID}`.
+pub fn web.player_preview(v: web.Visitor, req: http.Request) -> http.Response
+    needs { web.Site, web.Limiters, sql.Db, PreviewCache, http.Client, std.sys.Clock }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(kind) = req.param(0) else { fail board.Failure.NotFound }
+    let .Some(id) = req.param(1) else { fail board.Failure.NotFound }
+    let settings = store.load_settings()?
+    if !settings.players || !markup.valid_player_id(kind, id) {
+        fail board.Failure.NotFound
+    }
+    if !preview_is_cached(kind, id) && !web.Limiters.allow_preview(v.actor.view_of()) { fail board.Failure.TooManyRequests }
+    let .Some(info) = load_preview(kind, id, web.Site.config().preview_user_agent) else { fail board.Failure.NotFound }
+    let body = std.json.encode<PlayerInfo>(info)
+    body.push("\n")
+    http.Response.text(200, move body)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "private, max-age=3600")
+}
+
+/// Handles `GET /posts/player/youtube/{mediaID}/cover`.
+pub fn web.youtube_cover(v: web.Visitor, req: http.Request) -> http.Response
+    needs { web.Site, web.Limiters, sql.Db, PreviewCache, http.Client, std.sys.Clock }
+    fails { sql.Error, board.Failure }
+{
+    let .Some(id) = req.param(0) else { fail board.Failure.NotFound }
+    let settings = store.load_settings()?
+    if !settings.rooms || !markup.valid_player_id("youtube", id) {
+        fail board.Failure.NotFound
+    }
+    if !preview_is_cached("youtube", id) && !web.Limiters.allow_cover(v.actor.view_of()) { fail board.Failure.TooManyRequests }
+    let .Some(info) = load_preview("youtube", id, web.Site.config().preview_user_agent) else { fail board.Failure.NotFound }
+    if info.cover.is_empty() {
+        fail board.Failure.NotFound
+    }
+    http.Response.bytes(200, move info.cover)
+        .with_content_type("image/jpeg")
+        .with_header("Cache-Control", COVER_CACHE_CONTROL)
+}
