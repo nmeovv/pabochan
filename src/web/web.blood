@@ -368,7 +368,7 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
     fails { sql.Error, board.Failure }
 {
     // Everything a page takes from the visitor is in the key, except the form, which `fill_form` completes.
-    let shared = v.staff is .None && req.query().len() == 0
+    let shared = v.staff is .None && (req.query().len() == 0 || is_page_query(req.query()))
     let key = if shared { cache_key_for(req) } else { "" }
     if key.is_empty() {
         return run_page_route(route_id, v, req)?
@@ -377,6 +377,10 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
     full_key.push(v.theme)
     full_key.push(if v.framed { "/framed/" } else { "/" })
     full_key.push(key)
+    if req.query().len() != 0 {
+        full_key.push("?")
+        full_key.push(std.text.from_utf8_slice(req.query()) catch { _ => fail board.Failure.NotFound })
+    }
     // The header and the home page show who watches now, which no store change announces.
     for r in pages.watched_cards() {
         full_key.push("/${r.id}.${r.viewers}.${r.playing_id}.${r.paused}")
@@ -427,6 +431,17 @@ priv fn run_page_route(route_id: u32, v: Visitor, req: http.Request) -> http.Res
         RELEASES => releases_page(v, req)?,
         _ => thread_page(v, req)?,
     }
+}
+
+/// `page=` and a short number, the only query that many visitors share.
+priv fn is_page_query(q: [u8]) -> bool {
+    let name: [u8] = "page="
+    if q.len() <= name.len() || q.len() > name.len() + 5 { return false }
+    for i in 0..q.len() {
+        let ok = if i < name.len() { q[i] == name[i] } else { q[i] >= '0' && q[i] <= '9' }
+        if !ok { return false }
+    }
+    true
 }
 
 priv fn cache_key_for(req: http.Request) -> str needs { std.sys.Clock } {
@@ -812,7 +827,7 @@ priv fn maybe_gzip(req: http.Request, move resp: http.Response) -> http.Response
     if !ae.contains("gzip") {
         return resp
     }
-    let compressed = std.compress.gzip.compress(resp.body.as_bytes())
+    let compressed = std.compress.gzip.compress_level(resp.body.as_bytes(), 1)
     let http.Response { status, content_type, headers, .. } = move resp
     http.Response { status, content_type, headers, body: .Bytes(move compressed) }
         .with_header("Content-Encoding", "gzip")
