@@ -477,6 +477,14 @@ priv fn handle_set_lang(req: http.Request, cfg: config.Config) -> http.Response 
     let raw_lang = field(pairs, "lang")
     let lang = if raw_lang == "ru" { "ru" } else { "en" }
     let back = field(pairs, "back")
+    if back.is_empty() {
+        // The language form does not name its page, but the browser does.
+        let from = req.header("referer") ?? ""
+        let host = req.header("host") ?? ""
+        for start in ["https://$host/", "http://$host/"] {
+            if from.starts_with(start) { back = from[start.len() - 1..from.len()].clone() }
+        }
+    }
     let loc = local_path(back)
     see_other(loc)
         .with_header("Set-Cookie", format_cookie(LANG_COOKIE, lang, LANG_LIFETIME_SECS, cfg.is_https()))

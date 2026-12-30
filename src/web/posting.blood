@@ -50,8 +50,7 @@ pub fn MultipartForm.get(f: MultipartForm, key: str) -> str {
 }
 
 pub fn MultipartForm.checked(f: MultipartForm, key: str) -> bool {
-    let v = f.get(key)
-    !v.is_empty() && v != "0"
+    f.get(key) == "1"
 }
 
 /// Extract and validate the boundary token from a Content-Type header value.
@@ -437,75 +436,6 @@ priv fn encode_poll_json(p: store.Poll) -> str {
     out
 }
 
-priv fn render_post_error(
-    b: store.Board,
-    thread_id: i64,
-    err_text: str,
-    name: str,
-    subject: str,
-    body: str,
-    sage: bool,
-    icon: str,
-    sticker: str,
-    video_url: str,
-    video_rotate: i64,
-    captcha_id: str,
-    form_ts: str,
-    lang: markup.Lang,
-) -> str {
-    let action = if thread_id == 0 {
-        let s = "/"
-        s.push(b.slug)
-        s.push("/")
-        s
-    } else {
-        let s = "/"
-        s.push(b.slug)
-        s.push("/")
-        std.text.push_i64(mut s, thread_id)
-        s
-    }
-    let out = "<!doctype html><html lang=\""
-    if lang is .Ru { out.push("ru") } else { out.push("en") }
-    out.push("\"><head><meta charset=\"utf-8\"><title>Post not sent</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><main id=\"content\"><section class=\"narrow\"><h1>Post not sent</h1><form method=\"post\" enctype=\"multipart/form-data\" action=\"")
-    out.push(markup.escape_html(action))
-    out.push("\"><p class=\"error\" role=\"alert\">")
-    out.push(markup.escape_html(err_text))
-    out.push("</p><input type=\"hidden\" name=\"form_ts\" value=\"")
-    out.push(markup.escape_html(form_ts))
-    out.push("\"><input type=\"hidden\" name=\"captcha_id\" value=\"")
-    out.push(markup.escape_html(captcha_id))
-    out.push("\"><input type=\"hidden\" name=\"icon\" value=\"")
-    out.push(markup.escape_html(icon))
-    out.push("\"><input type=\"hidden\" name=\"sticker\" value=\"")
-    out.push(markup.escape_html(sticker))
-    out.push("\"><label>Name <input name=\"name\" value=\"")
-    out.push(markup.escape_html(name))
-    out.push("\"></label>")
-    if thread_id == 0 {
-        out.push("<label>Subject <input name=\"subject\" value=\"")
-        out.push(markup.escape_html(subject))
-        out.push("\"></label>")
-    }
-    out.push("<label>Comment <textarea name=\"body\">")
-    out.push(markup.escape_html(body))
-    out.push("</textarea></label>")
-    if thread_id != 0 {
-        out.push("<label><input type=\"checkbox\" name=\"sage\" value=\"1\"")
-        if sage { out.push(" checked") }
-        out.push("> Sage</label>")
-    }
-    if !video_url.is_empty() {
-        out.push("<input type=\"text\" name=\"video_url\" value=\"")
-        out.push(markup.escape_html(video_url))
-        out.push("\"><input type=\"hidden\" name=\"video_rotate\" value=\"")
-        std.text.push_i64(mut out, video_rotate)
-        out.push("\">")
-    }
-    out.push("<button type=\"submit\">Post</button></form><p>Choose your files again.</p></section></main></body></html>")
-    out
-}
-
 priv fn reject_submit(
     v: Visitor,
     req: http.Request,
@@ -513,7 +443,7 @@ priv fn reject_submit(
     thread_id: i64,
     form: MultipartForm,
     move cause: board.Failure,
-) -> http.Response needs { Admission } fails { sql.Error, board.Failure } {
+) -> http.Response needs { Site, rooms.Service, Admission, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
     let (status, text) = explain(v.lang, cause)
     if status == 500 {
         fail cause
@@ -530,26 +460,25 @@ priv fn reject_submit(
         j.push("}")
         return json_response(status, j)
     }
-    let html = render_post_error(
-        b,
-        thread_id,
-        text,
-        form.get("name"),
-        form.get("subject"),
-        form.get("body"),
-        form.checked("sage"),
-        form.get("icon"),
-        form.get("sticker"),
-        form.get("video_url").trim(),
-        parse_opt_i64(form.get("video_rotate")),
-        captcha_id,
-        form_ts,
-        v.lang,
-    )
+    let settings = store.load_settings()?
+    let is_staff = posts.role_rank(board.role_on(v.staff, b.slug)) >= posts.role_rank(.Janitor)
+    let again = pages.make_form(b, thread_id, settings, 0, is_staff, captcha_id, form_ts)
+    again.error = text
+    again.name = form.get("name")
+    again.subject = form.get("subject")
+    again.body = form.get("body")
+    again.sage = form.checked("sage")
+    again.icon = form.get("icon")
+    again.sticker = form.get("sticker")
+    again.video_url = form.get("video_url").trim()
+    again.video_rotate = parse_opt_i64(form.get("video_rotate"))
+    let p = room_page_frame(v, settings, store.boards()?, pages.tr(v.lang, b.title), pages.tr(v.lang, b.description), b.accent, b.slug, false)
+    let html = pages.render_post_error(p, again)
     html_response(status, html)
 }
 
 priv fn find_board(v: Visitor, slug: str) -> store.Board needs { sql.Db } fails { sql.Error, board.Failure } {
+    if slug == rooms.SLUG && !store.load_settings()?.rooms { fail board.Failure.NotFound }
     let b = store.board_by_slug(slug)? ?? fail board.Failure.NotFound
     let role = board.role_on(v.staff, b.slug)
     if !posts.can_view_board(b, role) {
@@ -568,10 +497,7 @@ priv fn post_target(v: Visitor, req: http.Request) -> (markup.PostLink, store.Bo
 
 priv fn writable_post(v: Visitor, req: http.Request) -> markup.PostLink needs { sql.Db } fails { sql.Error, board.Failure } {
     let (link, b) = post_target(v, req)?
-    let role = board.role_on(v.staff, b.slug)
-    if !posts.can_post_board(b, role) {
-        fail .Forbidden
-    }
+    if !can_post_now(v, b, store.load_settings()?) { fail .Forbidden }
     store.check_ban(v.actor.view_of(), link.board)?
     link
 }
@@ -596,7 +522,8 @@ priv fn build_uploads(form: MultipartForm) -> Vec<posting.Upload> {
     }
     let link = form.get("video_url").trim()
     if !link.is_empty() {
-        let rotate = parse_opt_i64(form.get("video_rotate"))
+        let raw_rotate = form.get("video_rotate").trim()
+        let rotate = if raw_rotate.is_empty() { 0 } else { std.num.parse_i64(raw_rotate) ?? -1 }
         uploads.push(posting.Upload {
             name: "",
             spoiler: spoiler,
@@ -627,12 +554,12 @@ priv fn with_cookie(move res: http.Response, cookie: Option<str>) -> http.Respon
 }
 
 /// Handle POST /{board}/ (new thread) and POST /{board}/{thread} (reply).
-pub fn submit(v: Visitor, req: http.Request) -> http.Response needs { Site, identity.IdentityFfi, sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random } fails { sql.Error, board.Failure } {
+pub fn submit(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, identity.IdentityFfi, sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random, std.sys.Fs } fails { sql.Error, board.Failure } {
     let (known, cookie) = ensure_poster(v)?
     with_cookie(move submit_known(known, req)?, cookie)
 }
 
-priv fn submit_known(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random } fails { sql.Error, board.Failure } {
+priv fn submit_known(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, sql.Db, store.Changes, live.Hub, media.Library, UploadGate, Admission, std.sys.Random, std.sys.Fs } fails { sql.Error, board.Failure } {
     let slug = req.param(0) ?? fail board.Failure.NotFound
     let b = find_board(v, slug)?
     let thread_id: i64 = 0
@@ -864,30 +791,21 @@ pub fn vote_poll(v: Visitor, req: http.Request) -> http.Response needs { sql.Db,
 }
 
 /// Handle POST /posts/{id}/report.
-pub fn report(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, board.Failure } {
+pub fn report(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, sql.Db, std.sys.Random, std.sys.Fs } fails { sql.Error, board.Failure } {
     let (p, _b) = post_target(v, req)?
     store.check_ban(v.actor.view_of(), p.board)?
     let form = parse_urlencoded_form(req)?
     let reason = posts.normalize_line(form.get_cloned_str("reason") ?? "")
     store.report(p.post_id, v.actor.view_of(), reason)?
     if wants_json(req) {
-        let msg = if v.lang is .Ru { "Жалоба отправлена" } else { "Report sent" }
+        let msg = pages.tr(v.lang, "Report sent")
         let j = "{\"message\":"
         j.push(json_escape(msg))
         j.push("}")
         return json_response(200, j)
     }
-    let title = if v.lang is .Ru { "Жалоба" } else { "Report" }
-    let heading = if v.lang is .Ru { "Жалоба отправлена" } else { "Report sent" }
-    let text = if v.lang is .Ru { "Модераторы её рассмотрят." } else { "Moderators will review it." }
-    let body = "<!doctype html><html><head><meta charset=\"utf-8\"><title>"
-    body.push(title)
-    body.push("</title><link rel=\"stylesheet\" href=\"/static/app.css\"></head><body><main id=\"content\"><section class=\"narrow\"><h1>")
-    body.push(heading)
-    body.push("</h1><p>")
-    body.push(text)
-    body.push("</p><p class=\"links\"><a href=\"/\">Home</a></p></section></main></body></html>")
-    html_response(200, body)
+    let frame = room_page_frame(v, store.load_settings()?, store.boards()?, pages.tr(v.lang, "Report"), "", "", "", false)
+    pages.render_message_page(200, frame, "Report sent", "Moderators will review it.")
 }
 
 /// Handle POST /posts/{id}/delete.
