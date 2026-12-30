@@ -1,0 +1,10 @@
+Copied from HANDOFF.md, one run on another machine: a VM with 8 x86-64 cores and 8 GB
+18931 idle VmRSS: 45056 kB
+18931 /                        69264 req/s p50 0.39 p99 1.96 ms cpu 88 us/req bad -1
+18931 /b/                      12099 req/s p50 2.34 p99 9.12 ms cpu 569 us/req bad -1
+18931 /b/9500                  39377 req/s p50 0.70 p99 3.49 ms cpu 163 us/req bad -1
+18931 /k/1300                  13151 req/s p50 2.12 p99 8.84 ms cpu 519 us/req bad -1
+18931 /releases/               25197 req/s p50 1.22 p99 2.71 ms cpu 239 us/req bad -1
+18931 /b/?page=2               33846 req/s p50 0.80 p99 4.04 ms cpu 193 us/req bad -1
+18931 /static/app.css          16383 req/s p50 1.73 p99 6.70 ms cpu 416 us/req bad -1
+18931 after VmHWM: 209920 kB VmRSS: 181248 kB

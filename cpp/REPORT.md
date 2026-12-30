@@ -47,6 +47,25 @@ Compressed page size in bytes:
 - 648 parallel answers with different cookies were all correct, and every captcha was unique. A data change clears the cache.
 - Not checked: the change of the Korean date at midnight, which moves the calendar's status.
 
+## Blood, from the handoff
+
+`HANDOFF.md` has one run of a full rewrite in Blood 0.0.26, on a VM with 8 x86-64 cores. Its code is not published and it was not measured again here. Requests per second from two machines cannot be compared directly, so each version is divided by Go on its own machine. The C++ setup is the one closest to Blood: gzip 1 and whole pages cached, one run.
+
+| Page | C++ / Go | Blood / Go | Blood for any x86-64 / Go | Go there, req/s | Blood there, req/s | Go there, CPU us/req | Blood there, CPU us/req |
+|---|---|---|---|---|---|---|---|
+| `/` | 1.77× | 1.34× | 1.32× | 69,264 | 92,942 | 88 | 47 |
+| `/b/` | 1.52× | 2.04× | 1.48× | 12,099 | 24,689 | 569 | 286 |
+| `/b/9500` | 2.10× | 2.03× | not measured | 39,377 | 80,132 | 163 | 65 |
+| `/k/1300` | 1.08× | 1.92× | 1.04× | 13,151 | 25,309 | 519 | 271 |
+| `/releases/` | 2.73× | 3.00× | 2.96× | 25,197 | 75,519 | 239 | 70 |
+| `/b/?page=2` | 1.85× | 2.12× | not measured | 33,846 | 71,878 | 193 | 77 |
+| `/static/app.css` | 1.75× | 2.52× | not measured | 16,383 | 41,297 | 416 | 163 |
+
+- The main Blood build uses AVX2 (x86-64-v3). The build for any x86-64 is about level with C++ on `/b/` and `/k/1300`.
+- The processor, the core count and possibly the gzip library differ, so this does not show which language is faster.
+- Memory at the start and after the load: Blood 20 and 182 MB, Go there 44 and 177 MB. Program size: Blood 7.0 MB, Go there 18.8 MB.
+- The handoff does not say how many Blood requests failed.
+
 ## All runs
 
 ### go

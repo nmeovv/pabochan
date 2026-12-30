@@ -6,5 +6,28 @@
     "Caching whole pages in C++ helped only the release calendar, which became about 1.8 times faster than in this chart.",
     "The C++ version only shows pages. It has no posting, uploads, Telegram or background jobs, so it is not a replacement for Go yet."
   ],
-  "footer": "Middle result of three runs, 30 December 2026, Apple M3 Pro, 32 connections. Go 1.27.5 with its default compression; C++20 with userver 3.3, gzip level 3."
+  "footer": "First chart: middle result of three runs, 30 December 2026, Apple M3 Pro, 32 connections, Go 1.27.5 with its default compression, C++20 with userver 3.3 at gzip level 3. Second chart: C++ at gzip level 1, one run on the same Mac. Blood 0.0.26 numbers are from the handoff, one run on an 8-core x86 VM, not measured again.",
+  "relative": {
+    "title": "Adding Blood: speed compared with Go",
+    "small": "both with the lightest compression and whole pages cached",
+    "series": [
+      {
+        "name": "C++",
+        "color": "--series-2",
+        "dir": "results/whole-page",
+        "variant": "whole1"
+      },
+      {
+        "name": "Blood",
+        "color": "--series-3",
+        "dir": "results/handoff",
+        "variant": "blood"
+      }
+    ],
+    "notes": [
+      "Blood ran on another computer, so each bar is compared with Go on the same computer. Small differences between C++ and Blood mean little: each is one run.",
+      "Blood was built for newer x86 processors (AVX2). Built for any x86 processor, it was 1.5× Go on the board and 1.0× on the very long thread, about the same as C++ here.",
+      "Memory after the load: 182 MB for Blood and 177 MB for Go on that computer. Here it was 114 MB for this C++ setup and 151 MB for Go."
+    ]
+  }
 }

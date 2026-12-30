@@ -1,0 +1,10 @@
+Copied from HANDOFF.md, one run on the same VM as go-1.txt. Blood 0.0.26, x86-64-v3 (AVX2), gzip 1, whole pages cached
+18932 idle VmRSS: 20480 kB
+18932 /                        92942 req/s p50 0.32 p99 0.79 ms cpu 47 us/req bad -1
+18932 /b/                      24689 req/s p50 1.12 p99 4.20 ms cpu 286 us/req bad -1
+18932 /b/9500                  80132 req/s p50 0.37 p99 0.96 ms cpu 65 us/req bad -1
+18932 /k/1300                  25309 req/s p50 1.12 p99 3.63 ms cpu 271 us/req bad -1
+18932 /releases/               75519 req/s p50 0.39 p99 1.03 ms cpu 70 us/req bad -1
+18932 /b/?page=2               71878 req/s p50 0.41 p99 1.11 ms cpu 77 us/req bad -1
+18932 /static/app.css          41297 req/s p50 0.67 p99 2.98 ms cpu 163 us/req bad -1
+18932 after VmRSS: 186368 kB
