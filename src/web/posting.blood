@@ -178,7 +178,7 @@ priv fn extended_value(raw: str) -> Option<str> {
     if parts.len() < 3 { return .None }
     if !std.text.eq_ignore_ascii_case(parts[0], "utf-8") && !std.text.eq_ignore_ascii_case(parts[0], "us-ascii") { return .None }
     let text = raw[parts[0].len() + parts[1].len() + 2..raw.len()]
-    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(text).view_of()) catch { _ => return .None }
+    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(text).view_of()) ?? return .None
     .Some(std.text.from_utf8_lossy(bytes.view_of()))
 }
 
@@ -303,7 +303,7 @@ priv fn parse_id(raw: str) -> i64 fails { board.Failure } {
 }
 
 priv fn parse_opt_i64(raw: str) -> i64 {
-    std.num.parse_i64(raw.trim()) catch { _ => 0 }
+    std.num.parse_i64(raw.trim()) ?? 0
 }
 
 priv fn parse_urlencoded_form(req: http.Request) -> std.SecureMap<str, str> needs { std.sys.Random } fails { board.Failure } {
@@ -519,7 +519,7 @@ priv fn reject_submit(
         fail cause
     }
     let captcha_id = Admission.challenge(v, b, thread_id == 0)?
-    let form_ts = Admission.stamp_after_error(form.get("form_ts"))
+    let form_ts = Admission.stamp_after_error(form.get("form_ts"))?
     if wants_json(req) {
         let j = "{\"error\":"
         j.push(json_escape(text))
@@ -669,9 +669,9 @@ priv fn submit_known(v: Visitor, req: http.Request) -> http.Response needs { sql
             fail e
         },
     }
-    let hp_res = try { Admission.check_honeypot(form.get("website"))? }
-    if hp_res is .Err(e) {
-        return reject_submit(v, req, b, thread_id, form, e)?
+    Admission.check_honeypot(form.get("website")) catch {
+        board.Failure.Invalid(msg) => return reject_submit(v, req, b, thread_id, form, .Invalid(msg))?,
+        e => fail e,
     }
 
     if thread_id != 0 {
@@ -738,7 +738,7 @@ priv fn submit_known(v: Visitor, req: http.Request) -> http.Response needs { sql
         match name_res {
             .Ok(parts) => {
                 n.author = parts.name
-                n.tripcode = Admission.tripcode(parts.password)
+                n.tripcode = Admission.tripcode(parts.password)?
             },
             .Err(e) => return reject_submit(v, req, b, thread_id, form, e)?,
         }
@@ -891,7 +891,7 @@ pub fn report(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, st
 }
 
 /// Handle POST /posts/{id}/delete.
-pub fn delete_own(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+pub fn delete_own(v: Visitor, req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let (p, _b) = post_target(v, req)?
     let poster = v.poster ?? fail .Invalid("This is not your post, or your cookie has changed.")
     let removed = posting.delete_own(p.post_id, poster.view_of())?

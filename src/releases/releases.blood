@@ -182,7 +182,7 @@ pub fn url_decode(s: str) -> str {
             i += 1
         }
     }
-    out.to_str() catch { _ => s.clone() }
+    out.to_str() ?? s.clone()
 }
 
 priv fn hex_val(b: u8) -> Option<u8> {
@@ -282,9 +282,9 @@ pub fn format_ymd(y: i64, m: i64, d: i64) -> str {
 pub fn parse_ymd(s: str) -> Option<(i64, i64, i64)> {
     if s.len() < 10 || s.byte(4) != '-' || s.byte(7) != '-' { return .None }
     if !s.is_char_boundary(4) || !s.is_char_boundary(5) || !s.is_char_boundary(7) || !s.is_char_boundary(8) || !s.is_char_boundary(10) { return .None }
-    let y = std.num.parse_i64(s[0..4]) catch { _ => return .None }
-    let m = std.num.parse_i64(s[5..7]) catch { _ => return .None }
-    let d = std.num.parse_i64(s[8..10]) catch { _ => return .None }
+    let y = std.num.parse_i64(s[0..4]) ?? return .None
+    let m = std.num.parse_i64(s[5..7]) ?? return .None
+    let d = std.num.parse_i64(s[8..10]) ?? return .None
     if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
     .Some((y, m, d))
 }
@@ -353,12 +353,15 @@ pub fn check(src: SourceConfig) needs { Service, store.Changes, sql.Db, http.Cli
     if (try store.finish_release_check(err_msg)) is .Err(e) {
         std.sys.Stdio.eprintln("releases: finish check: $e")
     }
-    if (try store.load_settings()) is .Ok(settings) {
-        if settings.release_covers {
-            if (try sync_covers(src)) is .Err(e) {
-                std.sys.Stdio.eprintln("releases: covers: ${e.msg}")
+    match try store.load_settings() {
+        .Ok(settings) => {
+            if settings.release_covers {
+                if (try sync_covers(src)) is .Err(e) {
+                    std.sys.Stdio.eprintln("releases: covers: ${e.msg}")
+                }
             }
-        }
+        },
+        .Err(e) => std.sys.Stdio.eprintln("releases: settings: $e"),
     }
     if !err_msg.is_empty() {
         std.sys.Stdio.eprintln("releases: $err_msg")
@@ -510,18 +513,21 @@ priv fn sort_unique_i64(mut xs: Vec<i64>) -> Vec<i64> {
 pub fn run(src: SourceConfig, token: std.tasks.CancelToken) needs { Service, store.Changes, sql.Db, http.Client, media.Library, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let check_now = true
     while !token.is_cancelled() {
-        if (try store.load_settings()) is .Ok(settings) {
-            if settings.releases {
-                match (try store.release_status()) {
-                    .Ok(status) => {
-                        let now_epoch = std.sys.Clock.wall().ns / 1_000_000_000
-                        if check_now || due(status, settings.release_hours, now_epoch) {
-                            check(src)
-                        }
-                    },
-                    .Err(e) => std.sys.Stdio.eprintln("releases: $e"),
+        match try store.load_settings() {
+            .Ok(settings) => {
+                if settings.releases {
+                    match (try store.release_status()) {
+                        .Ok(status) => {
+                            let now_epoch = std.sys.Clock.wall().ns / 1_000_000_000
+                            if check_now || due(status, settings.release_hours, now_epoch) {
+                                check(src)
+                            }
+                        },
+                        .Err(e) => std.sys.Stdio.eprintln("releases: $e"),
+                    }
                 }
-            }
+            },
+            .Err(e) => std.sys.Stdio.eprintln("releases: settings: $e"),
         }
         // Sleep in short slices so refresh() and cancellation respond quickly.
         let waited_ns: u64 = 0

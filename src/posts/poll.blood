@@ -1,4 +1,4 @@
-/// Poll directive parser and vote percentage rounding.
+/// Poll directive parser.
 namespace posts
 
 pub const MIN_POLL_OPTIONS: u64 = 2
@@ -15,13 +15,6 @@ pub struct Poll {
 pub struct ParsedPoll {
     pub body: str
     pub poll: Option<Poll>
-}
-
-pub fn poll_percent(votes: i64, total: i64) -> i64 {
-    if total <= 0 || votes <= 0 {
-        return 0
-    }
-    (votes * 100 + total / 2) / total
 }
 
 priv fn is_ascii_poll_prefix(s: str) -> bool {

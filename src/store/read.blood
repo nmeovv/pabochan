@@ -411,7 +411,7 @@ priv fn parse_rolls(raw: str) -> Vec<i32> {
     for p in parts {
         let trimmed = p.trim()
         if !trimmed.is_empty() {
-            let n = std.num.parse_i64(trimmed) catch { _ => 0 }
+            let n = std.num.parse_i64(trimmed) ?? 0
             out.push(n.to_i32())
         }
     }

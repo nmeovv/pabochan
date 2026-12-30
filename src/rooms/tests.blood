@@ -2,74 +2,80 @@
 namespace rooms
 
 test "parse_video accepts and rejects the known forms" {
-    let good = "{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"P1DT1H3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}"
-    let gb = std.bytes.of_str(good)
-    let v = parse_video(gb.view_of(), "aaaaaaaaaaa")?
-    assert v.video == "aaaaaaaaaaa"
-    assert v.title == "A song"
-    assert v.seconds == 90_200
+    provide { std.sys.Host } {
+        let good = "{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"P1DT1H3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}"
+        let gb = std.bytes.of_str(good)
+        let v = parse_video(gb.view_of(), "aaaaaaaaaaa")?
+        assert v.video == "aaaaaaaaaaa"
+        assert v.title == "A song"
+        assert v.seconds == 90_200
 
-    let unlisted = "{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"P1DT1H3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"unlisted\"}}]}"
-    let ub = std.bytes.of_str(unlisted)
-    let uv = parse_video(ub.view_of(), "aaaaaaaaaaa")?
-    assert uv.seconds == 90_200
+        let unlisted = "{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"P1DT1H3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"unlisted\"}}]}"
+        let ub = std.bytes.of_str(unlisted)
+        let uv = parse_video(ub.view_of(), "aaaaaaaaaaa")?
+        assert uv.seconds == 90_200
 
-    let missing = std.bytes.of_str("{\"items\":[]}")
-    assert (try parse_video(missing.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let missing = std.bytes.of_str("{\"items\":[]}")
+        assert (try parse_video(missing.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
 
-    let priv_v = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"private\"}}]}")
-    assert (try parse_video(priv_v.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let priv_v = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"private\"}}]}")
+        assert (try parse_video(priv_v.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
 
-    let no_embed = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":false,\"privacyStatus\":\"public\"}}]}")
-    assert (try parse_video(no_embed.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let no_embed = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":false,\"privacyStatus\":\"public\"}}]}")
+        assert (try parse_video(no_embed.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
 
-    let age = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"ytAgeRestricted\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}")
-    assert (try parse_video(age.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let age = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\",\"contentRating\":{\"ytRating\":\"ytAgeRestricted\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}")
+        assert (try parse_video(age.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
 
-    let live = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"live\"},\"contentDetails\":{\"duration\":\"P0D\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}")
-    assert (try parse_video(live.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let live = std.bytes.of_str("{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\" A  song \",\"liveBroadcastContent\":\"live\"},\"contentDetails\":{\"duration\":\"P0D\",\"contentRating\":{\"ytRating\":\"\"}},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}")
+        assert (try parse_video(live.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
 
-    let broken = std.bytes.of_str("<html>")
-    assert (try parse_video(broken.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+        let broken = std.bytes.of_str("<html>")
+        assert (try parse_video(broken.view_of(), "aaaaaaaaaaa")) is .Err(board.Failure.Invalid(_))
+    }
 }
 
 test "parse_search accepts and rejects the known forms" {
-    let data = std.bytes.of_str("{\"items\":[{\"id\":{\"videoId\":\"aaaaaaaaaaa\"},\"snippet\":{\"title\":\"Rock &amp; &#39;Roll&#39;\",\"channelTitle\":\"SMTOWN\"}},{\"id\":{\"videoId\":\"bad\"},\"snippet\":{\"title\":\"Ignored\"}},{\"id\":{\"videoId\":\"bbbbbbbbbbb\"},\"snippet\":{\"title\":\"  Second  video \",\"channelTitle\":\"HYBE &amp; Co\"}}]}")
-    let got = parse_search(data.view_of())?
-    assert got.len() == 2
-    assert got[0].video == "aaaaaaaaaaa"
-    assert got[0].title == "Rock & 'Roll'"
-    assert got[0].channel == "SMTOWN"
-    assert got[1].video == "bbbbbbbbbbb"
-    assert got[1].title == "Second video"
-    assert got[1].channel == "HYBE & Co"
+    provide { std.sys.Host } {
+        let data = std.bytes.of_str("{\"items\":[{\"id\":{\"videoId\":\"aaaaaaaaaaa\"},\"snippet\":{\"title\":\"Rock &amp; &#39;Roll&#39;\",\"channelTitle\":\"SMTOWN\"}},{\"id\":{\"videoId\":\"bad\"},\"snippet\":{\"title\":\"Ignored\"}},{\"id\":{\"videoId\":\"bbbbbbbbbbb\"},\"snippet\":{\"title\":\"  Second  video \",\"channelTitle\":\"HYBE &amp; Co\"}}]}")
+        let got = parse_search(data.view_of())?
+        assert got.len() == 2
+        assert got[0].video == "aaaaaaaaaaa"
+        assert got[0].title == "Rock & 'Roll'"
+        assert got[0].channel == "SMTOWN"
+        assert got[1].video == "bbbbbbbbbbb"
+        assert got[1].title == "Second video"
+        assert got[1].channel == "HYBE & Co"
 
-    let broken = std.bytes.of_str("<html>")
-    assert (try parse_search(broken.view_of())) is .Err(board.Failure.Invalid(_))
+        let broken = std.bytes.of_str("<html>")
+        assert (try parse_search(broken.view_of())) is .Err(board.Failure.Invalid(_))
+    }
 }
 
 test "parse_playlist_page and parse_videos read API answers" {
-    let pdata = std.bytes.of_str("{\"nextPageToken\":\"page2\",\"items\":[{\"contentDetails\":{\"videoId\":\"aaaaaaaaaaa\"}},{\"contentDetails\":{\"videoId\":\"bad\"}},{\"contentDetails\":{\"videoId\":\"bbbbbbbbbbb\"}}]}")
-    let page = parse_playlist_page(pdata.view_of())?
-    assert page.next_token == "page2"
-    assert page.ids.len() == 2
-    assert page.ids[0] == "aaaaaaaaaaa"
-    assert page.ids[1] == "bbbbbbbbbbb"
+    provide { std.sys.Host } {
+        let pdata = std.bytes.of_str("{\"nextPageToken\":\"page2\",\"items\":[{\"contentDetails\":{\"videoId\":\"aaaaaaaaaaa\"}},{\"contentDetails\":{\"videoId\":\"bad\"}},{\"contentDetails\":{\"videoId\":\"bbbbbbbbbbb\"}}]}")
+        let page = parse_playlist_page(pdata.view_of())?
+        assert page.next_token == "page2"
+        assert page.ids.len() == 2
+        assert page.ids[0] == "aaaaaaaaaaa"
+        assert page.ids[1] == "bbbbbbbbbbb"
 
-    let vdata = std.bytes.of_str("{\"items\":[{\"id\":\"bbbbbbbbbbb\",\"snippet\":{\"title\":\"Second\",\"channelTitle\":\"HYBE\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M\"},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}},{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\"First\",\"channelTitle\":\"SMTOWN\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT2M10S\"},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}},{\"id\":\"ccccccccccc\",\"snippet\":{\"title\":\"Blocked\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT1M\"},\"status\":{\"embeddable\":false,\"privacyStatus\":\"public\"}}]}")
-    let got = parse_videos(vdata.view_of(), ["aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"])?
-    assert got.len() == 2
-    assert got[0].video == "aaaaaaaaaaa"
-    assert got[0].seconds == 130
-    assert got[0].channel == "SMTOWN"
-    assert got[1].video == "bbbbbbbbbbb"
-    assert got[1].seconds == 180
-    assert got[1].channel == "HYBE"
+        let vdata = std.bytes.of_str("{\"items\":[{\"id\":\"bbbbbbbbbbb\",\"snippet\":{\"title\":\"Second\",\"channelTitle\":\"HYBE\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M\"},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}},{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\"First\",\"channelTitle\":\"SMTOWN\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT2M10S\"},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}},{\"id\":\"ccccccccccc\",\"snippet\":{\"title\":\"Blocked\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT1M\"},\"status\":{\"embeddable\":false,\"privacyStatus\":\"public\"}}]}")
+        let got = parse_videos(vdata.view_of(), ["aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"])?
+        assert got.len() == 2
+        assert got[0].video == "aaaaaaaaaaa"
+        assert got[0].seconds == 130
+        assert got[0].channel == "SMTOWN"
+        assert got[1].video == "bbbbbbbbbbb"
+        assert got[1].seconds == 180
+        assert got[1].channel == "HYBE"
 
-    let q = std.bytes.of_str("{\"error\":{\"errors\":[{\"reason\":\"quotaExceeded\"}]}}")
-    assert youtube_error_reason(q.view_of()) == "quotaExceeded"
-    let priv_r = std.bytes.of_str("{\"error\":{\"errors\":[{\"reason\":\"playlistItemsNotAccessible\"}]}}")
-    assert youtube_error_reason(priv_r.view_of()) == "playlistItemsNotAccessible"
+        let q = std.bytes.of_str("{\"error\":{\"errors\":[{\"reason\":\"quotaExceeded\"}]}}")
+        assert youtube_error_reason(q.view_of()) == "quotaExceeded"
+        let priv_r = std.bytes.of_str("{\"error\":{\"errors\":[{\"reason\":\"playlistItemsNotAccessible\"}]}}")
+        assert youtube_error_reason(priv_r.view_of()) == "playlistItemsNotAccessible"
+    }
 }
 
 test "playlist_id and video_id handle YouTube URLs" {
@@ -87,7 +93,12 @@ test "playlist_id and video_id handle YouTube URLs" {
 
 test "yt_video, yt_search, yt_playlist use X-Goog-Api-Key header and keep key out of URL" {
     let secret = "FAKE-KEY-NEVER-IN-URL"
-    let cfg = youtube_config_with_base(secret, "http://127.0.0.1:9999")
+    let cfg = YouTubeConfig {
+        key: secret.clone(),
+        videos_url: "http://127.0.0.1:9999/youtube/v3/videos",
+        search_url: "http://127.0.0.1:9999/youtube/v3/search",
+        playlist_items_url: "http://127.0.0.1:9999/youtube/v3/playlistItems",
+    }
     let video_json = "{\"items\":[{\"id\":\"aaaaaaaaaaa\",\"snippet\":{\"title\":\"Test Song\",\"channelTitle\":\"Chan\",\"liveBroadcastContent\":\"none\"},\"contentDetails\":{\"duration\":\"PT3M20S\"},\"status\":{\"embeddable\":true,\"privacyStatus\":\"public\"}}]}"
     let search_json = "{\"items\":[{\"id\":{\"videoId\":\"aaaaaaaaaaa\"},\"snippet\":{\"title\":\"Test Song\",\"channelTitle\":\"Chan\"}}]}"
     let playlist_json = "{\"nextPageToken\":\"\",\"items\":[{\"contentDetails\":{\"videoId\":\"aaaaaaaaaaa\"}}]}"

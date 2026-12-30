@@ -69,7 +69,7 @@ priv fn rr_checked(pairs: [(str, str)], key: str) -> bool {
 priv fn rr_i64(pairs: [(str, str)], key: str) -> i64 {
     let v = field(pairs, key)
     if v.is_empty() { return 0 }
-    std.num.parse_i64(v) catch { _ => 0 }
+    std.num.parse_i64(v) ?? 0
 }
 
 priv fn rr_all_values(pairs: [(str, str)], key: str) -> Vec<str> {
@@ -145,7 +145,7 @@ pub fn search_youtube(v: Visitor, req: http.Request) -> http.Response needs { Si
         buf.push_byte('}')
     }
     buf.push_str("]}")
-    let body = buf.to_str() catch { _ => "{\"items\":[]}" }
+    let body = buf.into_str_lossy()
     let r = json_response(200, body)
     r.with_header("Cache-Control", "private, max-age=300")
 }
@@ -263,9 +263,9 @@ priv fn blank_room_form(v: Visitor, b: store.Board, id: i64, settings: store.Set
     }
 }
 
-priv fn new_room_form(v: Visitor, b: store.Board, id: i64, settings: store.Settings) -> RoomForm needs { Admission } fails { sql.Error } {
+priv fn new_room_form(v: Visitor, b: store.Board, id: i64, settings: store.Settings) -> RoomForm needs { Admission } fails { sql.Error, board.Failure } {
     let captcha_id = Admission.challenge(v, b, id == 0)?
-    blank_room_form(v, b, id, settings, captcha_id, Admission.stamp_after_error(""))
+    blank_room_form(v, b, id, settings, captcha_id, Admission.stamp_after_error("")?)
 }
 
 /// POST /rooms/
@@ -380,7 +380,7 @@ priv fn prepare_video(v: Visitor, b: store.Board, id: i64, f: MultipartForm, set
     if settings.names {
         let parts = posts.split_name(f.get("name"))?
         post.author = parts.name
-        post.tripcode = Admission.tripcode(parts.password)
+        post.tripcode = Admission.tripcode(parts.password)?
     }
     VideoRequest { post, options, playlist, video }
 }
@@ -420,7 +420,7 @@ priv fn reject_video(v: Visitor, req: http.Request, b: store.Board, id: i64, f: 
     let (status, text) = explain(v.lang, cause)
     if status == 500 { fail cause }
     let captcha_id = Admission.challenge(v, b, id == 0)?
-    let stamp = Admission.stamp_after_error(f.get("form_ts"))
+    let stamp = Admission.stamp_after_error(f.get("form_ts"))?
     if wants_json(req) {
         return json_response(status, "{\"error\":${json_escape(text)},\"captcha\":${json_escape(captcha_id)},\"form_ts\":${json_escape(stamp)}}")
     }
@@ -821,7 +821,7 @@ priv fn push_room_form_start(mut out: str, f: RoomForm) {
 pub fn room_page(v: Visitor, req: http.Request) -> http.Response needs { live.HubControl, Site, rooms.Service, live.Hub, Admission, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
     let settings = store.load_settings()?
     let pairs = query(req)
-    let id = std.num.parse_i64(req.param(1) ?? "") catch { _ => 0 }
+    let id = std.num.parse_i64(req.param(1) ?? "") ?? 0
     if !settings.rooms || id < 1 || !field(pairs, "post").is_empty() || !field(pairs, "page").is_empty() {
         return thread_page(v, req)?
     }
@@ -858,8 +858,8 @@ pub fn room_page(v: Visitor, req: http.Request) -> http.Response needs { live.Hu
 /// The thread page knows nothing about rooms, so the played videos go in after its first links.
 priv fn with_history(move page: http.Response, history: str) -> http.Response {
     let body = match page.body { .Text(s) => s.clone(), _ => return page }
-    let count = body.find("<span class=\"count\">") catch { _ => return page }
-    let end = body.find_from("</nav>", count) catch { _ => return page }
+    let count = body.find("<span class=\"count\">") ?? return page
+    let end = body.find_from("</nav>", count) ?? return page
     let at = end + 6
     page.body = .Text("${body[0..at]}$history${body[at..body.len()]}")
     page

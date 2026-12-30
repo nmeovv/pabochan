@@ -34,7 +34,7 @@ test "hostile text does not trap the parsers" {
         }
         let ctx = markup.RenderContext { thread_id: 1, board: "k", rolls: [], links: Map.new(), lang: .En }
         let _ = markup.render_html(s, ctx)
-        let _ = markup.excerpt(s, 9)
+        assert rune_count(markup.excerpt(s, 9)) <= 10
         let _ = markup.media_preview(s)
         let _ = search_snippet("${s}${s}${s}${s}${s}${s}", s)
         let _ = parse_pairs(s)

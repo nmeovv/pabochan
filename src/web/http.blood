@@ -15,7 +15,7 @@ pub fn form(req: http.Request) -> Vec<(str, str)> fails { board.Failure } {
 
 /// The fields of the address after `?`.
 pub fn query(req: http.Request) -> Vec<(str, str)> {
-    http.Form.parse(std.text.from_utf8_slice(req.query()) catch { _ => "" })
+    http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
 }
 
 /// The first value named `key`, or an empty text as in a form that lacks it.

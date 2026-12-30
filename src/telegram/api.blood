@@ -202,7 +202,7 @@ priv fn parse_answer(status: u16, body: [u8], token: str) -> str fails { Error }
         let c = std.json.Cursor.new(body)
         if c.bool_or("ok", false)? {
             match c.get_field("result")? {
-                .Some(r) => Option<str>.Some(std.text.from_utf8_slice(r.raw()?) catch { _ => "null" }),
+                .Some(r) => Option<str>.Some(std.text.from_utf8_lossy(r.raw()?)),
                 .None => Option<str>.Some("null"),
             }
         } else {

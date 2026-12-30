@@ -243,19 +243,19 @@ fn not_found(base: Page) -> http.Response {
 
 fn parse_i64_opt(s: str) -> Option<i64> {
     if s.is_empty() { return .None }
-    let v = std.num.parse_i64(s) catch { _ => return .None }
+    let v = std.num.parse_i64(s) ?? return .None
     .Some(v)
 }
 
 fn query_str(req: http.Request) -> str {
-    std.text.from_utf8_slice(req.query()) catch { _ => "" }
+    std.text.from_utf8_slice(req.query()) ?? ""
 }
 
 fn parse_pairs(raw: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for part in raw.split("&") {
         if part.is_empty() || part.contains(";") || !markup.valid_percent_escapes(part) { continue }
-        let eq = part.find("=") catch { _ => part.len() }
+        let eq = part.find("=") ?? part.len()
         let .Some(key) = markup.unescape_component(part[0..eq], true) else { continue }
         // Text that is not UTF-8 stays present and wrong: every reader refuses a zero byte.
         let value = if eq == part.len() { "" } else { markup.unescape_component(part[eq + 1..part.len()], true) ?? "\0" }

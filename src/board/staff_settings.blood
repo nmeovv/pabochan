@@ -96,7 +96,7 @@ priv fn parse_form_int(raw: str) -> i64 {
     if trimmed.is_empty() {
         return -1
     }
-    std.num.parse_i64(trimmed) catch { _ => -1 }
+    std.num.parse_i64(trimmed) ?? -1
 }
 
 /// Fills every field of `store.Settings` from form values named like their JSON keys.
@@ -170,9 +170,9 @@ pub fn validate_settings(s: store.Settings) fails { Failure } {
 }
 
 /// Lists what differs from `old`, sorted by key, by diffing the JSON object fields.
-pub fn settings_changes(old: store.Settings, next: store.Settings) -> str {
-    let before = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(old))) catch { _ => Map.new() }
-    let after = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(next))) catch { _ => Map.new() }
+pub fn settings_changes(old: store.Settings, next: store.Settings) -> str fails { std.json.Bad } {
+    let before = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(old)))?
+    let after = std.json.decode<Map<str, str>>(raw_object_values(std.json.encode(next)))?
     let out: Vec<str> = []
     after.for_each { k, v =>
         let prev = before.lookup(k) ?? ""

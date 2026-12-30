@@ -184,19 +184,19 @@ pub fn chat_reactions(chat_id: i64, message_id: i64, actor: [u8], counts: [(str,
     }
 }
 
-pub fn delete_own(post_id: i64, poster: [u8]) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+pub fn delete_own(post_id: i64, poster: [u8]) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let removed = store.delete_own(post_id, poster)?
     announce(removed.view_of())
     removed
 }
 
-pub fn moderate(by: Option<board.Staff>, post_id: i64, v: store.Verdict) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+pub fn moderate(by: Option<board.Staff>, post_id: i64, v: store.Verdict) -> Vec<store.Removed> needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let removed = store.moderate(by, post_id, v)?
     announce(removed.view_of())
     removed
 }
 
-pub fn update_thread_op(by: Option<board.Staff>, slug: str, thread_id: i64, raw_subject: str, raw_body: str, upload: Option<Upload>, body_bytes: [u8], remove_files: bool) needs { sql.Db, store.Changes, media.Library, std.sys.Random } fails { sql.Error, board.Failure } {
+pub fn update_thread_op(by: Option<board.Staff>, slug: str, thread_id: i64, raw_subject: str, raw_body: str, upload: Option<Upload>, body_bytes: [u8], remove_files: bool) needs { sql.Db, store.Changes, media.Library, std.sys.Random, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let subject = posts.normalize_line(raw_subject)
     let body = posts.normalize_body(raw_body)
     let att: Option<store.Attachment> = .None
@@ -207,7 +207,7 @@ pub fn update_thread_op(by: Option<board.Staff>, slug: str, thread_id: i64, raw_
     }
     store.update_thread_op(by, slug, thread_id, subject, body, att, remove_files)?
     if had_upload || remove_files {
-        store.drop_unused_files() catch { _ => () }
+        drop_unused_files()
     }
 }
 
@@ -277,9 +277,22 @@ priv fn save_file(u: Upload, body: [u8], from_telegram: bool, until: u64) -> (i6
     }
 }
 
-priv fn announce(removed: [store.Removed]) needs { sql.Db, live.Hub, media.Library } {
+priv fn log_unused(why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"ERROR\",\"msg\":\"drop unused files\",\"err\":${std.json.encode(why)}}")
+}
+
+/// The posts are gone already, so a failure here only leaves files for the scheduled upkeep.
+priv fn drop_unused_files() needs { sql.Db, media.Library, std.sys.Stdio } {
+    store.drop_unused_files() catch {
+        board.Failure.Internal(why) => log_unused(why),
+        board.Failure.Invalid(_) | board.Failure.Limit { .. } | board.Failure.TooFast { .. } | board.Failure.Banned { .. } | board.Failure.NotFound | board.Failure.Forbidden | board.Failure.CaptchaNeeded | board.Failure.TooManyRequests | board.Failure.Busy | board.Failure.Duplicate => log_unused("refused"),
+        e => log_unused("$e"),
+    }
+}
+
+priv fn announce(removed: [store.Removed]) needs { sql.Db, live.Hub, media.Library, std.sys.Stdio } {
     for r in removed {
         live.Hub.removed(r.thread_id, r.post_id)
     }
-    store.drop_unused_files() catch { _ => () }
+    drop_unused_files()
 }

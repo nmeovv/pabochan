@@ -41,16 +41,6 @@ pub fn youtube_config(key: str) -> YouTubeConfig {
     }
 }
 
-pub fn youtube_config_with_base(key: str, base_url: str) -> YouTubeConfig {
-    let base = if base_url.ends_with("/") { base_url[0..base_url.len() - 1].clone() } else { base_url.clone() }
-    YouTubeConfig {
-        key: key.clone(),
-        videos_url: "$base/youtube/v3/videos",
-        search_url: "$base/youtube/v3/search",
-        playlist_items_url: "$base/youtube/v3/playlistItems",
-    }
-}
-
 pub fn yt_video(cfg: YouTubeConfig, id: str) -> Video needs { http.Client, std.sys.Stdio } fails { board.Failure } {
     let q = "part=snippet%2CcontentDetails%2Cstatus&fields="
     q.push(url_encode(VIDEO_FIELDS))
@@ -102,9 +92,17 @@ pub fn yt_search(cfg: YouTubeConfig, raw_query: str) -> Vec<Video> needs { http.
     dq.push(url_encode(std.text.join(ids, ",")))
     match (try yt_get(cfg, cfg.videos_url, dq)) {
         .Ok((dstatus, dbody)) if dstatus == 200 => {
-            parse_videos(dbody, ids) catch { _ => out }
+            // The search answer alone is still useful, and `parse_videos` has logged the failure.
+            parse_videos(dbody, ids) ?? out
         },
-        _ => out,
+        .Ok((dstatus, _)) => {
+            std.sys.Stdio.eprintln("youtube search details status=$dstatus")
+            out
+        },
+        .Err(_) => {
+            std.sys.Stdio.eprintln("youtube search details failed")
+            out
+        },
     }
 }
 
@@ -202,46 +200,54 @@ pub struct PlaylistPage {
     pub next_token: str,
 }
 
+/// Only sorts the refusals of YouTube, and the caller logs the status, so an unreadable answer has no reason.
 pub fn youtube_error_reason(data: [u8]) -> str {
-    let s = std.text.from_utf8_slice(data) catch { _ => return "" }
-    let bytes = std.bytes.of_str(s)
-    let c = std.json.Cursor.new(bytes.view_of())
-    let kind = c.kind() catch { _ => return "" }
+    read_error_reason(data) ?? ""
+}
+
+priv fn read_error_reason(data: [u8]) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(data)
+    let kind = c.kind()?
     if !(kind is .Object) { return "" }
-    while (c.next_field() catch { _ => return "" }) is .Some(f) {
+    while c.next_field()? is .Some(f) {
         if f.key_eq("error") {
             let ec = f.value
-            if !((ec.kind() catch { _ => return "" }) is .Object) { return "" }
-            while (ec.next_field() catch { _ => return "" }) is .Some(ef) {
+            if !(ec.kind()? is .Object) { return "" }
+            while ec.next_field()? is .Some(ef) {
                 if ef.key_eq("errors") {
                     let ac = ef.value
-                    if !((ac.kind() catch { _ => return "" }) is .Array) { return "" }
-                    if (ac.next_elem() catch { _ => return "" }) is .Some(item) {
+                    if !(ac.kind()? is .Array) { return "" }
+                    if ac.next_elem()? is .Some(item) {
                         let ic = item
-                        if !((ic.kind() catch { _ => return "" }) is .Object) { return "" }
-                        while (ic.next_field() catch { _ => return "" }) is .Some(itf) {
+                        if !(ic.kind()? is .Object) { return "" }
+                        while ic.next_field()? is .Some(itf) {
                             if itf.key_eq("reason") {
-                                return itf.value.as_str() catch { _ => "" }
+                                return itf.value.as_str()?
                             }
                             let skip = itf.value
-                            let _ = try skip.skip_value()
+                            skip.skip_value()?
                         }
                     }
                     return ""
                 }
                 let skip = ef.value
-                let _ = try skip.skip_value()
+                skip.skip_value()?
             }
             return ""
         }
         let skip = f.value
-        let _ = try skip.skip_value()
+        skip.skip_value()?
     }
     ""
 }
 
-pub fn parse_search(data: [u8]) -> Vec<Video> fails { board.Failure } {
-    parse_search_inner(data) catch { _ => fail .Invalid(ERR_YOUTUBE_DOWN) }
+priv fn unreadable(what: str) -> board.Failure needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("youtube $what answer is unreadable")
+    .Invalid(ERR_YOUTUBE_DOWN)
+}
+
+pub fn parse_search(data: [u8]) -> Vec<Video> needs { std.sys.Stdio } fails { board.Failure } {
+    parse_search_inner(data) catch { _ => fail unreadable("search") }
 }
 
 priv fn parse_search_inner(data: [u8]) -> Vec<Video> fails { std.json.Bad } {
@@ -309,8 +315,8 @@ priv fn parse_search_inner(data: [u8]) -> Vec<Video> fails { std.json.Bad } {
     out
 }
 
-pub fn parse_playlist_page(data: [u8]) -> PlaylistPage fails { board.Failure } {
-    parse_playlist_page_inner(data) catch { _ => fail .Invalid(ERR_YOUTUBE_DOWN) }
+pub fn parse_playlist_page(data: [u8]) -> PlaylistPage needs { std.sys.Stdio } fails { board.Failure } {
+    parse_playlist_page_inner(data) catch { _ => fail unreadable("playlist") }
 }
 
 priv fn parse_playlist_page_inner(data: [u8]) -> PlaylistPage fails { std.json.Bad } {
@@ -373,16 +379,16 @@ struct RawVideoItem {
     privacy: str,
 }
 
-pub fn parse_video(data: [u8], expected_id: str) -> Video fails { board.Failure } {
-    let items = parse_video_items(data) catch { _ => fail .Invalid(ERR_YOUTUBE_DOWN) }
+pub fn parse_video(data: [u8], expected_id: str) -> Video needs { std.sys.Stdio } fails { board.Failure } {
+    let items = parse_video_items(data) catch { _ => fail unreadable("video") }
     if items.is_empty() || items[0].id != expected_id {
         fail .Invalid(ERR_VIDEO_MISSING)
     }
     check_video_item(items[0])?
 }
 
-pub fn parse_videos(data: [u8], order: [str]) -> Vec<Video> fails { board.Failure } {
-    let items = parse_video_items(data) catch { _ => fail .Invalid(ERR_YOUTUBE_DOWN) }
+pub fn parse_videos(data: [u8], order: [str]) -> Vec<Video> needs { std.sys.Stdio } fails { board.Failure } {
+    let items = parse_video_items(data) catch { _ => fail unreadable("video") }
     let by_id: Map<str, Video> = Map.new()
     for item in items {
         if (try check_video_item(item)) is .Ok(v) {
@@ -612,7 +618,7 @@ pub fn url_encode(s: str) -> str {
             b.push_byte(hex[(c & 0x0f).to_u64()])
         }
     }
-    b.to_str() catch { _ => "" }
+    b.into_str_lossy()
 }
 
 pub fn unescape_html(s: str) -> str {
@@ -641,7 +647,7 @@ pub fn unescape_html(s: str) -> str {
         out.push_byte('&')
         i += 1
     }
-    out.to_str() catch { _ => s.clone() }
+    out.into_str_lossy()
 }
 
 priv fn decode_entity(ent: str) -> Option<str> {
@@ -665,7 +671,7 @@ priv fn decode_entity(ent: str) -> Option<str> {
                 let code = parse_hex_u32(ent[2..ent.len()])?
                 encode_codepoint(code)
             } else if ent.starts_with("#") {
-                let code = std.num.parse_u64(ent[1..ent.len()]) catch { _ => return .None }
+                let code = std.num.parse_u64(ent[1..ent.len()]) ?? return .None
                 if code > 0x10ffff { return .None }
                 encode_codepoint(code.to_u32())
             } else {
@@ -714,6 +720,6 @@ priv fn encode_codepoint(cp: u32) -> Option<str> {
         b.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
         b.push_byte((0x80 | (cp & 0x3f)).to_u8())
     }
-    let s = b.to_str() catch { _ => return .None }
+    let s = b.into_str_lossy()
     .Some(s)
 }

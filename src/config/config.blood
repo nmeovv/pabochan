@@ -101,7 +101,7 @@ priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
 
 priv fn parse_addr(addr: str) -> Option<(u32, u16)> {
     let at = addr.find(":") catch { NotFound {} => return .None }
-    let port = std.num.parse_u64(addr[at + 1..addr.len()]) catch { _ => return .None }
+    let port = std.num.parse_u64(addr[at + 1..addr.len()]) ?? return .None
     if port > 65535 { return .None }
     if at == 0 { return .Some((http.ANY_ADDR, port.to_u16())) }
     match try identity.parse_ip(addr[0..at]) {

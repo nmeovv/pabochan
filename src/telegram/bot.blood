@@ -127,8 +127,11 @@ priv fn run_lanes(cfg: config.Config, pool: sql.pg.Pool, stop: std.tasks.CancelT
 }
 
 /// An unreadable setting pauses the work, so an outage of the database cannot switch a paused bot on.
-priv fn mode() -> str needs { sql.Db } {
-    let s = store.load_settings() catch { _ => return board.TELEGRAM_PAUSE }
+priv fn mode() -> str needs { sql.Db, std.sys.Stdio } {
+    let s = store.load_settings() catch { e => {
+        log("ERROR", "read the telegram mode", "$e")
+        return board.TELEGRAM_PAUSE
+    } }
     s.telegram.clone()
 }
 
@@ -187,7 +190,7 @@ priv fn collect(offset: i64) -> i64 needs { Api, sql.Db, std.sys.Stdio } fails {
     for payload in raw_items(answer)? {
         let u = std.json.decode<Update>(payload) catch { e => {
             // Asking again would stop the bridge on this update.
-            let id = (std.json.decode<UpdateId>(payload) catch { _ => UpdateId {} }).update_id
+            let id = (std.json.decode<UpdateId>(payload) ?? UpdateId {}).update_id
             if id <= 0 { fail Error.Network("unreadable update") }
             log("ERROR", "skip the unreadable update $id", "$e")
             if id >= next { next = id + 1 }
@@ -215,7 +218,7 @@ priv fn raw_items(list: str) -> Vec<str> fails { Error } {
     let read = try {
         let c = std.json.Cursor.new(bytes.view_of())
         while c.next_elem()? is .Some(item) {
-            out.push(std.text.from_utf8_slice(item.raw()?) catch { _ => "" })
+            out.push(std.text.from_utf8_lossy(item.raw()?))
         }
     }
     if read is .Err(_) { fail .Network("unreadable updates") }
@@ -521,9 +524,9 @@ priv fn clock(seconds: i64) -> str {
 
 /// Loads the configured pack once, if the board has none of it yet.
 priv fn first_stickers() needs { Api, sql.Db, store.Changes, media.Library, std.sys.Stdio } {
-    let settings = store.load_settings() catch { _ => return }
+    let settings = store.load_settings() catch { e => return log("WARN", "first sticker sync", "$e") }
     if !settings.stickers || settings.sticker_pack.is_empty() { return }
-    let known = store.stickers(settings.sticker_pack) catch { _ => return }
+    let known = store.stickers(settings.sticker_pack) catch { e => return log("WARN", "first sticker sync", "$e") }
     if !known.is_empty() { return }
     let _: i64 = load_stickers(settings.sticker_pack) catch {
         Error.Refused { code, text, .. } => { log("WARN", "first sticker sync", "telegram $code: $text"); 0 },

@@ -443,7 +443,7 @@ pub fn Rich.entities_json(r: Rich) -> str {
 
 /// False for hosts without a dot, such as localhost.
 pub fn linkable(address: str) -> bool {
-    let u = std.url.parse(address) catch { _ => return false }
+    let u = std.url.parse(address) ?? return false
     u.host.contains(".")
 }
 
@@ -459,7 +459,7 @@ pub fn Rich.preview_url(r: Rich) -> str {
         if hidden { continue }
         let buf = std.bytes.Bytes.new()
         push_utf16_slice(mut buf, units, e.offset.to_u64(), (e.offset + e.length).to_u64())
-        let raw = buf.to_str() catch { _ => continue }
+        let raw = buf.to_str() ?? continue
         if markup.media_preview(raw).telegram { return raw }
     }
     ""

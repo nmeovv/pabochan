@@ -286,12 +286,12 @@ priv fn head_content_type(address: str, user_agent: str) -> Option<str> needs { 
 
 priv fn parse_tweet_info(data: [u8], id: str) -> Option<PlayerInfo> {
     let cur = std.json.Cursor.new(data)
-    let tweet = cur.field("tweet") catch { _ => return .None }
-    let tid = tweet.field("id").as_str() catch { _ => return .None }
+    let tweet = cur.field("tweet") ?? return .None
+    let tid = (try { tweet.field("id")?.as_str()? }).ok() ?? return .None
     if tid != id { return .None }
     let sensitive = (try { tweet.field("possibly_sensitive")?.as_bool()? }).ok() ?? false
     if sensitive { return .None }
-    let author = tweet.field("author") catch { _ => return .None }
+    let author = tweet.field("author") ?? return .None
     let .Ok(handle) = try { author.field("screen_name")?.as_str()? } else { return .None }
     if handle.is_empty() { return .None }
     let text = ((try { tweet.field("text")?.as_str()? }).ok() ?? "").trim()

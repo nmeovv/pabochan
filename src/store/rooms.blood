@@ -802,5 +802,5 @@ priv fn videos_to_json(videos: [rooms.Video]) -> str {
         b.push_byte('}')
     }
     b.push_byte(']')
-    b.to_str() catch { _ => "[]" }
+    b.into_str_lossy()
 }

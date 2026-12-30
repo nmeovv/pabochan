@@ -100,7 +100,7 @@ test "parse_filter defaults and rejects invalid params" {
 }
 
 test "source client fetches index, artists, details, and refuses off-site covers" {
-    let src = source_with_base("http://127.0.0.1:9998", 0)
+    let src = SourceConfig { base_url: "http://127.0.0.1:9998", pause_ms: 0 }
     let idx_headers = http.ClientHeaders.new()
     idx_headers.append("X-WP-TotalPages", "1")?
     idx_headers.append("X-WP-Total", "1")?

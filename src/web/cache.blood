@@ -6,12 +6,9 @@ pub const PARALLEL_BUILDS: u64 = 8
 pub const BUILD_QUEUE_MS: i64 = 2_000
 pub const BUILD_TIMEOUT_MS: i64 = 10_000
 
-/// Rendered HTML and metadata shared by all visitors of one language and change counter.
+/// A finished page shared by everyone who would see the same one.
 pub struct Fragment {
     pub html: str,
-    pub description: str,
-    pub image: str,
-    pub pages: i64,
     pub size: u64,
 }
 
@@ -76,7 +73,7 @@ priv fn new_cache_mutex() -> std.sync.Mutex<CacheState> needs { std.sys.Random }
     })
 }
 
-/// Shareable page fragment cache keyed by `lang/key` and `store.Changes.count()`.
+/// Shareable page fragment cache for one value of `store.Changes.count()`.
 pub shareable service FragmentCache {
     fn get(key: str, version: u64) -> Option<Fragment>;
     fn put(key: str, version: u64, f: Fragment);
@@ -132,46 +129,6 @@ pub layer FragmentCache.Memory: FragmentCache needs { std.sys.Random } fails { s
             }
         })
     }
-}
-
-/// Returns a cached fragment or builds it once per `(lang/key, version)` under the build gate.
-pub fn cached_fragment(
-    lang: markup.Lang,
-    key: str,
-    build: || -> Result<Fragment, sql.Error> from { build },
-) -> Fragment needs { FragmentCache, Gate, store.Changes, std.sys.Clock } fails { sql.Error, board.Failure } {
-    let prefix = if lang is .Ru { "ru/" } else { "en/" }
-    let full_key = prefix.clone()
-    full_key.push(key)
-    let version = store.Changes.count()
-    if FragmentCache.get(full_key, version) is .Some(hit) {
-        return hit
-    }
-    let deadline = now_ms() + BUILD_TIMEOUT_MS
-    loop {
-        if FragmentCache.begin_build(full_key, version) {
-            break
-        }
-        if FragmentCache.get(full_key, version) is .Some(hit) {
-            return hit
-        }
-        if now_ms() >= deadline {
-            fail board.Failure.Busy
-        }
-        sleep_ms(5)
-    }
-    defer FragmentCache.end_build(full_key, version)
-    if FragmentCache.get(full_key, version) is .Some(hit) {
-        return hit
-    }
-    gate_enter()?
-    defer Gate.leave()
-    let built = match build() {
-        .Ok(f) => f,
-        .Err(e) => fail e,
-    }
-    FragmentCache.put(full_key, version, built.clone())
-    built
 }
 
 priv struct CachedSettings {

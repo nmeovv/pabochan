@@ -11,7 +11,7 @@ pub fn releases_page(v: Visitor, req: http.Request) -> http.Response needs { Sit
     let settings = store.load_settings()?
     if !settings.releases { fail board.Failure.NotFound }
     let (today_y, today_m, _today_d, today_iso) = releases.korean_today()
-    let raw_q = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+    let raw_q = std.text.from_utf8_slice(req.query()) ?? ""
     let f = releases.parse_filter(raw_q, today_y, today_m)?
     let all_artists = store.release_artists()?
     let artists: Vec<releases.ReleaseArtist> = []
@@ -49,35 +49,6 @@ priv fn find_releases(v: Visitor, f: releases.ReleaseFilter) -> Vec<releases.Rel
     }
 }
 
-/// Exported helper for rendering upcoming releases on the home page.
-pub fn upcoming_releases_html(lang: markup.Lang, limit: i64) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let settings = store.load_settings()?
-    if !settings.releases || !settings.releases_home { return "" }
-    let (_, _, _, today_iso) = releases.korean_today()
-    let (found, _) = store.next_releases(limit)?
-    if found.is_empty() { return "" }
-    let out = ""
-    let mapped: Vec<releases.Release> = []
-    for r in found {
-        mapped.push(releases.Release {
-            post_id: 0,
-            day: r.day.clone(),
-            at: r.at_iso.clone(),
-            artist: r.artist.clone(),
-            kind: r.kind.clone(),
-            title: r.title.clone(),
-            track: r.track.clone(),
-            youtube: r.youtube.clone(),
-            spotify: r.spotify.clone(),
-            source_url: r.source_url.clone(),
-            cover: r.cover.clone(),
-            artist_ids: if r.first_artist_id != 0 { [r.first_artist_id] } else { [] },
-        })
-    }
-    push_release_cards(mut out, lang, mapped, today_iso, false)
-    out
-}
-
 /// GET /staff/releases
 pub fn staff_releases(v: Visitor, _req: http.Request) -> http.Response needs { Site, rooms.Service, releases.Service, sql.Db, std.sys.Fs } fails { sql.Error } {
     let settings = store.load_settings()?
@@ -92,7 +63,7 @@ pub fn staff_releases(v: Visitor, _req: http.Request) -> http.Response needs { S
 }
 
 /// POST /staff/releases
-pub fn save_release_settings(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, releases.Service, store.Changes, sql.Db, std.sys.Fs } fails { sql.Error, board.Failure } {
+pub fn save_release_settings(v: Visitor, req: http.Request) -> http.Response needs { Site, rooms.Service, releases.Service, store.Changes, sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let pairs = form(req)?
     let next = releases.ReleasePatch {
         releases: rr_checked(pairs, "releases"),
@@ -105,7 +76,10 @@ pub fn save_release_settings(v: Visitor, req: http.Request) -> http.Response nee
         board.Failure.Invalid(msg) => return show_staff_releases(v, next, msg, 422)?,
         sql.Error.Timeout => return show_staff_releases(v, next, "Database timeout.", 503)?,
         sql.Error.Busy => return show_staff_releases(v, next, "Database busy.", 503)?,
-        _ => return show_staff_releases(v, next, "Failed to save release settings.", 500)?,
+        _ => {
+            log_error(req, "save the release settings")
+            return show_staff_releases(v, next, "Failed to save release settings.", 500)?
+        },
     }
     if started { releases.Service.refresh() }
     see_other("/staff/releases")
@@ -147,8 +121,8 @@ priv fn show_staff_releases(v: Visitor, rsettings: releases.ReleasePatch, messag
 priv fn parse_form_ids(values: [str]) -> Vec<i64> {
     let out: Vec<i64> = []
     for v in values {
-        if (std.num.parse_i64(v) catch { _ => -1 }) >= 0 {
-            out.push(std.num.parse_i64(v) catch { _ => 0 })
+        if (std.num.parse_i64(v) ?? -1) >= 0 {
+            out.push(std.num.parse_i64(v) ?? 0)
         }
     }
     out
@@ -317,7 +291,7 @@ priv fn push_release_list(
     }
 }
 
-pub fn push_release_cards(mut out: str, lang: markup.Lang, found: [releases.Release], today_iso: str, show_year: bool) {
+priv fn push_release_cards(mut out: str, lang: markup.Lang, found: [releases.Release], today_iso: str, show_year: bool) {
     out.push("<ul class=\"releases\">")
     for i in 0..found.len() {
         let r = found[i]
@@ -560,7 +534,7 @@ priv fn filter_title(lang: markup.Lang, f: releases.ReleaseFilter) -> str {
 }
 
 priv fn korean_hour_label(lang: markup.Lang, iso: str) -> str {
-    let ts = std.time.parse_rfc3339(iso) catch { _ => return rel_tr(lang, "time not announced") }
+    let ts = std.time.parse_rfc3339(iso) ?? return rel_tr(lang, "time not announced")
     let secs = ts.ns / 1_000_000_000 + releases.KST_OFFSET_SECS
     let day_secs = secs % 86_400
     let rem = if day_secs < 0 { day_secs + 86_400 } else { day_secs }

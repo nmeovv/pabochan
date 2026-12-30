@@ -99,9 +99,8 @@ priv fn drop_tree(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 priv fn drop_file(path: str) needs { std.sys.Fs } fails { board.Failure } {
-    std.sys.Fs.remove(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => (),
-        _ => fail .Internal("remove a media file"),
+    if (try std.sys.Fs.remove(path)) is .Err(e) {
+        if !(e.kind is .NotFound) { fail .Internal("remove a media file") }
     }
 }
 
@@ -193,7 +192,7 @@ pub layer DiskLibrary(root: str): Library needs { std.sys.Fs, std.sys.Clock, std
             keep_set.insert(n.clone(), true)
         }
         let cover_root = std.path.join(root, "cover")
-        let exists = std.sys.Fs.exists(cover_root) catch { _ => false }
+        let exists = std.sys.Fs.exists(cover_root) catch { _ => fail .Internal("cover folder") }
         if !exists {
             return
         }
@@ -201,7 +200,7 @@ pub layer DiskLibrary(root: str): Library needs { std.sys.Fs, std.sys.Clock, std
         for e in entries {
             let sub = std.path.join(cover_root, e.name)
             if e.kind is .Dir {
-                let files = std.sys.Fs.list(sub) catch { _ => continue }
+                let files = std.sys.Fs.list(sub) catch { _ => fail .Internal("cover list") }
                 for f in files {
                     if !(f.kind is .Dir) && !keep_set.contains(f.name) {
                         let fp = std.path.join(sub, f.name)
@@ -219,7 +218,10 @@ pub layer DiskLibrary(root: str): Library needs { std.sys.Fs, std.sys.Clock, std
             return false
         }
         let p = std.path.join(std.path.join(root, "stickers"), "$id.webp")
-        std.sys.Fs.exists(p) catch { _ => false }
+        std.sys.Fs.exists(p) catch { e => {
+            log_warning("look up a sticker", "${e.kind}")
+            false
+        } }
     }
 
     fn save_sticker(id: str, data: [u8]) fails { board.Failure } {
@@ -920,7 +922,7 @@ priv fn to_ascii_lower(s: str) -> str {
             b.push_byte(c)
         }
     }
-    std.text.from_utf8(b.into_vec()) catch { _ => s.clone() }
+    b.into_str_lossy()
 }
 
 /// Parses and canonicalizes TikTok, YouTube Shorts, and X/Twitter video links.
@@ -1046,8 +1048,14 @@ priv fn stage_from_url(
             fail .Invalid("Could not download the video from the link.")
         },
     }
-    let found = find_downloaded_file(dl_dir) ?? fail .Invalid("Could not download the video from the link.")
-    let info = std.sys.Fs.stat(found) catch { _ => fail .Invalid("Could not download the video from the link.") }
+    let found = (find_downloaded_file(dl_dir) catch { e => {
+        log_warning("find a downloaded video", "${e.kind}")
+        .None
+    } }) ?? fail .Invalid("Could not download the video from the link.")
+    let info = std.sys.Fs.stat(found) catch { e => {
+        log_warning("check a downloaded video", "${e.kind}")
+        fail .Invalid("Could not download the video from the link.")
+    } }
     // A symlink of the downloader could point at any file of the server.
     if !(info.kind is .File) || info.len == 0 { fail .Invalid("Could not download the video from the link.") }
     if info.len > max_mb.to_u64() * 1_048_576 {
@@ -1057,22 +1065,28 @@ priv fn stage_from_url(
 }
 
 /// Asks in another process, because a lookup inside this one has no time limit.
-priv fn is_public_host(host: str) -> bool needs { curl.CurlFfi } {
-    let out = start_tool("getent", ["ahosts", host.clone()], "", DNS_TIMEOUT_MS) catch { _ => return false }
+priv fn is_public_host(host: str) -> bool needs { curl.CurlFfi, std.sys.Stdio } {
+    let out = start_tool("getent", ["ahosts", host.clone()], "", DNS_TIMEOUT_MS) catch {
+        // getent ends this way for an unknown name.
+        ToolError.Exit { .. } => return false,
+        e => {
+            log_warning("look up a host name", "$e")
+            return false
+        },
+    }
     let lines = std.text.from_utf8_lossy(out.view_of()).trim().split("\n")
     std.slice.all(lines, { line => curl.is_public_ip(line.split(" ")[0]) })
 }
 
-priv fn find_downloaded_file(dir: str) -> Option<str> needs { std.sys.Fs } {
+priv fn find_downloaded_file(dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let exts: [str; 4] = [".mp4", ".webm", ".mkv", ".mov"]
     for ext in exts {
         let p = std.path.join(dir, "video$ext")
-        if (std.sys.Fs.exists(p) catch { _ => false }) {
+        if std.sys.Fs.exists(p)? {
             return .Some(p)
         }
     }
-    let entries = std.sys.Fs.list(dir) catch { _ => return .None }
-    for e in entries {
+    for e in std.sys.Fs.list(dir)? {
         if !(e.kind is .Dir) {
             return .Some(std.path.join(dir, e.name))
         }

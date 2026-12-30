@@ -79,7 +79,7 @@ priv fn known_peer(known: std.sync.Mutex<std.Map<u32, (u32, PeerSocket)>>, conn:
 priv fn peer_socket(raw: i32) -> Option<PeerSocket> needs { std.os.Libc } {
     let addr = std.os.sockaddr_in(0, 0)
     let len = std.os.SockLen { len: 16 }
-    let _ = std.os.Libc.getpeername(raw, mut addr, mut len) catch { _ => return .None }
+    let _ = std.os.Libc.getpeername(raw, mut addr, mut len) ?? return .None
     let n = addr.addr
     .Some(PeerSocket { raw, ip: (n << 24) | ((n & 0xff00) << 8) | ((n >> 8) & 0xff00) | (n >> 24), port: addr.port })
 }
@@ -169,7 +169,7 @@ priv fn header_values(req: http.Request, name: str) -> Vec<str> {
     let at: u64 = 0
     while at < lines.len() {
         let rest = std.bytes.Span { off: at.to_u32(), len: (lines.len() - at).to_u32() }
-        let v = http.header_in(lines, rest, name) catch { _ => break }
+        let v = http.header_in(lines, rest, name) ?? break
         let v_end = v.off.to_u64() + v.len.to_u64()
         out.push(std.text.from_utf8_lossy(lines[v.off.to_u64()..v_end]))
         at = http.line_end_of(lines, v_end, lines.len()) + 2

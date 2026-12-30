@@ -51,24 +51,29 @@ pub fn expire() needs { sql.Db, Changes } fails { sql.Error } {
 }
 
 // Re-encode up to 8 legacy files per upkeep run without holding DB locks during media staging.
-pub fn clean_media(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs } fails { sql.Error } {
+pub fn clean_media(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
     let rows = sql.query_as<CleanFileRow>(
         "SELECT id, sha256, kind, ext, size, width::bigint AS width, height::bigint AS height, thumb_ext, thumb_width::bigint AS thumb_width, thumb_height::bigint AS thumb_height, duration_ms, codec, has_audio FROM files WHERE clean_after <= now() ORDER BY clean_after, id LIMIT 8",
         [],
     )?
     for old in rows {
         let stop = false
+        let why = ""
         clean_one_file(data_dir, old) catch {
             board.Failure.Busy => { stop = true },
-            _ => {
-                let _ = sql.exec(
-                    "UPDATE files SET clean_after = now() + interval '1 day' WHERE id = $1 AND clean_after IS NOT NULL",
-                    [sql.Val.Int(old.id)],
-                )?
-            },
+            board.Failure.Internal(m) | board.Failure.Invalid(m) => { why = m },
+            board.Failure.Limit { .. } | board.Failure.TooFast { .. } | board.Failure.Banned { .. } | board.Failure.NotFound | board.Failure.Forbidden | board.Failure.CaptchaNeeded | board.Failure.TooManyRequests | board.Failure.Duplicate => { why = "refused" },
+            e => { why = "$e" },
         }
         if stop {
             break
+        }
+        if !why.is_empty() {
+            std.sys.Stdio.eprintln("{\"level\":\"WARN\",\"msg\":\"clean file ${old.id}\",\"err\":${std.json.encode(why)}}")
+            let _ = sql.exec(
+                "UPDATE files SET clean_after = now() + interval '1 day' WHERE id = $1 AND clean_after IS NOT NULL",
+                [sql.Val.Int(old.id)],
+            )?
         }
     }
 }
@@ -84,7 +89,7 @@ priv fn clean_one_file(data_dir: str, old: CleanFileRow) needs { sql.Db, Changes
         thumb_name.push(old.thumb_ext)
     }
     let path = media.shard_path(data_dir, "media", source_name)
-    if !(std.sys.Fs.exists(path) catch { _ => false }) { fail board.Failure.Internal("missing stored file") }
+    if !(std.sys.Fs.exists(path) catch { _ => fail board.Failure.Internal("look up a stored file") }) { fail board.Failure.Internal("missing stored file") }
     let s = Settings {}
     s.max_file_mb = 2000
     let staged = media.Library.stage_file(source_name, path, s, 0)?
@@ -160,7 +165,7 @@ priv fn clean_one_file(data_dir: str, old: CleanFileRow) needs { sql.Db, Changes
 }
 
 // One entry point for main.blood to run every 10 minutes.
-pub fn run_upkeep(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs } fails { sql.Error, board.Failure } {
+pub fn run_upkeep(data_dir: str) needs { sql.Db, Changes, media.Library, std.sys.Fs, std.sys.Stdio } fails { sql.Error, board.Failure } {
     expire()?
     clean_media(data_dir)?
     drop_unused_files()?

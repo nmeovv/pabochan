@@ -337,12 +337,12 @@ test "DiskLibrary cleans orphans, stages, keeps, removes, and handles stickers a
             assert(th.w == 20)
 
             Library.remove(staged.file)?
-            assert(!(std.sys.Fs.exists(src_path) catch { _ => false }))
+            assert(!std.sys.Fs.exists(src_path)?)
 
             let cover_name = Library.save_cover(png.view_of())?
             assert(std.sys.Fs.exists(shard_path(root, "cover", cover_name))?)
             Library.keep_covers([])?
-            assert(!(std.sys.Fs.exists(shard_path(root, "cover", cover_name)) catch { _ => false }))
+            assert(!std.sys.Fs.exists(shard_path(root, "cover", cover_name))?)
 
             assert(!Library.has_sticker("stk_001"))
             Library.save_sticker("stk_001", b"RIFF\x00\x00\x00\x00WEBP")?

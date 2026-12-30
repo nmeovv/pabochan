@@ -236,7 +236,7 @@ priv fn is_adaptive(settings: store.Settings) -> bool {
 /// Returns a captcha id when the form must show a challenge, or empty string otherwise.
 pub fn challenge(v: Visitor, b: store.Board, new_thread: bool, settings: store.Settings) -> str
     needs { sql.Db, Risk, captcha.Service }
-    fails { sql.Error }
+    fails { sql.Error, board.Failure }
 {
     if role_is_staff(board.role_on(v.staff.clone(), b.slug)) {
         return ""
@@ -254,18 +254,18 @@ pub fn challenge(v: Visitor, b: store.Board, new_thread: bool, settings: store.S
     if !needed && !challenged {
         return ""
     }
-    captcha.Service.issue()
+    captcha.Service.issue()?
 }
 
 /// Signs a new `form_ts` dwell stamp.
-pub fn new_stamp(hasher: identity.Hasher) -> str needs { std.sys.Clock, identity.IdentityFfi } {
-    identity.stamp(hasher, unix_ms()) catch { _ => "" }
+pub fn new_stamp(hasher: identity.Hasher) -> str needs { std.sys.Clock, identity.IdentityFfi } fails { board.Failure } {
+    identity.stamp(hasher, unix_ms()) catch { _ => fail .Internal("sign a form") }
 }
 
 /// Verifies a `form_ts` stamp and checks it is within `MAX_STAMP_AGE_MS`.
-pub fn fresh_stamp(hasher: identity.Hasher, token: str) -> Option<i64> needs { std.sys.Clock, identity.IdentityFfi } {
+pub fn fresh_stamp(hasher: identity.Hasher, token: str) -> Option<i64> needs { std.sys.Clock, identity.IdentityFfi } fails { board.Failure } {
     if token.is_empty() { return .None }
-    let made = identity.read_stamp(hasher, token) catch { _ => return .None }
+    let made = identity.read_stamp(hasher, token) catch { _ => fail .Internal("check a signed form") }
     let .Some(ms) = made else { return .None }
     if unix_ms() - ms >= MAX_STAMP_AGE_MS {
         return .None
@@ -274,11 +274,11 @@ pub fn fresh_stamp(hasher: identity.Hasher, token: str) -> Option<i64> needs { s
 }
 
 /// Reuses a valid stamp after a form error, or mints a fresh one.
-pub fn stamp_after_error(hasher: identity.Hasher, token: str) -> str needs { std.sys.Clock, identity.IdentityFfi } {
-    if fresh_stamp(hasher, token).is_some() {
+pub fn stamp_after_error(hasher: identity.Hasher, token: str) -> str needs { std.sys.Clock, identity.IdentityFfi } fails { board.Failure } {
+    if fresh_stamp(hasher, token)?.is_some() {
         return token.clone()
     }
-    new_stamp(hasher)
+    new_stamp(hasher)?
 }
 
 /// Checks the honeypot field when adaptive mode is off.
@@ -299,7 +299,7 @@ priv fn poster_key(poster: Option<Vec<u8>>) -> str {
     }
 }
 
-priv fn repeat_text_key(hasher: identity.Hasher, body: str) -> str needs { identity.IdentityFfi } {
+priv fn repeat_text_key(hasher: identity.Hasher, body: str) -> str needs { identity.IdentityFfi } fails { board.Failure } {
     let lower = std.text.lower(body).replace("\n", " ").replace("\t", " ")
     let words: Vec<str> = []
     for part in lower.split(" ") {
@@ -308,7 +308,7 @@ priv fn repeat_text_key(hasher: identity.Hasher, body: str) -> str needs { ident
     }
     let norm = std.text.join(words, " ")
     if posts.char_count(norm) < MIN_REPEAT_LENGTH { return "" }
-    let mac = identity.text(hasher, norm) catch { _ => return "" }
+    let mac = identity.text(hasher, norm) catch { _ => fail .Internal("hash the text of a post") }
     bytes_key(mac.view_of())
 }
 
@@ -335,7 +335,7 @@ priv fn lacks_fetch_metadata(req: http.Request, agent: str) -> bool {
     let digits = ""
     let marks: Vec<(str, i64)> = [("Chrome/", 80), ("Firefox/", 90), ("Version/", 17)]
     for (mark, version) in marks {
-        let at = agent.find(mark) catch { _ => agent.len() }
+        let at = agent.find(mark) ?? agent.len()
         if at < first {
             let run = leading_digits(agent[(at + mark.len())..agent.len()])
             if !run.is_empty() {
@@ -345,7 +345,7 @@ priv fn lacks_fetch_metadata(req: http.Request, agent: str) -> bool {
             }
         }
     }
-    if digits.is_empty() || (std.num.parse_i64(digits) catch { _ => since }) < since {
+    if digits.is_empty() || (std.num.parse_i64(digits) ?? since) < since {
         return false
     }
     let mode = req.header("Sec-Fetch-Mode") ?? ""
@@ -385,8 +385,8 @@ pub struct AdmitResult {
 
 /// Shareable admission service expected by `web_posting.blood`.
 pub shareable service Admission {
-    fn check_honeypot(website: str) fails { board.Failure };
-    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error };
+    fn check_honeypot(website: str) fails { sql.Error, board.Failure };
+    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error, board.Failure };
     fn admit(
         v: Visitor,
         b: store.Board,
@@ -401,8 +401,8 @@ pub shareable service Admission {
     ) -> AdmitResult fails { sql.Error, board.Failure };
     fn release(attempt_id: u64);
     fn allow_reply(actor: [u8]) -> bool;
-    fn stamp_after_error(token: str) -> str;
-    fn tripcode(password: str) -> str;
+    fn stamp_after_error(token: str) -> str fails { board.Failure };
+    fn tripcode(password: str) -> str fails { board.Failure };
 }
 
 pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
@@ -411,13 +411,11 @@ pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
         std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
-    fn check_honeypot(website: str) fails { board.Failure } {
-        let settings = provide { sql.pg.Pooled(pool) } {
-            current_settings() catch { _ => store.Settings {} }
-        }
+    fn check_honeypot(website: str) fails { sql.Error, board.Failure } {
+        let settings = provide { sql.pg.Pooled(pool) } { current_settings()? }
         check_honeypot(website, settings)?
     }
-    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error } {
+    fn challenge(v: Visitor, b: store.Board, new_thread: bool) -> str fails { sql.Error, board.Failure } {
         provide { sql.pg.Pooled(pool) } {
             let settings = current_settings()?
             challenge(v, b, new_thread, settings)?
@@ -448,7 +446,7 @@ pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
                 actor: bytes_key(v.actor.view_of()),
                 subnet: bytes_key(v.subnet.view_of()),
                 poster: poster_key(v.poster),
-                text: repeat_text_key(hasher, body),
+                text: repeat_text_key(hasher, body)?,
                 thread: new_thread,
                 newcomer,
                 pass: false,
@@ -471,7 +469,7 @@ pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
             }
             let score: i64 = header_penalty
             if !website.is_empty() { score += 3 }
-            match fresh_stamp(hasher, form_ts) {
+            match fresh_stamp(hasher, form_ts)? {
                 .Some(ms) => {
                     if unix_ms() - ms < MIN_DWELL_MS { score += 3 }
                 },
@@ -485,8 +483,8 @@ pub layer Admission.Live(pool: sql.pg.Pool, cfg: config.Config): Admission
     }
     fn release(attempt_id: u64) { release_attempt(attempt_id) }
     fn allow_reply(actor: [u8]) -> bool { Limiters.allow_reply(actor) }
-    fn stamp_after_error(token: str) -> str { stamp_after_error(cfg.hasher(), token) }
-    fn tripcode(password: str) -> str {
-        identity.tripcode(cfg.hasher(), password) catch { _ => "" }
+    fn stamp_after_error(token: str) -> str fails { board.Failure } { stamp_after_error(cfg.hasher(), token)? }
+    fn tripcode(password: str) -> str fails { board.Failure } {
+        identity.tripcode(cfg.hasher(), password) catch { _ => fail .Internal("make a tripcode") }
     }
 }

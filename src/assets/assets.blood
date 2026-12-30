@@ -48,7 +48,7 @@ priv fn new_downloads() -> std.sync.Mutex<Map<u64, Download>> {
     std.sync.Mutex.new(Map.new())
 }
 
-pub layer FileReplies.Memory: FileReplies needs { std.sys.Fs } {
+pub layer FileReplies.Memory: FileReplies needs { std.sys.Fs, std.sys.Stdio } {
     let downloads: std.sync.Mutex<Map<u64, Download>> = new_downloads()
 
     fn start(conn: http.ConnId, path: std.path.OsPath, len: u64) {
@@ -65,15 +65,24 @@ pub layer FileReplies.Memory: FileReplies needs { std.sys.Fs } {
         let .Some(d) = found else { return .Abort }
         let n = if d.end - d.at < PART_BYTES { d.end - d.at } else { PART_BYTES }
         // Opened again for each part, so a visitor who disappears leaves no open file.
-        let fd = std.sys.Fs.open_os(d.path, std.sys.OpenHow.ReadNonBlockNoFollow) catch { _ => return .Abort }
-        defer std.sys.Fs.close_quiet(move fd)
-        let .Some(data) = read_exact_range(fd, d.at, n) else { return .Abort }
-        out.push_bytes(data.view_of())
+        read_part(d.path, d.at, n, mut out) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .Abort,
+            e => {
+                std.sys.Stdio.eprintln("{\"level\":\"ERROR\",\"msg\":\"send a file\",\"err\":${std.json.encode("${e.kind}")}}")
+                return .Abort
+            },
+        }
         if d.at + n == d.end { .Done } else { .More }
     }
     fn done(conn: http.ConnId) {
         downloads.with(|mut all: Map<u64, Download>| { let _ = all.remove(conn.raw()) })
     }
+}
+
+priv fn read_part(path: std.path.OsPath, at: u64, n: u64, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    out.push_bytes(read_exact_range(fd, at, n)?.view_of())
 }
 
 /// A reply whose body `FileReplies.start` took over goes out in parts, anything else as it is.
@@ -82,7 +91,7 @@ pub fn send(req: http.Request, move resp: http.Response) -> http.Outcome {
     let head = http.ResponseHead.new(resp.status)
     let lines = "Content-Type: ${resp.content_type}\r\n${resp.headers}"
     for line in lines.split("\r\n") {
-        let at = line.find(":") catch { _ => continue }
+        let at = line.find(":") ?? continue
         let value = line[at + 1..line.len()].trim().clone()
         if (try head.clone().with_header(line[0..at].clone(), value)) is .Ok(next) { head = next }
     }
@@ -92,76 +101,60 @@ pub fn send(req: http.Request, move resp: http.Response) -> http.Outcome {
 /// Loads static asset URLs and icon ETags once at startup.
 pub fn load_index() -> AssetIndex needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let icon_etags: std.SecureMap<str, str> = std.SecureMap.new()?
-    match try std.sys.Fs.list(ICONS_DIR) {
-        .Ok(entries) => {
-            for e in entries {
-                let name = e.name.clone()
-                if name.is_empty() || name.starts_with(".") { continue }
-                let root = std.path.OsPath.from_str(ICONS_DIR)
-                if open_under_root(root, [name.clone()]) is .Some((fd, stat)) {
-                    if stat.len <= MAX_ICON_BYTES {
-                        if read_exact_range(fd, 0u64, stat.len) is .Some(buf) {
-                            let digest: [u8; 32] = std.crypto.sha256(buf.view_of())
-                            icon_etags.insert(name, "\"${hex_prefix(digest, 16u64)}\"")
-                        }
-                    }
-                    std.sys.Fs.close_quiet(move fd)
-                }
+    for e in std.sys.Fs.list(ICONS_DIR)? {
+        let name = e.name.clone()
+        if name.is_empty() || name.starts_with(".") { continue }
+        let root = std.path.OsPath.from_str(ICONS_DIR)
+        if open_under_root(root, [name.clone()])? is .Some((fd, stat)) {
+            defer std.sys.Fs.close_quiet(move fd)
+            if stat.len <= MAX_ICON_BYTES {
+                let digest: [u8; 32] = std.crypto.sha256(read_exact_range(fd, 0u64, stat.len)?.view_of())
+                icon_etags.insert(name, "\"${hex_prefix(digest, 16u64)}\"")
             }
-        },
-        .Err(_) => {},
+        }
     }
     AssetIndex {
-        css_url: compute_asset_url("app.css"),
-        js_url: compute_script_url(),
-        icon_url: compute_asset_url("icon.svg"),
+        css_url: compute_asset_url("app.css")?,
+        js_url: compute_script_url()?,
+        icon_url: compute_asset_url("icon.svg")?,
         icon_etags,
     }
 }
 
-priv fn compute_asset_url(name: str) -> str needs { std.sys.Fs } {
+priv fn compute_asset_url(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(clean) = decode_single_segment(name) else { return "/static/" }
     let root = std.path.OsPath.from_str(STATIC_DIR)
-    let .Some((fd, stat)) = open_under_root(root, [clean.clone()]) else {
+    let .Some((fd, stat)) = open_under_root(root, [clean.clone()])? else {
         return "/static/${clean}"
     }
     defer std.sys.Fs.close_quiet(move fd)
     if stat.len > MAX_ICON_BYTES {
         return "/static/${clean}"
     }
-    let .Some(data) = read_exact_range(fd, 0u64, stat.len) else {
-        return "/static/${clean}"
-    }
-    let digest: [u8; 32] = std.crypto.sha256(data.view_of())
+    let digest: [u8; 32] = std.crypto.sha256(read_exact_range(fd, 0u64, stat.len)?.view_of())
     "/static/${clean}?v=${hex_prefix(digest, 6u64)}"
 }
 
 /// Computes `/static/js/<12 hex>/app.js`.
-priv fn compute_script_url() -> str needs { std.sys.Fs } {
+priv fn compute_script_url() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let names: Vec<str> = []
-    match try std.sys.Fs.list(STATIC_DIR) {
-        .Ok(entries) => {
-            for e in entries {
-                if e.name.ends_with(".js") {
-                    names.push(e.name.clone())
-                }
-            }
-        },
-        .Err(_) => {},
+    for e in std.sys.Fs.list(STATIC_DIR)? {
+        if e.name.ends_with(".js") {
+            names.push(e.name.clone())
+        }
     }
     names.sort()
     let combined = std.bytes.Bytes.with_capacity(65_536u64)
     let root = std.path.OsPath.from_str(STATIC_DIR)
     for name in names {
-        if open_under_root(root, [name.clone()]) is .Some((fd, stat)) {
+        if open_under_root(root, [name.clone()])? is .Some((fd, stat)) {
+            defer std.sys.Fs.close_quiet(move fd)
             if stat.len <= MAX_ICON_BYTES {
-                if read_exact_range(fd, 0u64, stat.len) is .Some(buf) {
-                    combined.push_str("static/")
-                    combined.push_str(name)
-                    combined.push_bytes(buf.view_of())
-                }
+                let buf = read_exact_range(fd, 0u64, stat.len)?
+                combined.push_str("static/")
+                combined.push_str(name)
+                combined.push_bytes(buf.view_of())
             }
-            std.sys.Fs.close_quiet(move fd)
         }
     }
     let digest: [u8; 32] = std.crypto.sha256(combined.view_of())
@@ -173,13 +166,13 @@ priv struct AliasRow {
     name: str,
 }
 
-priv fn lookup_media_alias(name: str, thumb: bool) -> Option<str> needs { sql.Db } {
+priv fn lookup_media_alias(name: str, thumb: bool) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let query = if thumb {
         "SELECT f.sha256 || '.' || f.thumb_ext AS name FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.thumbnail = $1"
     } else {
         "SELECT f.sha256 || '.' || f.ext AS name FROM media_aliases a JOIN files f ON f.id = a.file_id WHERE a.original = $1"
     }
-    let row = sql.query_opt<AliasRow>(query, [sql.Val.Text(name.clone())]) catch { _ => return .None }
+    let row = sql.query_opt<AliasRow>(query, [sql.Val.Text(name.clone())])?
     match row {
         .Some(r) => .Some(r.name),
         .None => .None,
@@ -211,26 +204,26 @@ pub fn handle_with(
     data_dir: str,
     idx: AssetIndex,
     releases_enabled: bool,
-) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } {
+) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } fails { std.sys.IoError, sql.Error } {
     let is_head: bool = match req.head.method {
         .Get => false,
         .Head => true,
         _ => return http.Response.wrong_method("GET, HEAD"),
     }
     match req.route_id {
-        ROUTE_STATIC => serve_static(req, is_head, 0u64),
-        ROUTE_STATIC_JS => serve_static(req, is_head, 1u64),
-        ROUTE_STATIC_ICON => serve_icon(req, is_head, idx),
+        ROUTE_STATIC => serve_static(req, is_head, 0u64)?,
+        ROUTE_STATIC_JS => serve_static(req, is_head, 1u64)?,
+        ROUTE_STATIC_ICON => serve_icon(req, is_head, idx)?,
         ROUTE_ROBOTS => serve_robots(is_head),
         ROUTE_FAVICON => serve_favicon(idx),
-        ROUTE_MEDIA => serve_stored(conn, req, is_head, data_dir, "media", true, true),
-        ROUTE_THUMB => serve_stored(conn, req, is_head, data_dir, "thumb", false, true),
-        ROUTE_STICKER => serve_sticker(conn, req, is_head, data_dir),
+        ROUTE_MEDIA => serve_stored(conn, req, is_head, data_dir, "media", true, true)?,
+        ROUTE_THUMB => serve_stored(conn, req, is_head, data_dir, "thumb", false, true)?,
+        ROUTE_STICKER => serve_sticker(conn, req, is_head, data_dir)?,
         ROUTE_RELEASE_COVER => {
             if !releases_enabled {
                 return status_reply(404u16, is_head)
             }
-            serve_stored(conn, req, is_head, data_dir, "cover", true, false)
+            serve_stored(conn, req, is_head, data_dir, "cover", true, false)?
         },
         _ => status_reply(404u16, is_head),
     }
@@ -242,7 +235,7 @@ priv fn serve_favicon(idx: AssetIndex) -> http.Response {
         .with_header("Location", idx.icon_url)
 }
 
-priv fn serve_icon(req: http.Request, is_head: bool, idx: AssetIndex) -> http.Response needs { std.sys.Fs, FileReplies } {
+priv fn serve_icon(req: http.Request, is_head: bool, idx: AssetIndex) -> http.Response needs { std.sys.Fs, FileReplies } fails { std.sys.IoError } {
     let .Some(raw) = req.param(0u64) else { return status_reply(404u16, is_head) }
     let .Some(name) = decode_single_segment(raw) else { return status_reply(404u16, is_head) }
     let .Some(etag) = idx.icon_etags.get_cloned_str(name) else { return status_reply(404u16, is_head) }
@@ -255,7 +248,7 @@ priv fn serve_icon(req: http.Request, is_head: bool, idx: AssetIndex) -> http.Re
         media_types_only: false,
         max_bytes: MAX_ICON_BYTES,
     }
-    serve_file(req, is_head, root, [name.clone()], name, policy, .Some(etag), .None)
+    serve_file(req, is_head, root, [name.clone()], name, policy, .Some(etag), .None)?
 }
 
 priv fn serve_stored(
@@ -266,7 +259,7 @@ priv fn serve_stored(
     kind: str,
     strong: bool,
     check_alias: bool,
-) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } {
+) -> http.Response needs { std.sys.Fs, sql.Db, FileReplies } fails { std.sys.IoError, sql.Error } {
     let .Some(name) = req.param(0u64) else { return status_reply(404u16, is_head) }
     if !is_valid_stored_name(name) {
         return status_reply(404u16, is_head)
@@ -284,19 +277,19 @@ priv fn serve_stored(
         max_bytes: std.sys.MAX_FILE_LEN,
     }
     let shard: str = name[0u64..2u64].clone()
-    let res = serve_file(req, is_head, root, [kind.clone(), shard, name.clone()], name, policy, .None, .Some(conn))
+    let res = serve_file(req, is_head, root, [kind.clone(), shard, name.clone()], name, policy, .None, .Some(conn))?
     if res.status == 404u16 && check_alias {
-        if lookup_media_alias(name, kind == "thumb") is .Some(alt) {
+        if lookup_media_alias(name, kind == "thumb")? is .Some(alt) {
             if is_valid_stored_name(alt) {
                 let alt_shard: str = alt[0u64..2u64].clone()
-                return serve_file(req, is_head, root, [kind.clone(), alt_shard, alt.clone()], alt, policy, .None, .Some(conn))
+                return serve_file(req, is_head, root, [kind.clone(), alt_shard, alt.clone()], alt, policy, .None, .Some(conn))?
             }
         }
     }
     res
 }
 
-priv fn serve_sticker(conn: http.ConnId, req: http.Request, is_head: bool, data_dir: str) -> http.Response needs { std.sys.Fs, FileReplies } {
+priv fn serve_sticker(conn: http.ConnId, req: http.Request, is_head: bool, data_dir: str) -> http.Response needs { std.sys.Fs, FileReplies } fails { std.sys.IoError } {
     let .Some(name) = req.param(0u64) else { return status_reply(404u16, is_head) }
     if !name.ends_with(".webp") {
         return status_reply(404u16, is_head)
@@ -317,10 +310,10 @@ priv fn serve_sticker(conn: http.ConnId, req: http.Request, is_head: bool, data_
         media_types_only: true,
         max_bytes: std.sys.MAX_FILE_LEN,
     }
-    serve_file(req, is_head, root, ["stickers", name.clone()], name, policy, .None, .Some(conn))
+    serve_file(req, is_head, root, ["stickers", name.clone()], name, policy, .None, .Some(conn))?
 }
 
-priv fn serve_static(req: http.Request, is_head: bool, param_idx: u64) -> http.Response needs { std.sys.Fs, FileReplies } {
+priv fn serve_static(req: http.Request, is_head: bool, param_idx: u64) -> http.Response needs { std.sys.Fs, FileReplies } fails { std.sys.IoError } {
     let .Some(raw) = req.param(param_idx) else { return status_reply(404u16, is_head) }
     let .Some(name) = decode_single_segment(raw) else { return status_reply(404u16, is_head) }
     let root = std.path.OsPath.from_str(STATIC_DIR)
@@ -332,7 +325,7 @@ priv fn serve_static(req: http.Request, is_head: bool, param_idx: u64) -> http.R
         media_types_only: false,
         max_bytes: std.sys.MAX_FILE_LEN,
     }
-    serve_file(req, is_head, root, [name.clone()], name, policy, .None, .None)
+    serve_file(req, is_head, root, [name.clone()], name, policy, .None, .None)?
 }
 
 priv fn serve_robots(is_head: bool) -> http.Response {
@@ -354,8 +347,8 @@ priv fn serve_file(
     preset_etag: Option<str>,
     // Set for uploads, which can be large. The files of the site itself are small.
     conn: Option<http.ConnId>,
-) -> http.Response needs { std.sys.Fs, FileReplies } {
-    let .Some((fd, stat)) = open_under_root(root, segs) else {
+) -> http.Response needs { std.sys.Fs, FileReplies } fails { std.sys.IoError } {
+    let .Some((fd, stat)) = open_under_root(root, segs)? else {
         return status_reply(404u16, is_head)
     }
     defer std.sys.Fs.close_quiet(move fd)
@@ -372,9 +365,7 @@ priv fn serve_file(
             .Weak => http.file_etag(total_len, stat.modified),
             .NameStrong => "\"${display_name}\"",
             .Sha256Prefix16 => {
-                let .Some(buf) = read_exact_range(fd, 0u64, total_len) else {
-                    return status_reply(500u16, is_head)
-                }
+                let buf = read_exact_range(fd, 0u64, total_len)?
                 let digest: [u8; 32] = std.crypto.sha256(buf.view_of())
                 let tag: str = "\"${hex_prefix(digest, 16u64)}\""
                 cached_body = .Some(move buf)
@@ -447,7 +438,7 @@ priv fn serve_file(
         FileReplies.start(c, path, total_len)
     }
 
-    let content_type: str = content_type_for(display_name, policy.media_types_only, fd, total_len, cached_body)
+    let content_type: str = content_type_for(display_name, policy.media_types_only, fd, total_len, cached_body)?
     let body: http.Body = if len == 0u64 {
         http.Body.Empty
     } else if is_head || whole {
@@ -465,10 +456,7 @@ priv fn serve_file(
                 }
             },
             .None => {
-                let .Some(buf) = read_exact_range(fd, offset, len) else {
-                    return status_reply(500u16, is_head)
-                }
-                http.Body.Bytes(std.bytes.Bytes.into_vec(move buf))
+                http.Body.Bytes(std.bytes.Bytes.into_vec(read_exact_range(fd, offset, len)?))
             },
         }
     }
@@ -491,49 +479,46 @@ priv fn serve_file(
     res
 }
 
-priv fn open_under_root(root: std.path.OsPath, segs: [str]) -> Option<(std.os.Fd, std.sys.Stat)> needs { std.sys.Fs } {
+/// `.None` when nothing is there. Any other failure is a fault of the server, not a wrong address.
+priv fn stat_opt(path: std.path.OsPath) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    .Some(std.sys.Fs.stat_os(path) catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => return .None,
+        e => fail e,
+    })
+}
+
+priv fn open_under_root(root: std.path.OsPath, segs: [str]) -> Option<(std.os.Fd, std.sys.Stat)> needs { std.sys.Fs } fails { std.sys.IoError } {
     if root.is_empty() || root.has_nul() || segs.len() == 0u64 {
         return .None
     }
-    let root_st: std.sys.Stat = try {
-        std.sys.Fs.stat_os(root)?
-    } catch {
-        std.sys.IoError { .. } => return .None,
-    }
+    let root_st = stat_opt(root)? ?? return .None
     if !(root_st.kind is .Dir) { return .None }
 
     let cur: std.path.OsPath = root.clone()
     let last_idx: u64 = segs.len() - 1u64
     for i in 0u64..last_idx {
         cur = cur.join_str(segs[i])
-        let st: std.sys.Stat = try {
-            std.sys.Fs.stat_os(cur)?
-        } catch {
-            std.sys.IoError { .. } => return .None,
-        }
+        let st = stat_opt(cur)? ?? return .None
         // Reject symlinks and non-directories at every intermediate path step.
         if !(st.kind is .Dir) { return .None }
     }
 
     let leaf: std.path.OsPath = cur.join_str(segs[last_idx])
-    let pre_st: std.sys.Stat = try {
-        std.sys.Fs.stat_os(leaf)?
-    } catch {
-        std.sys.IoError { .. } => return .None,
-    }
+    let pre_st = stat_opt(leaf)? ?? return .None
     if !(pre_st.kind is .File) { return .None }
 
     let fd: std.os.Fd = try {
         std.sys.Fs.open_os(leaf, std.sys.OpenHow.ReadNonBlockNoFollow)?
     } catch {
-        std.sys.IoError { .. } => return .None,
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        e => fail e,
     }
     let fd_st: std.sys.Stat = try {
         std.sys.Fs.stat_fd(fd)?
     } catch {
-        std.sys.IoError { .. } => {
+        e => {
             std.sys.Fs.close_quiet(move fd)
-            return .None
+            fail e
         },
     }
     if !(fd_st.kind is .File) || !file_ids_match(pre_st, fd_st) {
@@ -551,26 +536,22 @@ priv fn file_ids_match(a: std.sys.Stat, b: std.sys.Stat) -> bool {
     }
 }
 
-priv fn read_exact_range(fd: std.os.Fd, offset: u64, len: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+priv fn read_exact_range(fd: std.os.Fd, offset: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
     if offset > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - offset {
-        return .None
+        fail std.sys.IoError { kind: .Invalid, path: "" }
     }
     let cap: u64 = if len < READ_INIT_CAP { len } else { READ_INIT_CAP }
     let buf = std.bytes.Bytes.with_capacity(cap)
     let got: u64 = 0u64
     while got < len {
         let want: u64 = len - got
-        let n: u64 = try {
-            std.sys.Fs.read_at(fd, offset + got, want, mut buf)?
-        } catch {
-            std.sys.IoError { .. } => return .None,
-        }
+        let n = std.sys.Fs.read_at(fd, offset + got, want, mut buf)?
         if n == 0u64 || n > want {
-            return .None
+            fail std.sys.IoError { kind: .UnexpectedEof, path: "" }
         }
         got += n
     }
-    .Some(move buf)
+    buf
 }
 
 priv fn content_type_for(
@@ -579,7 +560,7 @@ priv fn content_type_for(
     fd: std.os.Fd,
     total_len: u64,
     cached: Option<std.bytes.Bytes>,
-) -> str needs { std.sys.Fs } {
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if media_types_only {
         return match media_mime(name) {
             .Some(ct) => ct,
@@ -611,7 +592,7 @@ priv fn content_type_for(
                     m
                 }
             },
-            .None => sniff_from_file(fd, total_len, cached),
+            .None => sniff_from_file(fd, total_len, cached)?,
         },
     }
 }
@@ -620,7 +601,7 @@ priv fn sniff_from_file(
     fd: std.os.Fd,
     total_len: u64,
     cached: Option<std.bytes.Bytes>,
-) -> str needs { std.sys.Fs } {
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if total_len == 0u64 {
         return std.mime.sniff(b"")
     }
@@ -631,10 +612,7 @@ priv fn sniff_from_file(
             let n: u64 = if bv.len() < want { bv.len() } else { want }
             std.mime.sniff(bv[0u64..n])
         },
-        .None => match read_exact_range(fd, 0u64, want) {
-            .Some(prefix) => std.mime.sniff(prefix.view_of()),
-            .None => "application/octet-stream",
-        },
+        .None => std.mime.sniff(read_exact_range(fd, 0u64, want)?.view_of()),
     }
 }
 
@@ -687,6 +665,8 @@ priv fn decode_single_segment(raw: str) -> Option<str> {
         return .None
     }
     let b: [u8] = decoded
+    // The disk refuses a longer name with an error, and the name comes from the visitor.
+    if b.len() > 255 { return .None }
     for i in 0u64..b.len() {
         let c: u8 = b[i]
         if c < 0x20u8 || c == 0x7Fu8 || c == '/' || c == '\\' {

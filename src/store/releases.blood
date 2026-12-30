@@ -88,7 +88,7 @@ priv fn parse_i64_csv(s: str) -> Vec<i64> {
     let out: Vec<i64> = []
     if s.is_empty() { return out }
     for part in s.split(",") {
-        let v = std.num.parse_i64(part) catch { _ => continue }
+        let v = std.num.parse_i64(part) ?? continue
         out.push(v)
     }
     out
@@ -293,7 +293,7 @@ pub fn set_release_covers(ids: [i64], froms: [str], names: [str]) needs { sql.Db
         b.push_byte('}')
     }
     b.push_byte(']')
-    let json = b.to_str() catch { _ => "[]" }
+    let json = b.into_str_lossy()
     write { mut tx =>
         let _ = provide { sql.InTx(tx.id()) } { sql.exec(
             "UPDATE release_posts p SET cover = t.name, cover_from = t.source FROM jsonb_to_recordset($1::jsonb) AS t(id bigint, source text, name text) WHERE p.id = t.id",
@@ -348,11 +348,13 @@ pub fn start_release_check() needs { sql.Db } fails { sql.Error } {
     let _ = sql.exec("UPDATE release_checks SET started_at = now(), error = 'interrupted'", [])?
 }
 
-pub fn finish_release_check(failure: str) needs { sql.Db } fails { sql.Error } {
+pub fn finish_release_check(failure: str) needs { sql.Db, Changes } fails { sql.Error } {
     let _ = sql.exec(
         "UPDATE release_checks SET error = $1, finished_at = CASE WHEN $1 = '' THEN now() ELSE finished_at END",
         [sql.Val.Text(failure.clone())],
     )?
+    // The page shows when the last good check ended.
+    if failure.is_empty() { Changes.raise() }
 }
 
 priv fn artists_to_json(artists: [releases.ReleaseArtist]) -> str {
@@ -367,5 +369,5 @@ priv fn artists_to_json(artists: [releases.ReleaseArtist]) -> str {
         b.push_byte('}')
     }
     b.push_byte(']')
-    b.to_str() catch { _ => "[]" }
+    b.into_str_lossy()
 }

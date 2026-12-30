@@ -158,7 +158,7 @@ priv fn lock_and_load_settings() -> Settings needs { sql.Db } fails { sql.Error 
 }
 
 priv fn apply_settings_cur(by: board.Staff, current: Settings, next: Settings) needs { sql.Db } fails { sql.Error } {
-    let changes = board.settings_changes(current, next)
+    let changes = board.settings_changes(current, next) catch { _ => fail sql.Error.Decode }
     if changes.is_empty() {
         return
     }
@@ -256,10 +256,7 @@ pub fn update_board(by: board.Staff, b: Board) needs { sql.Db, Changes } fails {
                 fail board.Failure.NotFound
             }
             if b.staff_only {
-                unlink_cur(b.slug) catch {
-                    board.Failure.NotFound => (),
-                    e => fail e,
-                }
+                let _ = unlink_cur(b.slug)?
             }
             log_action(by, "Board settings", .Some(b.slug.clone()), .None, "")?
         }
@@ -519,7 +516,8 @@ pub fn unlink(by: board.Staff, slug: str) needs { sql.Db, Changes } fails { sql.
     out
 }
 
-priv fn unlink_cur(slug: str) needs { sql.Db } fails { sql.Error, board.Failure } {
+/// Tells whether the board had a chat.
+priv fn unlink_cur(slug: str) -> bool needs { sql.Db } fails { sql.Error } {
     let _ = sql.exec(
         "UPDATE telegram_topics SET enabled = false WHERE board = $1 AND enabled",
         [sql.Val.Text(slug.clone())],
@@ -532,9 +530,7 @@ priv fn unlink_cur(slug: str) needs { sql.Db } fails { sql.Error, board.Failure 
         "DELETE FROM telegram_outbox WHERE board = $1 AND delete_message IS NULL AND topic_action IS DISTINCT FROM 'close'",
         [sql.Val.Text(slug.clone())],
     )?
-    if affected == 0 {
-        fail board.Failure.NotFound
-    }
+    affected > 0
 }
 
 pub fn retry_failed() needs { sql.Db } fails { sql.Error } {

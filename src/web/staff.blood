@@ -118,14 +118,14 @@ priv fn form_number(pairs: [(str, str)], key: str) -> i64 {
     if s.is_empty() {
         return -1
     }
-    std.num.parse_i64(s) catch { _ => -1 }
+    std.num.parse_i64(s) ?? -1
 }
 
 priv fn chosen_thread(field: str) -> Option<i64> {
     if field.is_empty() {
         return .None
     }
-    let id = std.num.parse_i64(field) catch { _ => return .None }
+    let id = std.num.parse_i64(field) ?? return .None
     if id == 0 { .None } else { .Some(id) }
 }
 
@@ -229,7 +229,7 @@ pub fn logout(_v: Visitor, mut req: http.Request) -> http.Response needs { Site,
     see_other("/").with_added_header("Set-Cookie", cookie)
 }
 
-pub fn moderate(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library } fails { sql.Error, board.Failure } {
+pub fn moderate(v: Visitor, mut req: http.Request) -> http.Response needs { sql.Db, store.Changes, live.Hub, media.Library, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let s = require_staff(v)?
     let post_id = path_id(req, 0)?
     let target = store.post_target(post_id)? ?? fail board.Failure.NotFound
@@ -469,7 +469,7 @@ pub fn telegram_options(v: Visitor, mut req: http.Request) -> http.Response need
     see_other("/staff/boards/${slug}")
 }
 
-pub fn update_chat_thread(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, live.Hub, media.Library, telegram.Forum, UploadGate, std.sys.Fs, std.sys.Random } fails { sql.Error, board.Failure } {
+pub fn update_chat_thread(v: Visitor, mut req: http.Request) -> http.Response needs { rooms.Service, Site, sql.Db, store.Changes, live.Hub, media.Library, telegram.Forum, UploadGate, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error, board.Failure } {
     let s = require_admin(v)?
     let slug = req.param(0) ?? fail board.Failure.NotFound
     let b = find_owned_board(v, slug)?
@@ -645,7 +645,7 @@ priv fn push_num(mut out: str, n: i64) {
 }
 
 priv fn push_stamp_encoded(mut out: str, encoded: str) {
-    let sep = encoded.find("|") catch { _ => 0 }
+    let sep = encoded.find("|") ?? 0
     if sep == 0 {
         esc(mut out, encoded)
         return
@@ -824,7 +824,7 @@ priv fn render_staff_boards(p: pages.Page, blank: store.Board) -> str {
     push_staff_tabs(mut out, p, "Boards")
     out.push("<ul class=\"rows\">")
     for b in p.boards {
-        if posts.role_rank(board.role_on(p.staff.clone(), b.slug)) >= posts.role_rank(.Owner) {
+        if posts.role_rank(board.role_on(p.staff, b.slug)) >= posts.role_rank(.Owner) {
             out.push("<li><a href=\"/staff/boards/")
             esc(mut out, b.slug)
             out.push("\">/")

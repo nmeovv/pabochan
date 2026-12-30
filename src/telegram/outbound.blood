@@ -448,8 +448,8 @@ priv fn attach(cfg: config.Config, mut params: Params, mut inputs: Vec<InputFile
     fails { board.Failure }
 {
     let path = media.shard_path(cfg.data_dir, "media", store.file_source_name(f))
-    if !(std.sys.Fs.exists(path) catch { _ => false }) { fail .Internal("the file of a post is not on disk") }
-    let base = std.path.file_name(f.name) catch { _ => "file" }
+    if !(std.sys.Fs.exists(path) catch { _ => fail .Internal("look up the file of a post") }) { fail .Internal("the file of a post is not on disk") }
+    let base = std.path.file_name(f.name) ?? "file"
     inputs.push(InputFile { field: field.clone(), name: base, path })
     // Telegram cannot blur the preview of a document.
     if f.kind != "video" || f.thumb_ext.is_empty() || (f.spoiler && !hidden) { return }

@@ -20,11 +20,6 @@ pub fn default_source() -> SourceConfig {
     SourceConfig { base_url: SOURCE_URL, pause_ms: DEFAULT_PAUSE_MS }
 }
 
-pub fn source_with_base(base_url: str, pause_ms: u64) -> SourceConfig {
-    let b = if base_url.ends_with("/") { base_url[0..base_url.len() - 1].clone() } else { base_url.clone() }
-    SourceConfig { base_url: b, pause_ms }
-}
-
 pub struct SourceEntry {
     pub id: i64,
     pub modified_gmt: str,
@@ -146,7 +141,7 @@ priv fn source_get(cfg: SourceConfig, url: str, limit: u64) -> (http.ClientHeade
 
 priv fn header_i64(headers: http.ClientHeaders, name: str) -> i64 {
     match headers.get(name) {
-        .Some(v) => std.num.parse_i64(v.trim()) catch { _ => 0 },
+        .Some(v) => std.num.parse_i64(v.trim()) ?? 0,
         .None => 0,
     }
 }
@@ -166,18 +161,18 @@ priv fn parse_index_json(data: [u8]) -> Vec<SourceEntry> fails { SourceError } {
         if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
             while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
                 if f.key_eq("id") {
-                    id = (f.value.as_i64() catch { _ => 0 })
+                    id = f.value.as_i64() catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("modified_gmt") {
-                    mod_gmt = (f.value.as_str() catch { _ => "" })
+                    mod_gmt = f.value.as_str() catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("group") {
                     let gc = f.value
-                    groups = read_i64_array(mut gc)
+                    groups = read_i64_array(mut gc) catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("artist_solo") {
                     let sc = f.value
-                    soloists = read_i64_array(mut sc)
+                    soloists = read_i64_array(mut sc) catch { _ => fail SourceError { msg: "bad json" } }
                 } else {
                     let skip = f.value
-                    let _ = try skip.skip_value()
+                    skip.skip_value() catch { _ => fail SourceError { msg: "bad json" } }
                 }
             }
         }
@@ -189,17 +184,15 @@ priv fn parse_index_json(data: [u8]) -> Vec<SourceEntry> fails { SourceError } {
     out
 }
 
-priv fn read_i64_array(mut c: std.json.Cursor) -> Vec<i64> {
+priv fn read_i64_array(mut c: std.json.Cursor) -> Vec<i64> fails { std.json.Bad } {
     let out: Vec<i64> = []
-    if !((c.kind() catch { _ => return out }) is .Array) {
-        let _ = try c.skip_value()
+    if !(c.kind()? is .Array) {
+        c.skip_value()?
         return out
     }
-    while (c.next_elem() catch { _ => return out }) is .Some(elem) {
+    while c.next_elem()? is .Some(elem) {
         let ec = elem
-        if (try ec.as_i64()) is .Ok(v) {
-            out.push(v)
-        }
+        out.push(ec.as_i64()?)
     }
     out
 }
@@ -221,24 +214,24 @@ priv fn parse_details_json(data: [u8]) -> Vec<SourceDetail> fails { SourceError 
         if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
             while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
                 if f.key_eq("id") {
-                    id = f.value.as_i64() catch { _ => 0 }
+                    id = f.value.as_i64() catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("link") {
-                    link = f.value.as_str() catch { _ => "" }
+                    link = f.value.as_str() catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("title") {
                     let tc = f.value
-                    title = read_rendered(mut tc)
+                    title = read_rendered(mut tc) catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("content") {
                     let cc = f.value
-                    content = read_rendered(mut cc)
+                    content = read_rendered(mut cc) catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("excerpt") {
                     let exc = f.value
-                    excerpt = read_rendered(mut exc)
+                    excerpt = read_rendered(mut exc) catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("_embedded") {
                     let emb = f.value
-                    cover_url = read_embedded_cover(mut emb)
+                    cover_url = read_embedded_cover(mut emb) catch { _ => fail SourceError { msg: "bad json" } }
                 } else {
                     let skip = f.value
-                    let _ = try skip.skip_value()
+                    skip.skip_value() catch { _ => fail SourceError { msg: "bad json" } }
                 }
             }
         }
@@ -247,42 +240,42 @@ priv fn parse_details_json(data: [u8]) -> Vec<SourceDetail> fails { SourceError 
     out
 }
 
-priv fn read_rendered(mut c: std.json.Cursor) -> str {
-    if !((c.kind() catch { _ => return "" }) is .Object) {
-        let _ = try c.skip_value()
+priv fn read_rendered(mut c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(c.kind()? is .Object) {
+        c.skip_value()?
         return ""
     }
     let out = ""
-    while (c.next_field() catch { _ => return out }) is .Some(f) {
+    while c.next_field()? is .Some(f) {
         if f.key_eq("rendered") {
-            out = f.value.as_str() catch { _ => "" }
+            out = f.value.as_str()?
         } else {
             let skip = f.value
-            let _ = try skip.skip_value()
+            skip.skip_value()?
         }
     }
     out
 }
 
-priv fn read_embedded_cover(mut c: std.json.Cursor) -> str {
-    if !((c.kind() catch { _ => return "" }) is .Object) {
-        let _ = try c.skip_value()
+priv fn read_embedded_cover(mut c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(c.kind()? is .Object) {
+        c.skip_value()?
         return ""
     }
     let out = ""
-    while (c.next_field() catch { _ => return out }) is .Some(f) {
+    while c.next_field()? is .Some(f) {
         if f.key_eq("wp:featuredmedia") {
             let ac = f.value
-            if (ac.kind() catch { _ => return out }) is .Array {
-                if (ac.next_elem() catch { _ => return out }) is .Some(item) {
+            if ac.kind()? is .Array {
+                if ac.next_elem()? is .Some(item) {
                     let ic = item
-                    if (ic.kind() catch { _ => return out }) is .Object {
-                        while (ic.next_field() catch { _ => return out }) is .Some(mf) {
+                    if ic.kind()? is .Object {
+                        while ic.next_field()? is .Some(mf) {
                             if mf.key_eq("source_url") {
-                                out = mf.value.as_str() catch { _ => "" }
+                                out = mf.value.as_str()?
                             } else {
                                 let skip = mf.value
-                                let _ = try skip.skip_value()
+                                skip.skip_value()?
                             }
                         }
                     }
@@ -290,7 +283,7 @@ priv fn read_embedded_cover(mut c: std.json.Cursor) -> str {
             }
         } else {
             let skip = f.value
-            let _ = try skip.skip_value()
+            skip.skip_value()?
         }
     }
     out
@@ -309,12 +302,12 @@ priv fn parse_artists_json(data: [u8]) -> Vec<ReleaseArtist> fails { SourceError
         if (ec.kind() catch { _ => fail SourceError { msg: "bad json" } }) is .Object {
             while (ec.next_field() catch { _ => fail SourceError { msg: "bad json" } }) is .Some(f) {
                 if f.key_eq("id") {
-                    id = f.value.as_i64() catch { _ => 0 }
+                    id = f.value.as_i64() catch { _ => fail SourceError { msg: "bad json" } }
                 } else if f.key_eq("name") {
-                    name = f.value.as_str() catch { _ => "" }
+                    name = f.value.as_str() catch { _ => fail SourceError { msg: "bad json" } }
                 } else {
                     let skip = f.value
-                    let _ = try skip.skip_value()
+                    skip.skip_value() catch { _ => fail SourceError { msg: "bad json" } }
                 }
             }
         }

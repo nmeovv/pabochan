@@ -25,7 +25,7 @@ pub layer Server(clients: identity.Resolver): http.Exchange needs { live.HubCont
         // Without the address a ban or a limit would hit the wrong person, so there is no answer to guess.
         if !Peers.learn(meta.conn_id) { return .Reply(http.Response.status(503)) }
         let peer = Peers.address(meta.conn_id) ?? return .Reply(http.Response.status(503))
-        let ip = identity.client_ip(clients, peer, header_values(req, clients.header)) catch { _ => peer }
+        let ip = identity.client_ip(clients, peer, header_values(req, clients.header)) ?? return .Reply(http.Response.status(503))
         let head = req.head()
         let body = if head.chunked || head.content_length > UPLOAD_LIMIT { UPLOAD_LIMIT } else { head.content_length }
         if !BodyBudget.claim(meta.conn_id, identity.network(ip), body) { return .Reply(plain_failure(req, .En, .Busy)) }
@@ -79,8 +79,11 @@ pub layer Workers(pool: sql.pg.Pool): http.WorkerHandler
         }
         provide { sql.pg.Pooled(pool) } {
             if is_file_route(rid) {
-                let settings = current_settings() catch { _ => store.Settings {} }
-                let resp = assets.handle_with(meta.conn_id, req, Site.config().data_dir, Site.assets(), settings.releases)
+                let settings = current_settings() catch { e => {
+                    log_error(req, "load the settings: $e")
+                    store.Settings {}
+                } }
+                let resp = asset_response(meta.conn_id, req, settings.releases)
                 return assets.send(req, maybe_gzip(req, resp))
             }
             if !is_static_route(rid) && !check_cross_origin(req, Site.config().origin) {
@@ -88,11 +91,27 @@ pub layer Workers(pool: sql.pg.Pool): http.WorkerHandler
                 return .Reply(resp)
             }
             if is_static_route(rid) {
-                let resp = assets.handle_with(meta.conn_id, req, Site.config().data_dir, Site.assets(), false)
+                let resp = asset_response(meta.conn_id, req, false)
                 return .Reply(maybe_gzip(req, resp))
             }
             dispatch(eff_meta, mut req)
         }
+    }
+}
+
+priv fn asset_response(conn: http.ConnId, req: http.Request, releases_enabled: bool) -> http.Response
+    needs { Site, sql.Db, assets.FileReplies, std.sys.Fs, std.sys.Stdio }
+{
+    assets.handle_with(conn, req, Site.config().data_dir, Site.assets(), releases_enabled) catch {
+        std.sys.IoError { kind, .. } => {
+            log_error(req, "read a file: $kind")
+            plain_failure(req, .En, .Internal("read a file"))
+        },
+        sql.Error.Busy | sql.Error.Timeout => plain_failure(req, .En, .Busy),
+        e => {
+            log_error(req, "look up a file: $e")
+            plain_failure(req, .En, .Internal("look up a file"))
+        },
     }
 }
 
@@ -165,9 +184,13 @@ priv fn dispatch(meta: http.RequestMeta, mut req: http.Request) -> http.Outcome
         sql.Error.Busy | sql.Error.Timeout => {
             return .Reply(fail_response(req, .None, board.Failure.Busy))
         },
-        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
-            log_error(req, "identify sql error")
-            return .Reply(fail_response(req, .None, board.Failure.Internal("identify sql")))
+        sql.Error.Connection => {
+            log_error(req, "identify: no database connection")
+            return .Reply(fail_response(req, .None, board.Failure.Internal("sql")))
+        },
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            log_error(req, "identify: a query failed")
+            return .Reply(fail_response(req, .None, board.Failure.Internal("sql")))
         },
         board.Failure.Internal(msg) => {
             log_error(req, msg)
@@ -208,8 +231,16 @@ priv fn dispatch(meta: http.RequestMeta, mut req: http.Request) -> http.Outcome
 
     let out = answer(meta, mut req, v) catch {
         sql.Error.Busy | sql.Error.Timeout => .Reply(fail_response(req, .Some(v), board.Failure.Busy)),
-        sql.Error.Connection | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
-            log_error(req, "sql error")
+        sql.Error.Connection => {
+            log_error(req, "no database connection")
+            .Reply(fail_response(req, .Some(v), board.Failure.Internal("sql")))
+        },
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint => {
+            log_error(req, "a write broke a database constraint")
+            .Reply(fail_response(req, .Some(v), board.Failure.Internal("sql")))
+        },
+        sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            log_error(req, "a query or its answer is wrong")
             .Reply(fail_response(req, .Some(v), board.Failure.Internal("sql")))
         },
         board.Failure.Internal(msg) => {
@@ -291,7 +322,7 @@ priv fn answer(meta: http.RequestMeta, mut req: http.Request, v: Visitor) -> htt
         UPDATE_ROOM => http.Outcome.Reply(update_room(v, req)?),
         ARCHIVE_ROOM => http.Outcome.Reply(archive_room(v, req)?),
         RELEASES_SLASH => http.Outcome.Reply(releases_slash(v, req)),
-        RELEASES => http.Outcome.Reply(releases_page(v, req)?),
+        RELEASES => http.Outcome.Reply(handle_cached_page(meta.route_id, req, v)?),
         STAFF_RELEASES => http.Outcome.Reply(staff_releases(v, req)?),
         SAVE_RELEASE_SETTINGS => http.Outcome.Reply(save_release_settings(v, req)?),
         SAVE_RELEASE_ARTISTS => http.Outcome.Reply(save_release_artists(v, req)?),
@@ -326,14 +357,14 @@ priv fn fill_form(move resp: http.Response, req: http.Request, v: Visitor) -> ht
             }
         }
     }
-    let stamp = new_stamp(Site.config().hasher())
+    let stamp = new_stamp(Site.config().hasher())?
     resp.body = .Text(html.replace(pages.EMPTY_STAMP, "name=\"form_ts\" value=\"$stamp\""))
     resp
 }
 
-/// Home, board and thread pages are built once for all visitors with the same language, theme and frame.
+/// Home, board, thread and release pages are built once for all visitors with the same language, theme and frame.
 priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http.Response
-    needs { rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, FragmentCache, SettingsCache, Gate, std.sys.Clock, std.sys.Fs }
+    needs { Limiters, rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, FragmentCache, SettingsCache, Gate, std.sys.Clock, std.sys.Fs }
     fails { sql.Error, board.Failure }
 {
     // Everything a page takes from the visitor is in the key, except the form, which `fill_form` completes.
@@ -352,8 +383,7 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
     }
     let version = store.Changes.count()
     if FragmentCache.get(full_key, version) is .Some(hit) {
-        let status: u16 = if hit.pages >= 100 && hit.pages <= 599 { hit.pages.to_u16() } else { 200 }
-        return http.Response.text(status, hit.html.clone()).with_content_type("text/html; charset=utf-8")
+        return http.Response.text(200, hit.html.clone()).with_content_type("text/html; charset=utf-8")
     }
     let deadline = now_ms() + BUILD_TIMEOUT_MS
     loop {
@@ -361,8 +391,7 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
             break
         }
         if FragmentCache.get(full_key, version) is .Some(hit) {
-            let status: u16 = if hit.pages >= 100 && hit.pages <= 599 { hit.pages.to_u16() } else { 200 }
-            return http.Response.text(status, hit.html.clone()).with_content_type("text/html; charset=utf-8")
+            return http.Response.text(200, hit.html.clone()).with_content_type("text/html; charset=utf-8")
         }
         if now_ms() >= deadline {
             fail board.Failure.Busy
@@ -376,15 +405,12 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
     if resp.status == 200 {
         let body_str = match resp.body {
             .Text(s) => s.clone(),
-            .Bytes(bv) => std.text.from_utf8_slice(bv.view_of()) catch { _ => "" },
-            _ => "",
+            // An empty copy would be served to everyone until the next change.
+            _ => return resp,
         }
         let size = body_str.len()
         FragmentCache.put(full_key, version, Fragment {
             html: body_str,
-            description: "",
-            image: "",
-            pages: resp.status.to_i64(),
             size,
         })
     }
@@ -392,19 +418,22 @@ priv fn handle_cached_page(route_id: u32, req: http.Request, v: Visitor) -> http
 }
 
 priv fn run_page_route(route_id: u32, v: Visitor, req: http.Request) -> http.Response
-    needs { rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, std.sys.Clock, std.sys.Fs }
+    needs { Limiters, Gate, rooms.Service, Site, sql.Db, store.Changes, pages.PreviewCache, http.Client, std.sys.Clock, std.sys.Fs }
     fails { sql.Error, board.Failure }
 {
     match route_id {
         HOME => home_page(v, req)?,
         BOARD_PAGE => board_page(v, req)?,
+        RELEASES => releases_page(v, req)?,
         _ => thread_page(v, req)?,
     }
 }
 
-priv fn cache_key_for(req: http.Request) -> str {
+priv fn cache_key_for(req: http.Request) -> str needs { std.sys.Clock } {
     match req.route_id {
-        HOME => "home",
+        // Release lists split at today in Korea.
+        HOME => "home/${releases.korean_today().3}",
+        RELEASES => "releases/${releases.korean_today().3}",
         BOARD_PAGE => {
             let slug = req.param(0) ?? return ""
             "board/$slug"
@@ -444,7 +473,7 @@ priv fn handle_add_slash(req: http.Request, v: Visitor) -> http.Response
 }
 
 priv fn handle_set_lang(req: http.Request, cfg: config.Config) -> http.Response {
-    let pairs = form(req) catch { _ => [] }
+    let pairs = form(req) ?? []
     let raw_lang = field(pairs, "lang")
     let lang = if raw_lang == "ru" { "ru" } else { "en" }
     let back = field(pairs, "back")
@@ -680,7 +709,7 @@ priv fn fill_numbers(format: str, values: [i64]) -> str {
     let out = ""
     let rest = format.clone()
     for n in values {
-        let at = rest.find("%d") catch { _ => break }
+        let at = rest.find("%d") ?? break
         out.push(rest[0..at])
         std.text.push_i64(mut out, n)
         rest = rest[(at + 2)..rest.len()].clone()
@@ -700,7 +729,7 @@ priv fn utc_minute(unix_ms: i64) -> str {
 }
 
 priv fn fail_response(req: http.Request, v: Option<Visitor>, f: board.Failure) -> http.Response
-    needs { rooms.Service, Site, sql.Db, store.Changes, SettingsCache, std.sys.Fs }
+    needs { rooms.Service, Site, sql.Db, store.Changes, SettingsCache, std.sys.Fs, std.sys.Stdio }
 {
     let lang: markup.Lang = match v {
         .Some(vis) => vis.lang,
@@ -711,8 +740,14 @@ priv fn fail_response(req: http.Request, v: Option<Visitor>, f: board.Failure) -
         let heading = if status == 404 { "Not found" } else { "Something went wrong" }
         let cfg = Site.config()
         let site = pages.make_site_info(cfg.site_name, cfg.origin, cfg.timezone)
-        let settings = current_settings() catch { _ => store.Settings {} }
-        let boards = current_boards() catch { _ => [] }
+        let settings = current_settings() catch { e => {
+            log_error(req, "settings of an error page: $e")
+            store.Settings {}
+        } }
+        let boards = current_boards() catch { e => {
+            log_error(req, "boards of an error page: $e")
+            []
+        } }
         let p = pages.build_page(vis, pages.tr(lang, heading), site, settings, move boards, pages.watched_cards())
         pages.render_message_page(status, p, heading, text)
     } else {
@@ -748,7 +783,7 @@ pub fn log_error(req: http.Request, msg: str) needs { std.sys.Stdio } {
         .Options => "OPTIONS",
         _ => "OTHER",
     }
-    let path = std.text.from_utf8_slice(req.path()) catch { _ => "/" }
+    let path = std.text.from_utf8_lossy(req.path())
     let line = "{\"level\":\"ERROR\",\"msg\":${std.json.encode(msg)},\"method\":${std.json.encode(method)},\"path\":${std.json.encode(path)}}"
     std.sys.Stdio.eprintln(line)
 }

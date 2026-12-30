@@ -254,7 +254,7 @@ pub fn ascii_lower(s: str) -> str {
             b.push_byte(c)
         }
     }
-    b.to_str() catch { _ => s.clone() }
+    b.into_str_lossy()
 }
 
 pub fn normalize_line(s: str) -> str {

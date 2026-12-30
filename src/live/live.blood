@@ -186,14 +186,18 @@ pub layer HubControl.Memory: HubControl needs { http.SseHub, std.sys.Random } fa
     }
 }
 
-pub layer Hub.Live(pool: sql.pg.Pool, tz: str, origin: str): Hub needs { HubControl, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn log_read(what: str, e: sql.Error) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"ERROR\",\"msg\":${std.json.encode(what)},\"err\":${std.json.encode("$e")}}")
+}
+
+pub layer Hub.Live(pool: sql.pg.Pool, tz: str, origin: str): Hub needs { HubControl, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     fn posted(post_id: i64, thread_id: i64) {
         let want_en = HubControl.wanted(thread_id, .En)
         let want_ru = HubControl.wanted(thread_id, .Ru)
         if !want_en && !want_ru { return }
         provide { sql.pg.Pooled(pool) } {
-            let settings = store.load_settings() catch { _ => return }
-            let p_opt = store.post(post_id, settings, tz) catch { _ => return }
+            let settings = store.load_settings() catch { e => return log_read("read a new post back", e) }
+            let p_opt = store.post(post_id, settings, tz) catch { e => return log_read("read a new post back", e) }
             let .Some(post) = p_opt else { return }
             let id_str = ""
             std.text.push_i64(mut id_str, post.id)
@@ -212,7 +216,7 @@ pub layer Hub.Live(pool: sql.pg.Pool, tz: str, origin: str): Hub needs { HubCont
     fn reacted(thread_id: i64, post_id: i64) {
         if !HubControl.has_readers(thread_id) { return }
         provide { sql.pg.Pooled(pool) } {
-            let counts = store.reactions(post_id) catch { _ => return }
+            let counts = store.reactions(post_id) catch { e => return log_read("read the reactions back", e) }
             let data = encode_reactions_event(post_id, counts.view_of())
             HubControl.send(.Some(thread_id), .None, http.SseFrame { event: "reactions", id: "", data })
         }
@@ -220,8 +224,8 @@ pub layer Hub.Live(pool: sql.pg.Pool, tz: str, origin: str): Hub needs { HubCont
     fn poll_voted(thread_id: i64, post_id: i64) {
         if !HubControl.has_readers(thread_id) { return }
         provide { sql.pg.Pooled(pool) } {
-            let settings = store.load_settings() catch { _ => return }
-            let poll_opt = store.poll(post_id, settings.mask_mentions) catch { _ => return }
+            let settings = store.load_settings() catch { e => return log_read("read a poll back", e) }
+            let poll_opt = store.poll(post_id, settings.mask_mentions) catch { e => return log_read("read a poll back", e) }
             let .Some(poll) = poll_opt else { return }
             let data = encode_poll_event(post_id, poll)
             HubControl.send(.Some(thread_id), .None, http.SseFrame { event: "poll", id: "", data })

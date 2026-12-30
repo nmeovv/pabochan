@@ -65,7 +65,7 @@ priv struct TopicJson {
 }
 
 /// Fails unless the bot can create topics in the chat.
-priv fn check_rights(chat_id: i64) needs { Api, sql.Db } fails { board.Failure } {
+priv fn check_rights(chat_id: i64) needs { Api, sql.Db, std.sys.Stdio } fails { board.Failure } {
     let .Some(me) = Api.me() else { fail .Invalid("Turn on the Telegram bot first.") }
     if mode() != board.TELEGRAM_ON { fail .Invalid("Turn on the Telegram bot first.") }
     let p = Params.new()
@@ -102,10 +102,10 @@ priv fn change_topic(staff_id: i64, thread_id: i64, on: bool) needs { Api, sql.D
     let p = Params.new()
     p.int("chat_id", t.chat_id)
     p.text("name", if t.subject.is_empty() { "/${t.board}/ #$thread_id" } else { t.subject.clone() })
-    let made = decode<TopicJson>(Api.call("createForumTopic", p) catch { e => {
+    let made = try { decode<TopicJson>(Api.call("createForumTopic", p)?)? } catch { e => {
         log("WARN", "create a forum topic", error_text(e))
-        "{}"
-    } }) catch { _ => TopicJson {} }
+        TopicJson {}
+    } }
     if made.message_thread_id == 0 { fail board.Failure.Invalid("Could not create the Telegram topic. Check the topic list before you try again.") }
     t.topic_id = made.message_thread_id
     t.broken = false

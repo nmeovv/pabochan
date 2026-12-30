@@ -130,7 +130,7 @@ pub fn reports(boards: Option<Vec<str>>, mask_mentions: bool, timezone: str) -> 
     )?
     let out: Vec<board.Report> = []
     for r in rows {
-        let reasons: Vec<str> = std.json.decode<Vec<str>>(r.reasons_json) catch { _ => [] }
+        let reasons: Vec<str> = std.json.decode<Vec<str>>(r.reasons_json) catch { _ => fail .Decode }
         out.push(board.Report {
             post_id: r.post_id,
             thread_id: r.thread_id,
