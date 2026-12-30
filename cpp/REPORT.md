@@ -49,7 +49,7 @@ Compressed page size in bytes:
 
 ## Blood, from the handoff
 
-`HANDOFF.md` has one run of a full rewrite in Blood 0.0.26, on a VM with 8 x86-64 cores. Its code is not published and it was not measured again here. Requests per second from two machines cannot be compared directly, so each version is divided by Go on its own machine. The C++ setup is the one closest to Blood: gzip 1 and whole pages cached, one run.
+`HANDOFF.md` has one run of a full rewrite in Blood 0.0.26, on a VM with 8 x86-64 cores. Its code has since been published on the `feat/blood` branch, but it was not measured again here. Requests per second from two machines cannot be compared directly, so each version is divided by Go on its own machine. The C++ setup is the one closest to Blood: gzip 1 and whole pages cached, one run.
 
 | Page | C++ / Go | Blood / Go | Blood for any x86-64 / Go | Go there, req/s | Blood there, req/s | Go there, CPU us/req | Blood there, CPU us/req |
 |---|---|---|---|---|---|---|---|
