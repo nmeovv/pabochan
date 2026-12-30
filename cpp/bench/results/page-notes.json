@@ -1,0 +1,10 @@
+{
+  "title": "C++ is faster on 5 of 7 pages",
+  "lead": "The same pages and data on the same 4 cores. Both servers return the same HTML, compressed to about the same size.",
+  "notes": [
+    "The board page and the very long thread are big, so compressing them takes most of the time. With the lightest compression C++ is 1.1 to 1.9 times faster than Go on every page, but pages are up to 14% bigger.",
+    "Caching whole pages in C++ helped only the release calendar, which became about 1.8 times faster than in this chart.",
+    "The C++ version only shows pages. It has no posting, uploads, Telegram or background jobs, so it is not a replacement for Go yet."
+  ],
+  "footer": "Middle result of three runs, 30 December 2026, Apple M3 Pro, 32 connections. Go 1.27.5 with its default compression; C++20 with userver 3.3, gzip level 3."
+}

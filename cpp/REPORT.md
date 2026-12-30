@@ -28,6 +28,25 @@ Compressed page size in bytes:
 | `/b/?page=2` | 5,011 | 5,054 | 5,253 |
 | `/static/app.css` | 14,563 | 14,447 | 15,944 |
 
+## Whole-page cache, a separate result
+
+`PAGE_CACHE=whole` keeps the finished HTML and fills in only the parts that belong to one visitor. Go does not work this way, so these numbers are not part of the comparison above. Requests per second, one quiet run each:
+
+| Page | Go | gzip 3, parts | gzip 3, whole | gzip 1, parts | gzip 1, whole |
+|---|---|---|---|---|---|
+| `/` | 52,573 | 72,273 | 73,123 | 90,259 | 92,898 |
+| `/b/` | 11,413 | 10,395 | 10,703 | 17,280 | 17,326 |
+| `/b/9500` | 37,341 | 59,922 | 59,685 | 73,499 | 78,315 |
+| `/k/1300` | 11,703 | 8,929 | 8,989 | 13,356 | 12,668 |
+| `/releases/` | 22,725 | 27,291 | 48,019 | 31,111 | 61,989 |
+| `/b/?page=2` | 33,184 | 43,343 | 43,654 | 60,905 | 61,248 |
+| `/static/app.css` | 20,263 | 20,901 | 20,600 | 36,073 | 35,403 |
+
+- Only `/releases/` gains much: 1.8 times at gzip 3 and 2.0 times at gzip 1. It has no form, so nothing in it belongs to one visitor. The other pages differ by 8% or less, which one run cannot tell from noise.
+- Rounds 2 and 3 ran while other programs used up to 4.5 cores and came out mostly 5 to 20% lower. They show the same gain on `/releases/` and are kept in `bench/results/noisy/whole-page/`.
+- 648 parallel answers with different cookies were all correct, and every captcha was unique. A data change clears the cache.
+- Not checked: the change of the Korean date at midnight, which moves the calendar's status.
+
 ## All runs
 
 ### go
@@ -89,7 +108,7 @@ Memory after VmHWM: 110 MB
 
 ## What is cached
 
-Both versions cache the shared part of a page per language (64 MB limit, cleared after a data change) and build the rest for every request. Neither keeps compressed copies. Go learns of changes from its own writes; C++ learns from `NOTIFY pabochan_changed`.
+In the comparison, both versions cache the shared part of a page per language (64 MB limit, cleared after a data change) and build the rest for every request. Neither keeps compressed copies. Go learns of changes from its own writes; C++ learns from `NOTIFY pabochan_changed`.
 
 ## Checks
 

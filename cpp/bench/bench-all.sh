@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Mac host: three rounds of Go and C++ (shared parts or whole pages cached, gzip 3 or 1) in rotating order. Only the measured server runs. About 7 minutes.
-cd ${0:h}; mkdir -p results/final
+cd ${0:h}; mkdir -p results/new
 others() { top -l 2 -n 40 -s 1 -stats cpu,command | awk '/^Processes/{n++; t=0} /^%CPU/{t=1; next} n==2 && t && $1+0>0 && $2!~/com.apple.Virt/ && $2!="top" {s+=$1} END{printf "%d", s}' }
 stop_all() {
   docker exec pabochan-lab sh -c 'pkill -x chan; pkill -TERM -x pabochan; while pgrep -x chan >/dev/null || pgrep -x pabochan >/dev/null; do sleep 0.2; done'
@@ -14,7 +14,7 @@ measure() {  # name round
   esac
   docker exec pabochan-lab sh -c "until curl -fs -o /dev/null http://127.0.0.1:$port/healthz; do sleep 0.2; done; sleep 1"
   for i in {1..12}; do o=$(others); (( o < 100 )) && break; sleep 1; done
-  docker exec pabochan-lab /work/load $port 3 32 / /b/ /b/9500 /k/1300 /releases/ '/b/?page=2' /static/app.css > results/final/$1-$2.txt &
+  docker exec pabochan-lab /work/load $port 3 32 / /b/ /b/9500 /k/1300 /releases/ '/b/?page=2' /static/app.css > results/new/$1-$2.txt &
   sleep 5; d1=$(others); sleep 6; d2=$(others); wait
   echo "$1 round $2: other CPU before $o%, during $d1% $d2%"
 }

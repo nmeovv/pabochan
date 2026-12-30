@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""make-results.py VARIANT OUT.html [notes.json]: Go against one C++ variant (cpp3, cpp1, whole3, whole1) from results/final/*.txt."""
-import glob, html, json, os, re, statistics as st, sys
-here = os.path.dirname(os.path.abspath(__file__))
-variant, out = sys.argv[1:3]
-notes = json.load(open(sys.argv[3])) if len(sys.argv) > 3 else {}
+"""make-results.py DIR VARIANT OUT.html [notes.json]: Go against one C++ variant (cpp3, cpp1, whole3, whole1) from DIR/*.txt."""
+import glob, html, json, re, statistics as st, sys
+folder, variant, out = sys.argv[1:4]
+notes = json.load(open(sys.argv[4])) if len(sys.argv) > 4 else {}
 LINE = re.compile(r'\d+ (\S+)\s+(\d+) req/s p50 (\S+) p99 (\S+) ms cpu (\d+) us/req bad (\d+)')
 NAMES = {'/': 'Home page', '/b/': 'Board', '/b/?page=2': 'Board, page 2', '/b/9500': 'Thread', '/k/1300': 'Very long thread',
          '/releases/': 'Release calendar', '/static/app.css': 'Stylesheet'}
 def load(name):
     rows, mem = {}, []
-    for f in sorted(glob.glob(f'{here}/results/final/{name}-*.txt')):
+    for f in sorted(glob.glob(f'{folder}/{name}-*.txt')):
         for l in open(f):
             if m := LINE.match(l): rows.setdefault(m[1], []).append([float(x) for x in m.groups()[1:]])
             elif m := re.match(r'\d+ after .*VmRSS: (\d+)', l): mem.append(int(m[1]) / 1024)
