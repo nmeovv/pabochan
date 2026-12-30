@@ -1,0 +1,148 @@
+# Environment variables have the names the Go version uses.
+components_manager:
+    default_task_processor: main-task-processor
+    fs_task_processor: fs-task-processor
+    task_processors:
+        main-task-processor:
+            worker_threads#env: WORKER_THREADS  # main() sets it to the number of cores
+        fs-task-processor:
+            worker_threads: 1
+
+    components:
+        logging:
+            loggers:
+                default:
+                    file_path: '@stderr'
+                    level: warning
+
+        server:
+            server-name: ''
+            # Keeps only exception handling of the userver middlewares: no tracing, metrics or Accept-Encoding.
+            middleware-pipeline-builder: minimal-server-middleware-pipeline-builder
+            listener:
+                ports:  # a plain `port` here would not see #env
+                  - address: 127.0.0.1
+                    port#env: PORT
+                    port#fallback: 18932
+
+        minimal-server-middleware-pipeline-builder:
+            prepend:
+              - common-headers
+              - gzip
+
+        gzip:
+            level#env: GZIP_LEVEL
+            level#fallback: 3  # libdeflate; the size is close to Go's
+
+        dynamic-config:
+            defaults:
+                POSTGRES_DEFAULT_COMMAND_CONTROL:  # as long as Go lets a page build; userver has 500 and 250 ms
+                    network_timeout_ms: 10000
+                    statement_timeout_ms: 10000
+
+        testsuite-support: {}
+
+        postgres:
+            dbconnection#env: DATABASE_URL
+            dbconnection#fallback: 'postgres://postgres:bench@127.0.0.1:5432/postgres?sslmode=disable'
+            dns_resolver: getaddrinfo
+            connlimit_mode: manual  # auto creates the table u_clients in the database
+            min_pool_size: 5
+            max_pool_size: 5  # 4 as in Go, and one that listens for notifications
+            max_queue_size: 100000  # Go lets any number of requests wait for a connection
+
+        site-config:
+            name#env: SITE_NAME
+            name#fallback: pabochan
+            base-url#env: BASE_URL
+            base-url#fallback: 'http://127.0.0.1:18930'
+            timezone#env: TIMEZONE
+            timezone#fallback: Europe/Moscow
+
+        site-store: {}
+
+        page-cache:
+            mode#env: PAGE_CACHE  # parts, as in Go, or whole
+            mode#fallback: parts
+
+        form-tokens:
+            secret#env: SECRET
+            secret#fallback: '0123456789012345678901234567890123456789'  # only for tests, as in bench/run-go.sh
+
+        handler-home:
+            path: /
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-board:
+            path: /{board}/
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-board-slash:
+            path: /{board}
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-thread:
+            path: /{board}/{thread}
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-releases:
+            path: /releases/
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-releases-slash:
+            path: /releases
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-static:
+            path: /static/{name}
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-static-js:
+            path: /static/js/{version}/{name}
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-static-icons:
+            path: /static/icons/{name}
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-robots:
+            path: /robots.txt
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-favicon:
+            path: /favicon.ico
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-health:
+            path: /healthz
+            method: GET
+            url_trailing_slash: strict-match
+            throttling_enabled: false
+
+        handler-not-found:
+            path: /*
+            method: GET,POST,PUT,DELETE,PATCH,OPTIONS
+            url_trailing_slash: strict-match
+            throttling_enabled: false

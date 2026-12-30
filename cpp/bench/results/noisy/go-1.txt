@@ -1,0 +1,9 @@
+18931 idle VmHWM: 37760 kB VmRSS: 37760 kB 
+18931 /                        47693 req/s p50 0.55 p99 3.30 ms cpu 57 us/req bad 0
+18931 /b/                      10757 req/s p50 2.61 p99 11.08 ms cpu 334 us/req bad 0
+18931 /b/9500                  34388 req/s p50 0.78 p99 4.17 ms cpu 91 us/req bad 0
+18931 /k/1300                  10380 req/s p50 2.45 p99 13.29 ms cpu 348 us/req bad 0
+18931 /releases/               15463 req/s p50 1.76 p99 6.83 ms cpu 155 us/req bad 0
+18931 /b/?page=2               29243 req/s p50 0.94 p99 4.61 ms cpu 111 us/req bad 0
+18931 /static/app.css          16466 req/s p50 1.62 p99 9.19 ms cpu 208 us/req bad 0
+18931 after VmHWM: 164228 kB VmRSS: 158448 kB 

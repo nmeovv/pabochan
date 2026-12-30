@@ -1,0 +1,14 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates ccache clang-format cmake curl gdb git libbenchmark-dev \
+    libboost-context1.83-dev libboost-coroutine1.83-dev libboost-filesystem1.83-dev libboost-iostreams1.83-dev \
+    libboost-locale1.83-dev libboost-program-options1.83-dev libboost-stacktrace1.83-dev libboost1.83-dev \
+    libbz2-dev libc-ares-dev libcctz-dev libcrypto++-dev libcurl4-openssl-dev libdeflate-dev libdouble-conversion-dev libev-dev \
+    libfmt-dev libgflags-dev libgmock-dev libgtest-dev libidn11-dev libjemalloc-dev libkrb5-dev libldap2-dev \
+    liblz4-dev liblzma-dev libnghttp2-dev libpq-dev libpugixml-dev libre2-dev libsasl2-dev libssh2-1-dev libssl-dev \
+    libxxhash-dev libyaml-cpp-dev libzstd-dev netbase ninja-build postgresql-server-dev-16 procps python3-dev \
+    python3-jinja2 python3-sqlparse python3-venv python3-voluptuous python3-yaml ragel tzdata unzip zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone -q --depth 1 --branch v3.3 https://github.com/userver-framework/userver.git /opt/userver
+ENV CCACHE_DIR=/build/ccache CPM_SOURCE_CACHE=/build/cpm

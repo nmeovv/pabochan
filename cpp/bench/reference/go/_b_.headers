@@ -1,0 +1,13 @@
+HTTP/1.1 200 OK
+Cache-Control: private, no-cache
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' https://video.twimg.com https://i.imgur.com; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com; form-action 'self' https://lens.google.com https://www.google.com; base-uri 'none'; frame-ancestors 'self'; require-trusted-types-for 'script'; trusted-types board
+Content-Type: text/html; charset=utf-8
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Resource-Policy: same-origin
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+Referrer-Policy: same-origin
+Vary: Accept-Encoding
+X-Content-Type-Options: nosniff
+Date: Wed, 30 Dec 2026 06:40:51 GMT
+Transfer-Encoding: chunked
+
